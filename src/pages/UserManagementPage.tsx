@@ -9,6 +9,7 @@ import { repository } from '../services/repository';
 import {
   SUPER_ADMIN_EMAIL,
   SUPER_ADMIN_EMAILS,
+  SUPER_ADMIN_DEFAULT_DEPARTMENT,
   isSuperAdminEmail,
   isValidGmailInviteEmail,
   subscribeAllGmailUsers,
@@ -19,6 +20,7 @@ import {
   toggleGmailInviteStatus,
   deleteGmailUser,
   deleteGmailInvite,
+  syncSuperAdminAccountsInFirestore,
 } from '../services/firebaseAuthService';
 import { formatDateTime, getRoleName } from '../utils/formatters';
 import { PaginationBar, usePagination } from '../components/PaginationBar';
@@ -64,9 +66,14 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
   const canManageUsers = isSuperAdmin || currentUser.role === 'ADMIN';
   const superAdminLabel = SUPER_ADMIN_EMAILS.join(', ');
 
+  const [invitesLoaded, setInvitesLoaded] = useState<boolean>(false);
+  const hasSyncedSuperAdminsRef = React.useRef<boolean>(false);
+
   // Subscribe to real-time Firestore Gmail users & pre-assigned Gmail invites
   useEffect(() => {
     setLoadingUsers(true);
+    setInvitesLoaded(false);
+    hasSyncedSuperAdminsRef.current = false;
     setLoadError('');
     const unsubUsers = subscribeAllGmailUsers(
       currentUser.email,
@@ -88,9 +95,11 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
       currentUser.email,
       (liveInvites) => {
         setPreAssignedInvites(liveInvites);
+        setInvitesLoaded(true);
       },
       (err) => {
         console.warn('Could not load pre-assigned Gmail invites:', err);
+        setInvitesLoaded(true);
       }
     );
 
@@ -100,6 +109,19 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
     };
   }, [currentUser.email, currentUser.uid, currentUser.id, superAdminLabel]);
 
+  // Tự động đồng nhất 2 tài khoản Quản trị gốc (hanh.atgt@gmail.com & pvantho@gmail.com) trên Firestore
+  useEffect(() => {
+    if (!isSuperAdmin || loadingUsers || !invitesLoaded || hasSyncedSuperAdminsRef.current) {
+      return;
+    }
+    hasSyncedSuperAdminsRef.current = true;
+    void syncSuperAdminAccountsInFirestore(
+      signedInUsers,
+      preAssignedInvites,
+      currentUser.email || SUPER_ADMIN_EMAIL
+    );
+  }, [isSuperAdmin, loadingUsers, invitesLoaded, signedInUsers, preAssignedInvites, currentUser.email]);
+
   // Unified list: active/logged-in users + pre-assigned invites whose email hasn't logged in yet
   const users = useMemo(() => {
     const signedInEmails = new Set(
@@ -108,7 +130,20 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
     const pendingInvites = preAssignedInvites.filter(
       (inv) => !signedInEmails.has((inv.email || '').trim().toLowerCase())
     );
-    return [...signedInUsers, ...pendingInvites];
+    const combined = [...signedInUsers, ...pendingInvites];
+    combined.sort((a, b) => {
+      if (a.role === 'UNASSIGNED' && b.role !== 'UNASSIGNED') return -1;
+      if (a.role !== 'UNASSIGNED' && b.role === 'UNASSIGNED') return 1;
+      const aSuper = isSuperAdminEmail(a.email);
+      const bSuper = isSuperAdminEmail(b.email);
+      if (aSuper && !bSuper) return -1;
+      if (!aSuper && bSuper) return 1;
+      if (aSuper && bSuper) {
+        return (a.email || '').localeCompare(b.email || '');
+      }
+      return (b.lastLogin || b.createdAt || '').localeCompare(a.lastLogin || a.createdAt || '');
+    });
+    return combined;
   }, [signedInUsers, preAssignedInvites]);
 
   // Search & Filter state
@@ -352,27 +387,42 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
   const handleOpenEdit = (user: UserAccount) => {
     setSelectedUser(user);
     setFormError('');
-    const initialRole: UserRole = user.role === 'UNASSIGNED' ? 'OFFICER' : user.role;
+    const isRowSuperAdmin = isSuperAdminEmail(user.email);
+    const initialRole: UserRole = isRowSuperAdmin
+      ? 'ADMIN'
+      : user.role === 'UNASSIGNED'
+      ? 'OFFICER'
+      : user.role;
     const isDefaultUnassignedDept = !user.department || user.department === 'Chưa phân công đơn vị';
     setFormData({
       fullName: user.fullName,
       email: user.email || '',
       phone: user.phone || '',
       role: initialRole,
-      department: isDefaultUnassignedDept ? getDefaultDepartmentForRole(initialRole) : user.department,
-      status: user.status === 'LOCKED' ? 'LOCKED' : 'ACTIVE',
-      assignedVesselIds: user.assignedVesselIds || [],
-      assignedPortId: (user.assignedPortId === 'PORT-01' || user.assignedPortId === 'PORT-02'
-        ? user.assignedPortId
-        : ['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(initialRole)
-        ? 'PORT-01'
-        : '') as '' | 'PORT-01' | 'PORT-02',
+      department: isDefaultUnassignedDept
+        ? isRowSuperAdmin
+          ? SUPER_ADMIN_DEFAULT_DEPARTMENT
+          : getDefaultDepartmentForRole(initialRole)
+        : user.department,
+      status: isRowSuperAdmin ? 'ACTIVE' : user.status === 'LOCKED' ? 'LOCKED' : 'ACTIVE',
+      assignedVesselIds: isRowSuperAdmin ? [] : user.assignedVesselIds || [],
+      assignedPortId: isRowSuperAdmin
+        ? ''
+        : ((user.assignedPortId === 'PORT-01' || user.assignedPortId === 'PORT-02'
+            ? user.assignedPortId
+            : ['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(initialRole)
+            ? 'PORT-01'
+            : '') as '' | 'PORT-01' | 'PORT-02'),
       notes: user.notes || '',
     });
     setShowEditModal(true);
   };
 
   const handleOpenDelete = (user: UserAccount) => {
+    if (isSuperAdminEmail(user.email)) {
+      showToast('error', `Không thể xóa tài khoản quản trị hệ thống gốc (${user.email}).`);
+      return;
+    }
     setSelectedUser(user);
     setShowDeleteModal(true);
   };
@@ -391,24 +441,32 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
 
     setSaving(true);
     try {
-      const resolvedDepartment = formData.department.trim() || getDefaultDepartmentForRole(formData.role);
-      const resolvedVesselIds = formData.role === 'CAPTAIN' ? formData.assignedVesselIds : [];
-      const resolvedPortId = ['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(formData.role)
-        ? formData.assignedPortId
-        : '';
+      const targetEmail = (selectedUser.email || formData.email || '').trim().toLowerCase();
+      const isTargetSuperAdmin = isSuperAdminEmail(targetEmail);
+      const effectiveRole: UserRole = isTargetSuperAdmin ? 'ADMIN' : formData.role;
+      const effectiveStatus: 'ACTIVE' | 'LOCKED' = isTargetSuperAdmin ? 'ACTIVE' : formData.status;
+      const resolvedDepartment =
+        formData.department.trim() ||
+        (isTargetSuperAdmin ? SUPER_ADMIN_DEFAULT_DEPARTMENT : getDefaultDepartmentForRole(effectiveRole));
+      const resolvedVesselIds =
+        !isTargetSuperAdmin && effectiveRole === 'CAPTAIN' ? formData.assignedVesselIds : [];
+      const resolvedPortId =
+        !isTargetSuperAdmin && ['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(effectiveRole)
+          ? formData.assignedPortId
+          : '';
 
       if (selectedUser.isPreAssigned) {
         await upsertGmailInvite(
           {
             email: selectedUser.email || formData.email,
-            role: formData.role,
+            role: effectiveRole,
             fullName: trimmedName,
             department: resolvedDepartment,
             phone: formData.phone.trim(),
             assignedVesselIds: resolvedVesselIds,
             assignedPortId: resolvedPortId,
             notes: formData.notes.trim(),
-            status: formData.status,
+            status: effectiveStatus,
           },
           currentUser.email || SUPER_ADMIN_EMAIL
         );
@@ -417,14 +475,14 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
         await assignUserPermissions(
           targetUid,
           {
-            role: formData.role,
+            role: effectiveRole,
             fullName: trimmedName,
             department: resolvedDepartment,
             phone: formData.phone.trim(),
             assignedVesselIds: resolvedVesselIds,
             assignedPortId: resolvedPortId,
             notes: formData.notes.trim(),
-            status: formData.status,
+            status: effectiveStatus,
           },
           currentUser.email || SUPER_ADMIN_EMAIL
         );
@@ -437,14 +495,14 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
         action: 'PHÂN_QUYỀN_TÀI_KHOẢN_GMAIL',
         targetType: 'SYSTEM',
         details: `Phân quyền Gmail ${selectedUser.email || selectedUser.fullName} thành vai trò ${getRoleName(
-          formData.role
-        )} (${formData.role}) tại ${resolvedDepartment}.`,
+          effectiveRole
+        )} (${effectiveRole}) tại ${resolvedDepartment}.`,
       });
 
       setShowEditModal(false);
       showToast(
         'success',
-        `Đã phân quyền tài khoản ${selectedUser.email} thành "${getRoleName(formData.role)}".`
+        `Đã phân quyền tài khoản ${selectedUser.email} thành "${getRoleName(effectiveRole)}".`
       );
     } catch (err: any) {
       setFormError(err?.message || 'Không thể lưu phân quyền lên hệ thống.');
@@ -486,6 +544,11 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
   // Delete user profile or pre-assigned invite in Firestore
   const handleConfirmDelete = async () => {
     if (!selectedUser) return;
+    if (isSuperAdminEmail(selectedUser.email)) {
+      setShowDeleteModal(false);
+      showToast('error', `Không thể xóa tài khoản quản trị hệ thống gốc (${selectedUser.email}).`);
+      return;
+    }
     setSaving(true);
     try {
       if (selectedUser.isPreAssigned) {
@@ -973,7 +1036,12 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                           </span>
                         )}
                         {user.role === 'CAPTAIN' && assignedVessels.length > 0 && (
-                          <div className="space-y-0.5 mt-0.5">
+                          <div className="space-y-1 mt-1">
+                            {assignedVessels.length > 1 && (
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-extrabold">
+                                Chủ sở hữu {assignedVessels.length} phương tiện
+                              </span>
+                            )}
                             {assignedVessels.map((v) => (
                               <div key={v.id} className="flex items-center gap-1 text-[11px] text-blue-700 font-semibold">
                                 <Ship className="w-3 h-3 shrink-0" />
@@ -1255,27 +1323,86 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                   </div>
                 )}
 
-                {/* Gán phương tiện nếu là thuyền trưởng */}
+                {/* Gán nhiều phương tiện nếu là Chủ tàu / Thuyền trưởng */}
                 {addFormData.role === 'CAPTAIN' && (
-                  <div className="sm:col-span-2 p-3 bg-amber-50/70 border border-amber-200 rounded-xl space-y-2">
-                    <label className="block text-amber-900 font-bold">Phương tiện thủy VR-SB phụ trách</label>
-                    <select
-                      value={addFormData.assignedVesselIds[0] || ''}
-                      onChange={(e) =>
-                        setAddFormData({
-                          ...addFormData,
-                          assignedVesselIds: e.target.value ? [e.target.value] : [],
-                        })
-                      }
-                      className="w-full px-3 py-2 border border-amber-300 bg-white rounded-xl text-xs font-semibold focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                    >
-                      <option value="">-- Chưa gán tàu cụ thể --</option>
-                      {vessels.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.name} ({v.regNumber}) • {v.maxPassengers} khách • Chủ tàu: {v.ownerName}
-                        </option>
-                      ))}
-                    </select>
+                  <div className="sm:col-span-2 p-3.5 bg-amber-50/70 border border-amber-200 rounded-xl space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <label className="block text-amber-950 font-extrabold">
+                          Phương tiện thủy VR-SB sở hữu / phụ trách (chọn 1 hoặc nhiều tàu)
+                        </label>
+                        <p className="text-[11px] text-amber-800 mt-0.5">
+                          Chủ tàu có thể sở hữu nhiều phương tiện do Quản trị hệ thống thiết lập ({addFormData.assignedVesselIds.length}/{vessels.length} tàu đã chọn)
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAddFormData({
+                              ...addFormData,
+                              assignedVesselIds: vessels.map((v) => v.id).slice(0, 30),
+                            })
+                          }
+                          className="px-2 py-1 text-[11px] font-bold bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg cursor-pointer"
+                        >
+                          Chọn tất cả
+                        </button>
+                        {addFormData.assignedVesselIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAddFormData({
+                                ...addFormData,
+                                assignedVesselIds: [],
+                              })
+                            }
+                            className="px-2 py-1 text-[11px] font-bold bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg cursor-pointer"
+                          >
+                            Bỏ chọn
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="max-h-48 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 pr-1">
+                      {vessels.map((v) => {
+                        const checked = addFormData.assignedVesselIds.includes(v.id);
+                        return (
+                          <label
+                            key={v.id}
+                            className={`flex items-start gap-2 p-2 rounded-lg border cursor-pointer transition ${
+                              checked
+                                ? 'bg-blue-50 border-blue-400 text-blue-950'
+                                : 'bg-white border-amber-200/80 text-slate-700 hover:bg-amber-50/40'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const nextIds = e.target.checked
+                                  ? Array.from(new Set([...addFormData.assignedVesselIds, v.id])).slice(0, 30)
+                                  : addFormData.assignedVesselIds.filter((id) => id !== v.id);
+                                setAddFormData({
+                                  ...addFormData,
+                                  assignedVesselIds: nextIds,
+                                });
+                              }}
+                              className="mt-0.5 rounded text-blue-600 focus:ring-blue-500"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-extrabold truncate">
+                                {v.name} <span className="font-mono text-[11px] font-semibold">({v.regNumber})</span>
+                              </p>
+                              <p className="text-[10px] text-slate-500 truncate">
+                                {v.maxPassengers} khách • Chủ tàu: {v.ownerName}
+                              </p>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -1491,27 +1618,86 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                   </div>
                 )}
 
-                {/* Gán phương tiện nếu là thuyền trưởng */}
+                {/* Gán nhiều phương tiện nếu là Chủ tàu / Thuyền trưởng */}
                 {formData.role === 'CAPTAIN' && (
-                  <div className="sm:col-span-2 p-3 bg-amber-50/70 border border-amber-200 rounded-xl space-y-2">
-                    <label className="block text-amber-900 font-bold">Phương tiện thủy VR-SB phụ trách</label>
-                    <select
-                      value={formData.assignedVesselIds[0] || ''}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          assignedVesselIds: e.target.value ? [e.target.value] : [],
-                        })
-                      }
-                      className="w-full px-3 py-2 border border-amber-300 bg-white rounded-xl text-xs font-semibold focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                    >
-                      <option value="">-- Chưa gán tàu cụ thể --</option>
-                      {vessels.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.name} ({v.regNumber}) • {v.maxPassengers} khách • Chủ tàu: {v.ownerName}
-                        </option>
-                      ))}
-                    </select>
+                  <div className="sm:col-span-2 p-3.5 bg-amber-50/70 border border-amber-200 rounded-xl space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <label className="block text-amber-950 font-extrabold">
+                          Phương tiện thủy VR-SB sở hữu / phụ trách (chọn 1 hoặc nhiều tàu)
+                        </label>
+                        <p className="text-[11px] text-amber-800 mt-0.5">
+                          Chủ tàu có thể sở hữu nhiều phương tiện do Quản trị hệ thống thiết lập ({formData.assignedVesselIds.length}/{vessels.length} tàu đã chọn)
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormData({
+                              ...formData,
+                              assignedVesselIds: vessels.map((v) => v.id).slice(0, 30),
+                            })
+                          }
+                          className="px-2 py-1 text-[11px] font-bold bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg cursor-pointer"
+                        >
+                          Chọn tất cả
+                        </button>
+                        {formData.assignedVesselIds.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFormData({
+                                ...formData,
+                                assignedVesselIds: [],
+                              })
+                            }
+                            className="px-2 py-1 text-[11px] font-bold bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg cursor-pointer"
+                          >
+                            Bỏ chọn
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="max-h-48 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 pr-1">
+                      {vessels.map((v) => {
+                        const checked = formData.assignedVesselIds.includes(v.id);
+                        return (
+                          <label
+                            key={v.id}
+                            className={`flex items-start gap-2 p-2 rounded-lg border cursor-pointer transition ${
+                              checked
+                                ? 'bg-blue-50 border-blue-400 text-blue-950'
+                                : 'bg-white border-amber-200/80 text-slate-700 hover:bg-amber-50/40'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const nextIds = e.target.checked
+                                  ? Array.from(new Set([...formData.assignedVesselIds, v.id])).slice(0, 30)
+                                  : formData.assignedVesselIds.filter((id) => id !== v.id);
+                                setFormData({
+                                  ...formData,
+                                  assignedVesselIds: nextIds,
+                                });
+                              }}
+                              className="mt-0.5 rounded text-blue-600 focus:ring-blue-500"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-extrabold truncate">
+                                {v.name} <span className="font-mono text-[11px] font-semibold">({v.regNumber})</span>
+                              </p>
+                              <p className="text-[10px] text-slate-500 truncate">
+                                {v.maxPassengers} khách • Chủ tàu: {v.ownerName}
+                              </p>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 

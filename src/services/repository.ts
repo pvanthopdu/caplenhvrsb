@@ -989,8 +989,14 @@ class Repository {
     if (currentSession && currentSession.id === id) {
       return { success: false, error: 'Không thể xóa tài khoản đang đăng nhập hiện tại.' };
     }
-    if (user.username === 'admin' && user.id === 'USR-01') {
-      return { success: false, error: 'Không thể xóa tài khoản Quản trị viên hệ thống mặc định.' };
+    const normalizedEmail = (user.email || '').trim().toLowerCase();
+    if (
+      (user.username === 'admin' && user.id === 'USR-01') ||
+      user.id === 'USR-01B' ||
+      normalizedEmail === 'hanh.atgt@gmail.com' ||
+      normalizedEmail === 'pvantho@gmail.com'
+    ) {
+      return { success: false, error: 'Không thể xóa tài khoản Quản trị hệ thống gốc.' };
     }
     this.setItem(STORAGE_KEYS.USERS_LIST, users.filter((u) => u.id !== id));
     this.addAuditLog({
@@ -2253,7 +2259,7 @@ class Repository {
       allTrips,
       rules,
       deNghiDungs,
-      { context: 'SUBMIT', now }
+      { context: 'SUBMIT', now, routes: this.getRoutes() }
     );
     const ruleResults = evalOut.results;
     const blockers = ruleResults.filter((r) => r.status === 'FAILED' && r.severity === 'BLOCKING');
@@ -3163,7 +3169,7 @@ class Repository {
       this.getTrips(),
       rules,
       this.getDeNghiDungs(),
-      { context: 'DEPT_APPROVE', now }
+      { context: 'DEPT_APPROVE', now, routes: this.getRoutes() }
     );
     const results = evalOut.results;
     const r7 = results.find((r) => r.ruleCode === 'R7' && r.status === 'FAILED');

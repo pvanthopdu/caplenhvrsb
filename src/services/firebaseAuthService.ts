@@ -33,6 +33,18 @@ import { sessionManager } from './sessionManager';
 
 export const SUPER_ADMIN_EMAIL = 'hanh.atgt@gmail.com';
 export const SUPER_ADMIN_EMAILS = ['hanh.atgt@gmail.com', 'pvantho@gmail.com'] as const;
+export const SUPER_ADMIN_DEFAULT_DEPARTMENT = 'Sở Xây dựng tỉnh Quảng Ngãi • Quản trị hệ thống VR-SB';
+
+export const SUPER_ADMIN_DEFAULTS: Record<string, { fullName: string; phone: string }> = {
+  'hanh.atgt@gmail.com': {
+    fullName: 'Nguyễn Thị Mỹ Hạnh',
+    phone: '0914000003',
+  },
+  'pvantho@gmail.com': {
+    fullName: 'Phạm Văn Thọ',
+    phone: '0914000001',
+  },
+};
 
 export function isSuperAdminEmail(email: string | undefined | null): boolean {
   const normalized = (email || '').trim().toLowerCase();
@@ -106,26 +118,44 @@ export function mapFirestoreDocToUserAccount(
   isPreAssigned: boolean = false
 ): UserAccount {
   const rawEmail = sanitizeString(data.email, 200).toLowerCase();
-  const rawRole = VALID_ROLES.includes(data.role) ? (data.role as UserRole) : 'UNASSIGNED';
-  const status: 'ACTIVE' | 'LOCKED' = data.status === 'LOCKED' ? 'LOCKED' : 'ACTIVE';
+  const isSuperAdmin = isSuperAdminEmail(rawEmail);
+  const rawRole: UserRole = isSuperAdmin
+    ? 'ADMIN'
+    : VALID_ROLES.includes(data.role)
+    ? (data.role as UserRole)
+    : 'UNASSIGNED';
+  const status: 'ACTIVE' | 'LOCKED' = isSuperAdmin
+    ? 'ACTIVE'
+    : data.status === 'LOCKED'
+    ? 'LOCKED'
+    : 'ACTIVE';
+  const defaultDept = isSuperAdmin ? SUPER_ADMIN_DEFAULT_DEPARTMENT : 'Chưa phân công đơn vị';
+  const rawDept = sanitizeDepartment(data.department, defaultDept);
+  const resolvedDepartment =
+    isSuperAdmin && rawDept === 'Chưa phân công đơn vị' ? SUPER_ADMIN_DEFAULT_DEPARTMENT : rawDept;
 
   return {
     id,
     uid: isPreAssigned ? '' : sanitizeString(data.uid || id, 128),
     username: rawEmail ? rawEmail.split('@')[0] : id,
-    fullName: sanitizeString(data.fullName, 150) || rawEmail || 'Người dùng Gmail',
+    fullName:
+      sanitizeString(data.fullName, 150) ||
+      (isSuperAdmin ? SUPER_ADMIN_DEFAULTS[rawEmail]?.fullName : '') ||
+      rawEmail ||
+      'Người dùng Gmail',
     email: rawEmail,
     avatar: sanitizeString(data.avatar, 500) || undefined,
     phone: sanitizeString(data.phone, 30),
-    department: sanitizeDepartment(data.department, 'Chưa phân công đơn vị'),
+    department: resolvedDepartment,
     role: rawRole,
     status,
     isActive: status === 'ACTIVE',
-    assignedVesselIds: Array.isArray(data.assignedVesselIds)
-      ? data.assignedVesselIds.filter((v): v is string => typeof v === 'string').slice(0, 10)
-      : undefined,
+    assignedVesselIds:
+      !isSuperAdmin && Array.isArray(data.assignedVesselIds)
+        ? data.assignedVesselIds.filter((v): v is string => typeof v === 'string').slice(0, 30)
+        : undefined,
     assignedPortId:
-      data.assignedPortId === 'PORT-01' || data.assignedPortId === 'PORT-02'
+      !isSuperAdmin && (data.assignedPortId === 'PORT-01' || data.assignedPortId === 'PORT-02')
         ? data.assignedPortId
         : undefined,
     notes: sanitizeString(data.notes, 500) || undefined,
@@ -208,7 +238,7 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
       const inviteRole: UserRole = VALID_ROLES.includes(inv.role) ? (inv.role as UserRole) : 'UNASSIGNED';
       const inviteStatus: 'ACTIVE' | 'LOCKED' = inv.status === 'LOCKED' ? 'LOCKED' : 'ACTIVE';
       const inviteVesselIds = Array.isArray(inv.assignedVesselIds)
-        ? inv.assignedVesselIds.filter((v): v is string => typeof v === 'string').slice(0, 10)
+        ? inv.assignedVesselIds.filter((v): v is string => typeof v === 'string').slice(0, 30)
         : [];
       const invitePortId =
         inv.assignedPortId === 'PORT-01' || inv.assignedPortId === 'PORT-02' ? inv.assignedPortId : '';
@@ -256,15 +286,16 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
 
     const initialRole: UserRole = isSuperAdmin ? 'ADMIN' : 'UNASSIGNED';
     const initialDept = isSuperAdmin
-      ? 'Sở Xây dựng tỉnh Quảng Ngãi • Quản trị hệ thống VR-SB'
+      ? SUPER_ADMIN_DEFAULT_DEPARTMENT
       : 'Chưa phân công đơn vị';
+    const superAdminDefaults = isSuperAdmin ? SUPER_ADMIN_DEFAULTS[email] : undefined;
 
     const payload: Record<string, any> = {
       uid,
       email,
-      fullName: displayName,
+      fullName: displayName || superAdminDefaults?.fullName || emailPrefix,
       avatar: avatarUrl,
-      phone: '',
+      phone: superAdminDefaults?.phone || '',
       department: sanitizeString(initialDept, 200),
       role: initialRole,
       status: 'ACTIVE',
@@ -279,6 +310,11 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
       await setDoc(userRef, payload);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, docPath);
+    }
+
+    // If a pre-assigned invite existed for a bootstrap super admin, clean it up so no duplicate row remains
+    if (isSuperAdmin && isValidGmailInviteEmail(email)) {
+      await deleteDoc(doc(db, 'gmail_invites', emailToInviteId(email))).catch(() => {});
     }
 
     return mapFirestoreDocToUserAccount(uid, {
@@ -297,16 +333,36 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
 
   let consumedInviteId: string | null = null;
 
-  if (isSuperAdmin && (existingData.role !== 'ADMIN' || existingData.status !== 'ACTIVE')) {
-    updatePayload.role = 'ADMIN';
-    updatePayload.status = 'ACTIVE';
-    updatePayload.department = sanitizeString(
-      existingData.department && existingData.department !== 'Chưa phân công đơn vị'
-        ? existingData.department
-        : 'Sở Xây dựng tỉnh Quảng Ngãi • Quản trị hệ thống VR-SB',
-      200
-    );
-  } else if (!isSuperAdmin && existingData.role === 'UNASSIGNED') {
+  if (isSuperAdmin) {
+    const hasLegacyPort = Boolean(existingData.assignedPortId);
+    const hasLegacyVessels =
+      Array.isArray(existingData.assignedVesselIds) && existingData.assignedVesselIds.length > 0;
+    const rawExistingDept = sanitizeDepartment(existingData.department, SUPER_ADMIN_DEFAULT_DEPARTMENT);
+    const needsDepartmentFix =
+      !existingData.department ||
+      existingData.department === 'Chưa phân công đơn vị' ||
+      rawExistingDept !== existingData.department;
+
+    if (
+      existingData.role !== 'ADMIN' ||
+      existingData.status !== 'ACTIVE' ||
+      hasLegacyPort ||
+      hasLegacyVessels ||
+      needsDepartmentFix
+    ) {
+      updatePayload.role = 'ADMIN';
+      updatePayload.status = 'ACTIVE';
+      updatePayload.assignedPortId = '';
+      updatePayload.assignedVesselIds = [];
+      updatePayload.department = sanitizeString(
+        rawExistingDept === 'Chưa phân công đơn vị' ? SUPER_ADMIN_DEFAULT_DEPARTMENT : rawExistingDept,
+        200
+      );
+    }
+    if (isValidGmailInviteEmail(email)) {
+      consumedInviteId = emailToInviteId(email);
+    }
+  } else if (existingData.role === 'UNASSIGNED') {
     // If admin pre-assigned this Gmail while user was waiting as UNASSIGNED, auto-apply on next sign-in/refresh
     const matchedInvite = await fetchMatchingGmailInvite(email);
     if (matchedInvite) {
@@ -314,7 +370,7 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
       const inviteRole: UserRole = VALID_ROLES.includes(inv.role) ? (inv.role as UserRole) : 'UNASSIGNED';
       const inviteStatus: 'ACTIVE' | 'LOCKED' = inv.status === 'LOCKED' ? 'LOCKED' : 'ACTIVE';
       const inviteVesselIds = Array.isArray(inv.assignedVesselIds)
-        ? inv.assignedVesselIds.filter((v): v is string => typeof v === 'string').slice(0, 10)
+        ? inv.assignedVesselIds.filter((v): v is string => typeof v === 'string').slice(0, 30)
         : [];
       const invitePortId =
         inv.assignedPortId === 'PORT-01' || inv.assignedPortId === 'PORT-02' ? inv.assignedPortId : '';
@@ -395,12 +451,17 @@ export function subscribeAllGmailUsers(
       const list = snapshot.docs.map((d) =>
         mapFirestoreDocToUserAccount(d.id, d.data() as Record<string, any>, false)
       );
-      // Sort: UNASSIGNED first so admin notices pending accounts immediately, then ADMIN, then newest
+      // Sort: UNASSIGNED first so admin notices pending accounts immediately, then Super Admins (deterministic email order), then newest
       list.sort((a, b) => {
         if (a.role === 'UNASSIGNED' && b.role !== 'UNASSIGNED') return -1;
         if (a.role !== 'UNASSIGNED' && b.role === 'UNASSIGNED') return 1;
-        if (isSuperAdminEmail(a.email) && !isSuperAdminEmail(b.email)) return -1;
-        if (!isSuperAdminEmail(a.email) && isSuperAdminEmail(b.email)) return 1;
+        const aSuper = isSuperAdminEmail(a.email);
+        const bSuper = isSuperAdminEmail(b.email);
+        if (aSuper && !bSuper) return -1;
+        if (!aSuper && bSuper) return 1;
+        if (aSuper && bSuper) {
+          return (a.email || '').localeCompare(b.email || '');
+        }
         return (b.lastLogin || b.createdAt || '').localeCompare(a.lastLogin || a.createdAt || '');
       });
       onUsers(list);
@@ -467,7 +528,7 @@ export async function assignUserPermissions(
   const validRole = VALID_ROLES.includes(updates.role) ? updates.role : 'UNASSIGNED';
   const vesselIds =
     validRole === 'CAPTAIN' && Array.isArray(updates.assignedVesselIds)
-      ? updates.assignedVesselIds.map((v) => sanitizeString(v, 64)).filter(Boolean).slice(0, 10)
+      ? Array.from(new Set(updates.assignedVesselIds.map((v) => sanitizeString(v, 64)).filter(Boolean))).slice(0, 30)
       : [];
   const assignedPortId =
     PORT_BOUND_ROLES.includes(validRole) &&
@@ -522,7 +583,7 @@ export async function upsertGmailInvite(
   const validRole = VALID_ROLES.includes(input.role) ? input.role : 'OFFICER';
   const vesselIds =
     validRole === 'CAPTAIN' && Array.isArray(input.assignedVesselIds)
-      ? input.assignedVesselIds.map((v) => sanitizeString(v, 64)).filter(Boolean).slice(0, 10)
+      ? Array.from(new Set(input.assignedVesselIds.map((v) => sanitizeString(v, 64)).filter(Boolean))).slice(0, 30)
       : [];
   const assignedPortId =
     PORT_BOUND_ROLES.includes(validRole) &&
@@ -628,4 +689,150 @@ export async function deleteGmailInvite(inviteId: string): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, docPath);
   }
+}
+
+/**
+ * Cho phép tài khoản đã đăng nhập và được phân quyền tự cập nhật thông tin cá nhân:
+ * Họ và tên (fullName) và Số điện thoại (phone).
+ */
+export async function updateOwnUserProfile(
+  uid: string,
+  updates: { fullName: string; phone: string }
+): Promise<{ fullName: string; phone: string }> {
+  const cleanUid = sanitizeString(uid, 128);
+  const cleanFullName = sanitizeString(updates.fullName, 150);
+  const cleanPhone = sanitizeString(updates.phone, 30);
+
+  if (!cleanUid) {
+    throw new Error('Không xác định được mã định danh tài khoản đang đăng nhập.');
+  }
+  if (!cleanFullName || cleanFullName.length < 2) {
+    throw new Error('Vui lòng nhập đầy đủ họ và tên (tối thiểu 2 ký tự).');
+  }
+  if (cleanPhone && !/^[0-9+\-\s().]{7,20}$/.test(cleanPhone)) {
+    throw new Error('Số điện thoại không hợp lệ (chỉ gồm chữ số, khoảng trắng, dấu + hoặc -, độ dài 7–20 ký tự).');
+  }
+
+  const docPath = `users/${cleanUid}`;
+  try {
+    await updateDoc(doc(db, 'users', cleanUid), {
+      fullName: cleanFullName,
+      phone: cleanPhone,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, docPath);
+  }
+
+  return { fullName: cleanFullName, phone: cleanPhone };
+}
+
+/**
+ * Tự động đồng nhất hồ sơ 2 tài khoản Quản trị gốc (hanh.atgt@gmail.com và pvantho@gmail.com)
+ * trên Firestore: đảm bảo cả 2 cùng role ADMIN, status ACTIVE, không vướng gán bến/tàu cũ,
+ * xóa bản ghi invite trùng nếu đã đăng nhập, hoặc cấp sẵn invite ADMIN chuẩn nếu chưa đăng nhập lần đầu.
+ */
+export async function syncSuperAdminAccountsInFirestore(
+  signedInUsers: UserAccount[],
+  preAssignedInvites: UserAccount[],
+  actorEmail: string
+): Promise<number> {
+  if (!isSuperAdminEmail(actorEmail)) return 0;
+  let syncedCount = 0;
+
+  for (const superEmail of SUPER_ADMIN_EMAILS) {
+    const normalizedEmail = superEmail.toLowerCase();
+    const defaults = SUPER_ADMIN_DEFAULTS[normalizedEmail];
+    const inviteId = emailToInviteId(normalizedEmail);
+
+    const existingUser = signedInUsers.find(
+      (u) => (u.email || '').trim().toLowerCase() === normalizedEmail
+    );
+    const existingInvite = preAssignedInvites.find(
+      (inv) => (inv.email || '').trim().toLowerCase() === normalizedEmail
+    );
+
+    if (existingUser) {
+      const targetUid = existingUser.uid || existingUser.id;
+      try {
+        const snap = await getDoc(doc(db, 'users', targetUid));
+        if (snap.exists()) {
+          const raw = snap.data() as Record<string, any>;
+          const rawDept = sanitizeDepartment(raw.department, SUPER_ADMIN_DEFAULT_DEPARTMENT);
+          const needsFix =
+            raw.role !== 'ADMIN' ||
+            raw.status !== 'ACTIVE' ||
+            Boolean(raw.assignedPortId) ||
+            (Array.isArray(raw.assignedVesselIds) && raw.assignedVesselIds.length > 0) ||
+            !raw.department ||
+            raw.department === 'Chưa phân công đơn vị' ||
+            rawDept !== raw.department;
+
+          if (needsFix) {
+            await assignUserPermissions(
+              targetUid,
+              {
+                role: 'ADMIN',
+                fullName: sanitizeString(raw.fullName, 150) || defaults?.fullName || normalizedEmail,
+                department:
+                  rawDept === 'Chưa phân công đơn vị' ? SUPER_ADMIN_DEFAULT_DEPARTMENT : rawDept,
+                phone: sanitizeString(raw.phone, 30) || defaults?.phone || '',
+                assignedVesselIds: [],
+                assignedPortId: '',
+                notes: sanitizeString(raw.notes, 500),
+                status: 'ACTIVE',
+              },
+              actorEmail
+            );
+            syncedCount += 1;
+          }
+        }
+      } catch (err) {
+        console.warn(`Could not normalize super admin user ${normalizedEmail}:`, err);
+      }
+
+      if (existingInvite) {
+        await deleteDoc(doc(db, 'gmail_invites', existingInvite.id || inviteId)).catch(() => {});
+        syncedCount += 1;
+      }
+    } else {
+      try {
+        const invSnap = await getDoc(doc(db, 'gmail_invites', inviteId));
+        const rawInv = invSnap.exists() ? (invSnap.data() as Record<string, any>) : null;
+        const needsInviteUpsert =
+          !rawInv ||
+          rawInv.role !== 'ADMIN' ||
+          rawInv.status !== 'ACTIVE' ||
+          Boolean(rawInv.assignedPortId) ||
+          (Array.isArray(rawInv.assignedVesselIds) && rawInv.assignedVesselIds.length > 0) ||
+          !rawInv.department ||
+          rawInv.department === 'Chưa phân công đơn vị';
+
+        if (needsInviteUpsert) {
+          await upsertGmailInvite(
+            {
+              email: normalizedEmail,
+              role: 'ADMIN',
+              fullName:
+                sanitizeString(rawInv?.fullName, 150) || defaults?.fullName || normalizedEmail,
+              department: SUPER_ADMIN_DEFAULT_DEPARTMENT,
+              phone: sanitizeString(rawInv?.phone, 30) || defaults?.phone || '',
+              assignedVesselIds: [],
+              assignedPortId: '',
+              notes:
+                sanitizeString(rawInv?.notes, 500) ||
+                'Tài khoản Quản trị hệ thống gốc đồng nhất toàn hệ thống',
+              status: 'ACTIVE',
+            },
+            actorEmail
+          );
+          syncedCount += 1;
+        }
+      } catch (err) {
+        console.warn(`Could not upsert super admin pre-assignment for ${normalizedEmail}:`, err);
+      }
+    }
+  }
+
+  return syncedCount;
 }

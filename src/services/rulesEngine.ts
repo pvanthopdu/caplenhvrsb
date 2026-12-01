@@ -13,9 +13,73 @@ import {
   BpDepartureControlRecord,
   AnyTripStatusInput,
   TripStatus,
+  MaritimeRoute,
 } from '../types';
 
 export type RuleEvaluationContext = 'SUBMIT' | 'DEPT_APPROVE' | 'DEPARTURE_CONTROL';
+
+export interface TripScheduleWindow {
+  departureMs: number;
+  startMs: number;
+  endMs: number;
+  durationMinutes: number;
+  departureLabel: string;
+  windowLabel: string;
+}
+
+export interface CaptainScheduleConflict {
+  tripId: string;
+  tripNumber: string;
+  vesselId: string;
+  vesselName: string;
+  status: TripStatus;
+  isDifferentVessel: boolean;
+  otherDepartureLabel: string;
+  otherWindowLabel: string;
+  currentWindowLabel: string;
+}
+
+const DEFAULT_ROUTE_DURATION_MINUTES = 20;
+const PRE_DEPARTURE_BUFFER_MINUTES = 15;
+const POST_ARRIVAL_BUFFER_MINUTES = 10;
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function formatTimeHm(ms: number): string {
+  const d = new Date(ms);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function formatDateDmy(ms: number): string {
+  const d = new Date(ms);
+  return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()}`;
+}
+
+function formatDepartureDateTime(ms: number): string {
+  return `${formatTimeHm(ms)} ngày ${formatDateDmy(ms)}`;
+}
+
+function formatWindowRange(startMs: number, endMs: number): string {
+  const startDate = formatDateDmy(startMs);
+  const endDate = formatDateDmy(endMs);
+  if (startDate === endDate) {
+    return `${formatTimeHm(startMs)}–${formatTimeHm(endMs)} ngày ${startDate}`;
+  }
+  return `${formatTimeHm(startMs)} ${startDate} – ${formatTimeHm(endMs)} ${endDate}`;
+}
+
+function parseTripTimestamp(raw?: string): number | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const normalized = trimmed.includes(' ') && !trimmed.includes('T')
+    ? trimmed.replace(' ', 'T')
+    : trimmed;
+  const ts = new Date(normalized).getTime();
+  return Number.isFinite(ts) ? ts : null;
+}
 
 const LEGACY_TO_CANONICAL_STATUS: Record<string, TripStatus> = {
   DRAFT: 'NHAP',
@@ -72,6 +136,7 @@ export class RulesEngine {
       context?: RuleEvaluationContext;
       now?: Date;
       departureControl?: Partial<BpDepartureControlRecord>;
+      routes?: MaritimeRoute[];
     }
   ): {
     results: RuleEvaluationResult[];
@@ -83,6 +148,7 @@ export class RulesEngine {
     const context: RuleEvaluationContext = options?.context || 'SUBMIT';
     const nowDate = options?.now || new Date();
     const nowTimestamp = nowDate.getTime();
+    const routes = options?.routes || [];
     const todayStr = nowDate.toISOString().slice(0, 10);
     const depDateStr = (trip.scheduledDepartureTime || todayStr).slice(0, 10);
     const checkDateStr = depDateStr > todayStr ? depDateStr : todayStr;
@@ -268,52 +334,153 @@ export class RulesEngine {
     }
 
     // ==========================================
-    // R4 (Chặn): Thuyền viên (BẤT KỲ AI) đang ở trên một chuyến chưa kết thúc khác
+    // R4 (Chặn): Trùng lịch đăng ký xuất bến / hành trình theo ngày, giờ của Thuyền trưởng & Thuyền viên
+    // Thuyền trưởng có thể đi nhiều phương tiện, nhưng không được trùng khoảng thời gian (ngày, giờ)
+    // xuất bến/hành trình với hồ sơ đăng ký xuất bến/hành trình khác.
     // ==========================================
     if (isEnabled('R4')) {
-      const overlapping: string[] = [];
+      const captainConflicts: string[] = [];
+      const otherCrewConflicts: string[] = [];
+      const currentWindow = this.computeTripScheduleWindow(trip, routes, nowTimestamp);
+
+      const isCaptainPosition = (title?: string) => {
+        const lower = (title || '').trim().toLowerCase();
+        return lower.includes('thuyền trưởng') || lower.includes('captain');
+      };
+
+      const isSamePerson = (
+        a: { crewId?: string; certNumber?: string; fullName?: string },
+        b: { crewId?: string; certNumber?: string; fullName?: string }
+      ) => {
+        if (a.crewId && b.crewId && a.crewId === b.crewId && !a.crewId.startsWith('TEMP-')) return true;
+        if (
+          a.certNumber &&
+          b.certNumber &&
+          a.certNumber.trim() !== '' &&
+          a.certNumber.trim().toUpperCase() !== 'CC-VR-SB-TẠM' &&
+          a.certNumber.trim().toLowerCase() === b.certNumber.trim().toLowerCase()
+        ) {
+          return true;
+        }
+        return Boolean(
+          a.fullName &&
+            b.fullName &&
+            a.fullName.trim() !== '' &&
+            a.fullName.trim().toLowerCase() === b.fullName.trim().toLowerCase()
+        );
+      };
+
+      // Gộp danh sách thuyền viên + thông tin thuyền trưởng ở cấp hồ sơ (nếu chưa có trong mảng)
+      const candidates: Array<{
+        crewId?: string;
+        certNumber?: string;
+        fullName?: string;
+        positionTitle?: string;
+        isCaptain: boolean;
+      }> = crewMembers.map((cm) => ({
+        crewId: cm.crewId,
+        certNumber: cm.certNumber,
+        fullName: cm.fullName,
+        positionTitle: cm.positionTitle,
+        isCaptain: isCaptainPosition(cm.positionTitle),
+      }));
+
+      if (
+        (trip.captainName || trip.captainId) &&
+        !candidates.some(
+          (c) =>
+            c.isCaptain &&
+            isSamePerson(c, {
+              crewId: trip.captainId,
+              certNumber: trip.captainCertNo,
+              fullName: trip.captainName,
+            })
+        )
+      ) {
+        candidates.push({
+          crewId: trip.captainId,
+          certNumber: trip.captainCertNo,
+          fullName: trip.captainName,
+          positionTitle: 'Thuyền trưởng',
+          isCaptain: true,
+        });
+      }
 
       allActiveTrips.forEach((other) => {
         if (trip.id && other.id === trip.id) return;
         const otherStatus = toCanonical(other.status);
         if (FINISHED_TRIP_STATUSES.has(otherStatus)) return;
 
-        crewMembers.forEach((cm) => {
-          const matchedOther = (other.crewMembers || []).find((oc) => {
-            if (cm.crewId && oc.crewId && cm.crewId === oc.crewId) return true;
-            if (cm.certNumber && oc.certNumber && cm.certNumber.trim() === oc.certNumber.trim()) {
-              return true;
+        // Chỉ chặn khi khoảng thời gian (ngày, giờ) xuất bến/hành trình của 2 hồ sơ giao nhau
+        const otherWindow = this.computeTripScheduleWindow(other, routes, nowTimestamp);
+        if (!this.doScheduleWindowsOverlap(currentWindow, otherWindow)) {
+          return;
+        }
+
+        const otherTimeDesc = otherWindow
+          ? `xuất bến ${otherWindow.departureLabel}, khung hành trình ${otherWindow.windowLabel}`
+          : other.scheduledDepartureTime || 'chưa rõ giờ';
+
+        const isDifferentVessel = Boolean(
+          trip.vesselId && other.vesselId && other.vesselId !== trip.vesselId
+        );
+
+        const otherCaptainIdentity = {
+          crewId: other.captainId,
+          certNumber: other.captainCertNo,
+          fullName: other.captainName,
+        };
+
+        candidates.forEach((cm) => {
+          const matchedCrew = (other.crewMembers || []).find((oc) => isSamePerson(cm, oc));
+          const matchedOtherCaptain =
+            (otherCaptainIdentity.fullName || otherCaptainIdentity.crewId) &&
+            isSamePerson(cm, otherCaptainIdentity);
+
+          if (matchedCrew || matchedOtherCaptain) {
+            if (cm.isCaptain && isDifferentVessel) {
+              captainConflicts.push(
+                `Thuyền trưởng ${cm.fullName || 'Chưa rõ tên'} trùng lịch với tàu ${other.vesselName} (Hồ sơ ${other.tripNumber} · ${otherTimeDesc})`
+              );
+            } else if (cm.isCaptain) {
+              captainConflicts.push(
+                `Thuyền trưởng ${cm.fullName || 'Chưa rõ tên'} trùng lịch trên tàu ${other.vesselName} (Hồ sơ ${other.tripNumber} · ${otherTimeDesc})`
+              );
+            } else {
+              otherCrewConflicts.push(
+                `${cm.positionTitle || 'Thuyền viên'} ${cm.fullName} trùng lịch với chuyến ${other.tripNumber} của tàu ${other.vesselName} (${otherTimeDesc})`
+              );
             }
-            return (
-              cm.fullName &&
-              oc.fullName &&
-              cm.fullName.trim().toLowerCase() === oc.fullName.trim().toLowerCase()
-            );
-          });
-          if (matchedOther) {
-            overlapping.push(
-              `${cm.positionTitle || 'Thuyền viên'} ${cm.fullName} đang tham gia chuyến ${other.tripNumber} (${other.vesselName})`
-            );
           }
         });
       });
 
-      if (overlapping.length > 0) {
+      const allConflicts = Array.from(new Set([...captainConflicts, ...otherCrewConflicts]));
+
+      if (allConflicts.length > 0) {
+        const hasCaptainConflict = captainConflicts.length > 0;
+        const currentWindowText = currentWindow
+          ? `Khung thời gian hồ sơ đang khai: ${currentWindow.windowLabel}. `
+          : '';
         results.push({
           ruleCode: 'R4',
-          ruleName: 'Không trùng thuyền viên trên chuyến chưa kết thúc',
+          ruleName: 'Không trùng lịch xuất bến / hành trình của thuyền trưởng & thuyền viên',
           status: 'FAILED',
           severity: 'BLOCKING',
-          message: `Phát hiện trùng thuyền viên trên chuyến chưa kết thúc: ${Array.from(new Set(overlapping)).join('; ')}.`,
-          details: 'Mỗi thuyền viên chỉ được tham gia 01 chuyến đang hoạt động tại một thời điểm.',
+          message: hasCaptainConflict
+            ? `Vi phạm trùng lịch Thuyền trưởng: ${allConflicts.join('; ')}.`
+            : `Phát hiện trùng lịch thuyền viên trong khung giờ xuất bến/hành trình: ${allConflicts.join('; ')}.`,
+          details: `${currentWindowText}Thuyền trưởng có thể điều khiển nhiều phương tiện ở các khung giờ khác nhau, nhưng không được trùng khoảng thời gian (ngày, giờ) xuất bến/hành trình với hồ sơ khác.`,
         });
       } else {
         results.push({
           ruleCode: 'R4',
-          ruleName: 'Không trùng thuyền viên trên chuyến chưa kết thúc',
+          ruleName: 'Không trùng lịch xuất bến / hành trình của thuyền trưởng & thuyền viên',
           status: 'PASSED',
           severity: 'INFO',
-          message: 'Không có thuyền viên nào trùng lịch trên chuyến khác chưa kết thúc.',
+          message: currentWindow
+            ? `Không có thuyền trưởng hoặc thuyền viên nào trùng lịch trong khung giờ ${currentWindow.windowLabel}.`
+            : 'Thuyền trưởng và toàn bộ thuyền viên không trùng lịch đăng ký xuất bến trên phương tiện khác.',
         });
       }
     }
@@ -710,6 +877,141 @@ export class RulesEngine {
       blockingCount,
       warningCount,
     };
+  }
+
+  /**
+   * Tính khung thời gian (ngày, giờ) chiếm dụng xuất bến & hành trình của một hồ sơ chuyến:
+   * - Trước giờ xuất bến 15 phút (tập kết, kiểm soát xuất bến tại bến)
+   * - Thời gian hành trình theo tuyến (mặc định 20 phút) + 10 phút cập bến/bàn giao
+   * - Nếu chuyến đang ở trạng thái Đã xuất bến (DA_XUAT_BEN) và chưa cập bến: kéo dài ít nhất đến hiện tại + 10 phút.
+   */
+  public static computeTripScheduleWindow(
+    trip: Partial<TripRecord>,
+    routes: MaritimeRoute[] = [],
+    nowMs: number = Date.now()
+  ): TripScheduleWindow | null {
+    const status = toCanonical(trip.status);
+    const route = trip.routeId ? routes.find((r) => r.id === trip.routeId) : undefined;
+    const durationMinutes = Math.max(
+      10,
+      Number(route?.normalDurationMinutes) || DEFAULT_ROUTE_DURATION_MINUTES
+    );
+
+    const actualDepMs = parseTripTimestamp(trip.actualDepartureTime);
+    const scheduledDepMs = parseTripTimestamp(trip.scheduledDepartureTime);
+    const departureMs = status === 'DA_XUAT_BEN' && actualDepMs !== null ? actualDepMs : scheduledDepMs ?? actualDepMs;
+
+    if (departureMs === null) {
+      return null;
+    }
+
+    const startMs = departureMs - PRE_DEPARTURE_BUFFER_MINUTES * 60 * 1000;
+    const baseEndMs =
+      departureMs + (durationMinutes + POST_ARRIVAL_BUFFER_MINUTES) * 60 * 1000;
+
+    let endMs = baseEndMs;
+    if (status === 'DA_XUAT_BEN' && !trip.actualArrivalTime) {
+      endMs = Math.max(baseEndMs, nowMs + POST_ARRIVAL_BUFFER_MINUTES * 60 * 1000);
+    }
+
+    return {
+      departureMs,
+      startMs,
+      endMs,
+      durationMinutes,
+      departureLabel: formatDepartureDateTime(departureMs),
+      windowLabel: formatWindowRange(startMs, endMs),
+    };
+  }
+
+  /**
+   * Kiểm tra 2 khung thời gian xuất bến/hành trình có giao nhau (trùng lịch) hay không.
+   * Nếu thiếu mốc thời gian hợp lệ ở một trong hai hồ sơ, trả về true để đảm bảo an toàn.
+   */
+  public static doScheduleWindowsOverlap(
+    w1: TripScheduleWindow | null,
+    w2: TripScheduleWindow | null
+  ): boolean {
+    if (!w1 || !w2) return true;
+    return w1.startMs < w2.endMs && w2.startMs < w1.endMs;
+  }
+
+  /**
+   * Kiểm tra xem một thuyền trưởng (hoặc thuyền viên) có bị trùng lịch đăng ký xuất bến / hành trình
+   * trong khoảng thời gian (ngày, giờ) của hồ sơ đang khai báo hay không.
+   */
+  public static findCaptainActiveConflicts(
+    person: { crewId?: string; fullName?: string; certNumber?: string },
+    currentTripId: string | undefined,
+    currentVesselId: string | undefined,
+    allTrips: TripRecord[],
+    currentTripSchedule?: Partial<TripRecord>,
+    routes: MaritimeRoute[] = [],
+    now: Date = new Date()
+  ): CaptainScheduleConflict[] {
+    const conflicts: CaptainScheduleConflict[] = [];
+
+    const normName = (person.fullName || '').trim().toLowerCase();
+    const normCert = (person.certNumber || '').trim().toLowerCase();
+    const validCert = normCert !== '' && normCert !== 'cc-vr-sb-tạm';
+    const validId = Boolean(person.crewId && !person.crewId.startsWith('TEMP-'));
+
+    if (!validId && !validCert && !normName) return conflicts;
+
+    const nowMs = now.getTime();
+    const currentWindow = currentTripSchedule
+      ? this.computeTripScheduleWindow(currentTripSchedule, routes, nowMs)
+      : null;
+
+    const matchesPerson = (other: { crewId?: string; fullName?: string; certNumber?: string }) => {
+      if (validId && other.crewId && other.crewId === person.crewId) return true;
+      if (
+        validCert &&
+        other.certNumber &&
+        other.certNumber.trim().toLowerCase() === normCert
+      ) {
+        return true;
+      }
+      return Boolean(
+        normName && other.fullName && other.fullName.trim().toLowerCase() === normName
+      );
+    };
+
+    allTrips.forEach((other) => {
+      if (currentTripId && other.id === currentTripId) return;
+      const otherStatus = toCanonical(other.status);
+      if (FINISHED_TRIP_STATUSES.has(otherStatus)) return;
+
+      const matchedInCrew = (other.crewMembers || []).some((oc) => matchesPerson(oc));
+      const matchedCaptainField = matchesPerson({
+        crewId: other.captainId,
+        fullName: other.captainName,
+        certNumber: other.captainCertNo,
+      });
+
+      if (!matchedInCrew && !matchedCaptainField) return;
+
+      const otherWindow = this.computeTripScheduleWindow(other, routes, nowMs);
+      if (currentTripSchedule && !this.doScheduleWindowsOverlap(currentWindow, otherWindow)) {
+        return;
+      }
+
+      conflicts.push({
+        tripId: other.id,
+        tripNumber: other.tripNumber,
+        vesselId: other.vesselId,
+        vesselName: other.vesselName,
+        status: otherStatus,
+        isDifferentVessel: Boolean(
+          currentVesselId && other.vesselId && other.vesselId !== currentVesselId
+        ),
+        otherDepartureLabel: otherWindow?.departureLabel || other.scheduledDepartureTime || 'Chưa rõ giờ',
+        otherWindowLabel: otherWindow?.windowLabel || other.scheduledDepartureTime || 'Chưa rõ khung giờ',
+        currentWindowLabel: currentWindow?.windowLabel || currentTripSchedule?.scheduledDepartureTime || '',
+      });
+    });
+
+    return conflicts;
   }
 
   /**

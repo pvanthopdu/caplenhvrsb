@@ -5,6 +5,7 @@
 
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
+import compression from 'compression';
 import fs from 'node:fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -18,12 +19,59 @@ import {
   setSessionCookie,
   verifyFirebaseIdToken,
 } from './server/sessionService.ts';
-import { DossierStorageService } from './server/dossierStorageService.ts';
+import { DossierStorageService, resolveDossierStorageRoot } from './server/dossierStorageService.ts';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const SUPER_ADMIN_EMAILS = new Set([
+  'hanh.atgt@gmail.com',
+  'pvantho@gmail.com',
+]);
+
+function createRateLimiter(options: {
+  windowMs: number;
+  maxRequests: number;
+  message: string;
+}) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+
+  const cleanupTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of hits.entries()) {
+      if (now >= entry.resetAt) {
+        hits.delete(key);
+      }
+    }
+  }, Math.max(options.windowMs, 60_000));
+  cleanupTimer.unref();
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    const now = Date.now();
+    const clientKey = req.ip || req.socket.remoteAddress || 'unknown';
+    const current = hits.get(clientKey);
+
+    if (!current || now >= current.resetAt) {
+      hits.set(clientKey, { count: 1, resetAt: now + options.windowMs });
+      return next();
+    }
+
+    current.count += 1;
+    if (current.count > options.maxRequests) {
+      const retryAfterSec = Math.max(1, Math.ceil((current.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      return res.status(429).json({
+        success: false,
+        error: 'RATE_LIMITED',
+        message: options.message,
+      });
+    }
+
+    return next();
+  };
+}
 
 function resolveFirebaseProjectId(): string {
   if (process.env.FIREBASE_PROJECT_ID) {
@@ -36,7 +84,7 @@ function resolveFirebaseProjectId(): string {
   } catch {
     // Fallback below
   }
-  return 'caplenhvrsb';
+  return 'caplenh-vrsb';
 }
 
 const FIREBASE_PROJECT_ID = resolveFirebaseProjectId();
@@ -67,21 +115,51 @@ export async function createApp(options: CreateAppOptions = {}) {
   const verifyToken = options.verifyIdTokenFn ?? verifyFirebaseIdToken;
   const dossierStorage = new DossierStorageService(options.dossierStorageDir);
 
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use(
+    compression({
+      threshold: 1024,
+      filter: (req, res) => {
+        if (req.path === '/api/ai/chat-stream') return false;
+        return compression.filter(req, res);
+      },
+    })
+  );
   app.use(express.json({ limit: '25mb' }));
   app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(self)');
     next();
+  });
+
+  const authRateLimiter = createRateLimiter({
+    windowMs: 5 * 60 * 1000,
+    maxRequests: 40,
+    message: 'Quá nhiều yêu cầu xác thực trong thời gian ngắn. Vui lòng thử lại sau ít phút.',
+  });
+  const aiRateLimiter = createRateLimiter({
+    windowMs: 5 * 60 * 1000,
+    maxRequests: 60,
+    message: 'Hệ thống AI đang nhận quá nhiều yêu cầu. Vui lòng thử lại sau ít phút.',
+  });
+  const adminConfigRateLimiter = createRateLimiter({
+    windowMs: 5 * 60 * 1000,
+    maxRequests: 20,
+    message: 'Quá nhiều yêu cầu cập nhật cấu hình quản trị. Vui lòng thử lại sau.',
   });
 
   // Health check endpoint (không gia hạn session)
   app.get('/api/health', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       status: 'ok',
       environment: process.env.NODE_ENV || 'development',
       hasApiKey: Boolean(apiKey),
       activeSessions: sessionStore.getActiveSessionCount(),
+      uptimeSeconds: Math.floor(process.uptime()),
+      storageReady: true,
       timestamp: new Date().toISOString(),
     });
   });
@@ -90,8 +168,13 @@ export async function createApp(options: CreateAppOptions = {}) {
   // XÁC THỰC & QUẢN LÝ PHIÊN ĐĂNG NHẬP PHÍA MÁY CHỦ (30 PHÚT KHÔNG HOẠT ĐỘNG)
   // =========================================================================
 
+  app.use('/api/auth', (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
   // Khởi tạo phiên mới từ Firebase ID Token sau khi đăng nhập Gmail thành công
-  app.post('/api/auth/session', async (req: Request, res: Response) => {
+  app.post('/api/auth/session', authRateLimiter, async (req: Request, res: Response) => {
     try {
       const authHeader = req.headers.authorization;
       const bearerToken =
@@ -251,7 +334,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     next();
   };
 
-  app.use('/api/ai', requireActiveSession);
+  app.use('/api/ai', requireActiveSession, aiRateLimiter);
 
   // 1. Endpoint rà soát bất thường hồ sơ (Cross-check 3 biểu mẫu)
   app.post('/api/ai/anomalies', async (req: Request, res: Response) => {
@@ -539,13 +622,13 @@ export async function createApp(options: CreateAppOptions = {}) {
   // =========================================================================
   // CẤU HÌNH THÔNG TIN LIÊN HỆ QUẢN TRỊ HỆ THỐNG (ĐỒNG BỘ TOÀN SERVER)
   // =========================================================================
-  const systemConfigDir = path.join(
-    options.dossierStorageDir || path.join(__dirname, 'CAPLENHVAORA'),
-    '_system_config'
-  );
+  const resolvedStorageRoot = resolveDossierStorageRoot(options.dossierStorageDir);
+  const systemConfigDir = path.join(resolvedStorageRoot, '_system_config');
+  const legacySystemConfigDir = path.join(__dirname, 'CAPLENHVAORA', '_system_config');
   const adminContactFilePath = path.join(systemConfigDir, 'admin-contact.json');
+  const legacyAdminContactFilePath = path.join(legacySystemConfigDir, 'admin-contact.json');
   const DEFAULT_SERVER_ADMIN_CONTACT = {
-    email: 'pvtho@pdu.edu.vn, pvantho@gmail.com',
+    email: 'hanh.atgt@gmail.com, pvantho@gmail.com',
     name: 'Phòng An toàn giao thông — Sở Xây dựng tỉnh Quảng Ngãi',
     phone: '0914 000 001',
   };
@@ -553,8 +636,13 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   const readServerAdminContact = () => {
     try {
-      if (fs.existsSync(adminContactFilePath)) {
-        const raw = fs.readFileSync(adminContactFilePath, 'utf8');
+      const targetPath = fs.existsSync(adminContactFilePath)
+        ? adminContactFilePath
+        : fs.existsSync(legacyAdminContactFilePath)
+        ? legacyAdminContactFilePath
+        : null;
+      if (targetPath) {
+        const raw = fs.readFileSync(targetPath, 'utf8');
         const parsed = JSON.parse(raw) as {
           email?: string;
           name?: string;
@@ -582,16 +670,31 @@ export async function createApp(options: CreateAppOptions = {}) {
     return { ...DEFAULT_SERVER_ADMIN_CONTACT, updatedAt: null };
   };
 
+  app.use('/api/system', (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
   app.get('/api/system/admin-contact', (_req: Request, res: Response) => {
     return res.json({ success: true, contact: readServerAdminContact() });
   });
 
   app.put(
     '/api/system/admin-contact',
+    adminConfigRateLimiter,
     requireActiveSession,
     requireMutationCsrfCheck,
     (req: Request, res: Response) => {
       try {
+        const callerEmail = String((req as any).authSession?.email || '').trim().toLowerCase();
+        if (!SUPER_ADMIN_EMAILS.has(callerEmail)) {
+          return res.status(403).json({
+            success: false,
+            error: 'FORBIDDEN',
+            message: 'Chỉ tài khoản Quản trị hệ thống mới được phép cập nhật thông tin liên hệ quản trị.',
+          });
+        }
+
         const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 240) : '';
         const rawName = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 180) : '';
         const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim().slice(0, 40) : '';
@@ -614,7 +717,7 @@ export async function createApp(options: CreateAppOptions = {}) {
           name: rawName || DEFAULT_SERVER_ADMIN_CONTACT.name,
           phone: rawPhone,
           updatedAt: new Date().toISOString(),
-          updatedByEmail: (req as any).authSession?.email || '',
+          updatedByEmail: callerEmail,
         };
 
         fs.mkdirSync(systemConfigDir, { recursive: true });
@@ -634,13 +737,19 @@ export async function createApp(options: CreateAppOptions = {}) {
   // QUẢN LÝ CA TRỰC (THÊM / CẬP NHẬT / XÓA — ĐỒNG BỘ TOÀN SERVER)
   // =========================================================================
   const dutyShiftsFilePath = path.join(systemConfigDir, 'duty-shifts.json');
+  const legacyDutyShiftsFilePath = path.join(legacySystemConfigDir, 'duty-shifts.json');
   const VALID_SHIFT_GROUPS = new Set(['BQL_CANG', 'CHUYEN_VIEN', 'BIEN_PHONG']);
   const VALID_SHIFT_STATUSES = new Set(['SCHEDULED', 'ACTIVE', 'COMPLETED']);
 
   const readServerDutyShifts = (): { initialized: boolean; shifts: Record<string, any>[] } => {
     try {
-      if (fs.existsSync(dutyShiftsFilePath)) {
-        const raw = fs.readFileSync(dutyShiftsFilePath, 'utf8');
+      const targetPath = fs.existsSync(dutyShiftsFilePath)
+        ? dutyShiftsFilePath
+        : fs.existsSync(legacyDutyShiftsFilePath)
+        ? legacyDutyShiftsFilePath
+        : null;
+      if (targetPath) {
+        const raw = fs.readFileSync(targetPath, 'utf8');
         const parsed = JSON.parse(raw) as { shifts?: Record<string, any>[] } | Record<string, any>[];
         const list = Array.isArray(parsed)
           ? parsed
@@ -1027,7 +1136,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       app.use(
         '/assets',
         express.static(path.join(distPath, 'assets'), {
-          maxAge: '7d',
+          maxAge: '365d',
           immutable: true,
         })
       );
@@ -1035,7 +1144,7 @@ export async function createApp(options: CreateAppOptions = {}) {
         express.static(distPath, {
           setHeaders(res, filePath) {
             if (filePath.endsWith('.html')) {
-              res.setHeader('Cache-Control', 'no-cache');
+              res.setHeader('Cache-Control', 'no-cache, must-revalidate');
             }
           },
         })
@@ -1046,7 +1155,7 @@ export async function createApp(options: CreateAppOptions = {}) {
             'Hệ thống chưa được build giao diện (thiếu dist/index.html). Quản trị viên vui lòng chạy "npm run build" trước khi khởi động server.'
           );
         }
-        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
         return res.sendFile(indexHtmlPath);
       });
     }
@@ -1059,9 +1168,28 @@ export async function startServer() {
   const app = await createApp({ enableStaticAndVite: true });
   const PORT = Number(process.env.PORT) || 3000;
 
-  return app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server Quản lý Cấp lệnh VR-SB đang chạy tại http://0.0.0.0:${PORT}`);
   });
+
+  let shuttingDown = false;
+  const handleShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[Server] Nhận tín hiệu ${signal}, đang đóng kết nối an toàn...`);
+    server.close(() => {
+      process.exit(0);
+    });
+    const forceTimer = setTimeout(() => {
+      process.exit(1);
+    }, 10_000);
+    forceTimer.unref();
+  };
+
+  process.once('SIGTERM', () => handleShutdown('SIGTERM'));
+  process.once('SIGINT', () => handleShutdown('SIGINT'));
+
+  return server;
 }
 
 const isDirectExecution =

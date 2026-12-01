@@ -224,7 +224,9 @@ export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavig
         title="Danh sách hồ sơ cấp lệnh vào/rời bến VR-SB"
         subtitle={
           currentUser.role === 'CAPTAIN'
-            ? `Tàu phụ trách: ${availableVessels[0]?.name || ''} (${availableVessels[0]?.regNumber || ''}) · Hiển thị ${baseRoleTrips.length} hồ sơ theo góc nhìn Thuyền trưởng`
+            ? availableVessels.length > 1
+              ? `Phương tiện sở hữu (${availableVessels.length} tàu): ${availableVessels.map((v) => v.name).join(', ')} · Hiển thị ${baseRoleTrips.length} hồ sơ`
+              : `Tàu phụ trách: ${availableVessels[0]?.name || ''} (${availableVessels[0]?.regNumber || ''}) · Hiển thị ${baseRoleTrips.length} hồ sơ theo góc nhìn Chủ tàu / Thuyền trưởng`
             : `Tài khoản: ${currentUser.fullName} (${getRoleName(currentUser.role)}) · Hiển thị ${baseRoleTrips.length} hồ sơ theo đúng nhiệm vụ/khâu`
         }
         icon={<Files className="w-7 h-7" />}
@@ -331,9 +333,9 @@ export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavig
             />
           </div>
 
-          {/* Lọc theo tàu: Thuyền trưởng chỉ phụ trách 1 tàu duy nhất */}
+          {/* Lọc theo tàu: Chủ tàu có thể sở hữu 1 hoặc nhiều phương tiện */}
           <div>
-            {currentUser.role === 'CAPTAIN' ? (
+            {currentUser.role === 'CAPTAIN' && availableVessels.length <= 1 ? (
               <div className="flex items-center gap-2 py-2.5 sm:py-3 px-3.5 border-2 border-blue-400 bg-blue-50/80 rounded-xl text-blue-950 font-bold select-none h-full text-xs sm:text-sm">
                 <Ship className="w-4 h-4 text-blue-700 shrink-0" />
                 <span className="truncate">
@@ -343,6 +345,19 @@ export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavig
                   Tàu của bạn
                 </span>
               </div>
+            ) : currentUser.role === 'CAPTAIN' ? (
+              <select
+                value={selectedVessel}
+                onChange={(e) => setSelectedVessel(e.target.value)}
+                className="w-full py-2.5 sm:py-3 px-3.5 border-2 border-blue-400 rounded-xl bg-blue-50/50 text-blue-950 font-bold text-xs sm:text-sm focus:ring-2 focus:ring-blue-600"
+              >
+                <option value="ALL">-- Tất cả {availableVessels.length} phương tiện của bạn --</option>
+                {availableVessels.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name} ({v.regNumber})
+                  </option>
+                ))}
+              </select>
             ) : (
               <select
                 value={selectedVessel}

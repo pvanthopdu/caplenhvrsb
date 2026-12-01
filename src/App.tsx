@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import { Sparkles, Loader2, Ship, QrCode, Compass, FileBarChart2 } from 'lucide-react';
 import { auth } from './firebase';
@@ -28,38 +28,106 @@ import {
 } from './utils/systemMetrics';
 import { Navbar } from './components/Navbar';
 import { Sidebar } from './components/Sidebar';
-import { AiAssistantDrawer } from './components/AiAssistantDrawer';
 import { NotificationDrawer } from './components/NotificationDrawer';
-
-import { DashboardPage } from './pages/DashboardPage';
-import { CreateTripPage } from './pages/CreateTripPage';
-import { TripListPage } from './pages/TripListPage';
-import { TripDetailPage } from './pages/TripDetailPage';
-import { IncomingDossierPage } from './pages/IncomingDossierPage';
-import { PortInspectionPage } from './pages/PortInspectionPage';
-import { InternalWorkflowPage } from './pages/InternalWorkflowPage';
-import { OrderApprovalPage } from './pages/OrderApprovalPage';
-import { IssuedOrderViewPage } from './pages/IssuedOrderViewPage';
-import { PublicVerifyPage } from './pages/PublicVerifyPage';
-import { VesselCatalogPage } from './pages/VesselCatalogPage';
-import { CrewCatalogPage } from './pages/CrewCatalogPage';
-import { PortRouteCatalogPage } from './pages/PortRouteCatalogPage';
-import { DutySchedulePage } from './pages/DutySchedulePage';
-import { WeatherManagementPage } from './pages/WeatherManagementPage';
-import { ReportStatisticsPage } from './pages/ReportStatisticsPage';
-import { KpiReportPage } from './pages/KpiReportPage';
-import { SystemAdminPage } from './pages/SystemAdminPage';
-import { UserManagementPage } from './pages/UserManagementPage';
-import { TestScenariosPage } from './pages/TestScenariosPage';
-import { TechDocsPage } from './pages/TechDocsPage';
-import { HelpGuidePage } from './pages/HelpGuidePage';
 import { LoginPage } from './pages/LoginPage';
 import { UnassignedAccessPage } from './pages/UnassignedAccessPage';
 import { WeatherService } from './services/weatherService';
-import { BpDailyTripsPage } from './pages/bp/BpDailyTripsPage';
-import { BpQrVerifyPage } from './pages/bp/BpQrVerifyPage';
-import { BpAtSeaMonitorPage } from './pages/bp/BpAtSeaMonitorPage';
-import { BpReportPage } from './pages/bp/BpReportPage';
+
+// Tải lười (Code Splitting) cho các trang nghiệp vụ & công cụ nặng để giảm kích thước gói tải ban đầu
+const AiAssistantDrawer = lazy(() =>
+  import('./components/AiAssistantDrawer').then((m) => ({ default: m.AiAssistantDrawer }))
+);
+const DashboardPage = lazy(() =>
+  import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage }))
+);
+const CreateTripPage = lazy(() =>
+  import('./pages/CreateTripPage').then((m) => ({ default: m.CreateTripPage }))
+);
+const TripListPage = lazy(() =>
+  import('./pages/TripListPage').then((m) => ({ default: m.TripListPage }))
+);
+const TripDetailPage = lazy(() =>
+  import('./pages/TripDetailPage').then((m) => ({ default: m.TripDetailPage }))
+);
+const IncomingDossierPage = lazy(() =>
+  import('./pages/IncomingDossierPage').then((m) => ({ default: m.IncomingDossierPage }))
+);
+const PortInspectionPage = lazy(() =>
+  import('./pages/PortInspectionPage').then((m) => ({ default: m.PortInspectionPage }))
+);
+const InternalWorkflowPage = lazy(() =>
+  import('./pages/InternalWorkflowPage').then((m) => ({ default: m.InternalWorkflowPage }))
+);
+const OrderApprovalPage = lazy(() =>
+  import('./pages/OrderApprovalPage').then((m) => ({ default: m.OrderApprovalPage }))
+);
+const IssuedOrderViewPage = lazy(() =>
+  import('./pages/IssuedOrderViewPage').then((m) => ({ default: m.IssuedOrderViewPage }))
+);
+const PublicVerifyPage = lazy(() =>
+  import('./pages/PublicVerifyPage').then((m) => ({ default: m.PublicVerifyPage }))
+);
+const VesselCatalogPage = lazy(() =>
+  import('./pages/VesselCatalogPage').then((m) => ({ default: m.VesselCatalogPage }))
+);
+const CrewCatalogPage = lazy(() =>
+  import('./pages/CrewCatalogPage').then((m) => ({ default: m.CrewCatalogPage }))
+);
+const PortRouteCatalogPage = lazy(() =>
+  import('./pages/PortRouteCatalogPage').then((m) => ({ default: m.PortRouteCatalogPage }))
+);
+const DutySchedulePage = lazy(() =>
+  import('./pages/DutySchedulePage').then((m) => ({ default: m.DutySchedulePage }))
+);
+const WeatherManagementPage = lazy(() =>
+  import('./pages/WeatherManagementPage').then((m) => ({ default: m.WeatherManagementPage }))
+);
+const ReportStatisticsPage = lazy(() =>
+  import('./pages/ReportStatisticsPage').then((m) => ({ default: m.ReportStatisticsPage }))
+);
+const KpiReportPage = lazy(() =>
+  import('./pages/KpiReportPage').then((m) => ({ default: m.KpiReportPage }))
+);
+const SystemAdminPage = lazy(() =>
+  import('./pages/SystemAdminPage').then((m) => ({ default: m.SystemAdminPage }))
+);
+const UserManagementPage = lazy(() =>
+  import('./pages/UserManagementPage').then((m) => ({ default: m.UserManagementPage }))
+);
+const TestScenariosPage = lazy(() =>
+  import('./pages/TestScenariosPage').then((m) => ({ default: m.TestScenariosPage }))
+);
+const TechDocsPage = lazy(() =>
+  import('./pages/TechDocsPage').then((m) => ({ default: m.TechDocsPage }))
+);
+const HelpGuidePage = lazy(() =>
+  import('./pages/HelpGuidePage').then((m) => ({ default: m.HelpGuidePage }))
+);
+const BpDailyTripsPage = lazy(() =>
+  import('./pages/bp/BpDailyTripsPage').then((m) => ({ default: m.BpDailyTripsPage }))
+);
+const BpQrVerifyPage = lazy(() =>
+  import('./pages/bp/BpQrVerifyPage').then((m) => ({ default: m.BpQrVerifyPage }))
+);
+const BpAtSeaMonitorPage = lazy(() =>
+  import('./pages/bp/BpAtSeaMonitorPage').then((m) => ({ default: m.BpAtSeaMonitorPage }))
+);
+const BpReportPage = lazy(() =>
+  import('./pages/bp/BpReportPage').then((m) => ({ default: m.BpReportPage }))
+);
+
+function PageLoadingFallback() {
+  return (
+    <div className="min-h-[320px] flex flex-col items-center justify-center gap-3 text-slate-600 py-12">
+      <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center shadow-xs">
+        <Loader2 className="w-5 h-5 animate-spin text-[#0d62e8]" />
+      </div>
+      <span className="text-xs sm:text-sm font-semibold text-slate-600">
+        Đang tải dữ liệu chức năng...
+      </span>
+    </div>
+  );
+}
 
 export default function App() {
   useEffect(() => {
@@ -323,8 +391,14 @@ export default function App() {
   const [publicVerifyCode, setPublicVerifyCode] = useState<string>('');
 
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [aiDrawerMounted, setAiDrawerMounted] = useState(false);
   const [notiDrawerOpen, setNotiDrawerOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const handleOpenAiDrawer = () => {
+    setAiDrawerMounted(true);
+    setAiDrawerOpen(true);
+  };
 
   // Chế độ chữ lớn dành cho thuyền trưởng lớn tuổi và cán bộ quản lý
   const [largeFontMode, setLargeFontMode] = useState<boolean>(() => {
@@ -480,16 +554,18 @@ export default function App() {
           </div>
         </header>
         <main className="flex-1 p-3 sm:p-5 relative z-10">
-          <PublicVerifyPage
-            initialCode={publicVerifyCode}
-            onNavigate={(page) => {
-              if (currentUser && currentUser.role !== 'UNASSIGNED' && currentUser.status !== 'LOCKED') {
-                handleNavigate(page);
-              } else {
-                setCurrentPage('login');
-              }
-            }}
-          />
+          <Suspense fallback={<PageLoadingFallback />}>
+            <PublicVerifyPage
+              initialCode={publicVerifyCode}
+              onNavigate={(page) => {
+                if (currentUser && currentUser.role !== 'UNASSIGNED' && currentUser.status !== 'LOCKED') {
+                  handleNavigate(page);
+                } else {
+                  setCurrentPage('login');
+                }
+              }}
+            />
+          </Suspense>
         </main>
       </div>
     );
@@ -619,12 +695,19 @@ export default function App() {
         currentUser={activeSessionUser}
         onLogout={handleLogout}
         weather={weather}
-        onOpenAiDrawer={() => setAiDrawerOpen(true)}
+        onOpenAiDrawer={handleOpenAiDrawer}
         onOpenNotifications={() => setNotiDrawerOpen(true)}
         unreadNotiCount={unreadNotiCount}
         mobileMenuOpen={mobileMenuOpen}
         setMobileMenuOpen={setMobileMenuOpen}
         onNavigate={handleNavigate}
+        onProfileUpdated={(updatedUser) => {
+          if (bpDemoUser && bpDemoUser.id === updatedUser.id) {
+            setBpDemoUser(updatedUser);
+          } else {
+            setCurrentUser(updatedUser);
+          }
+        }}
         largeFontMode={largeFontMode}
         onToggleLargeFont={handleToggleLargeFont}
         sidebarCollapsed={sidebarCollapsed}
@@ -647,6 +730,7 @@ export default function App() {
         />
 
         <main className="flex-1 p-3 sm:p-5 lg:p-6 pb-24 sm:pb-24 min-w-0 w-full overflow-x-clip transition-all duration-300">
+          <Suspense fallback={<PageLoadingFallback />}>
           {currentPage === 'bp-daily-trips' && (
             <BpDailyTripsPage currentUser={activeSessionUser} initialTripId={selectedTripId} />
           )}
@@ -672,7 +756,7 @@ export default function App() {
               currentUser={activeSessionUser}
               weather={weather}
               onNavigate={handleNavigate}
-              onOpenAiDrawer={() => setAiDrawerOpen(true)}
+              onOpenAiDrawer={handleOpenAiDrawer}
             />
           )}
 
@@ -693,7 +777,7 @@ export default function App() {
               tripId={selectedTripId || (trips[0]?.id || '')}
               currentUser={activeSessionUser}
               onNavigate={handleNavigate}
-              onOpenAiDrawer={() => setAiDrawerOpen(true)}
+              onOpenAiDrawer={handleOpenAiDrawer}
             />
           )}
 
@@ -758,14 +842,14 @@ export default function App() {
               currentUser={activeSessionUser}
               weather={weather}
               onRefreshWeather={handleRefreshWeather}
-              onOpenAiDrawer={() => setAiDrawerOpen(true)}
+              onOpenAiDrawer={handleOpenAiDrawer}
             />
           )}
 
           {currentPage === 'reports' && (
             <ReportStatisticsPage
               currentUser={activeSessionUser}
-              onOpenAiDrawer={() => setAiDrawerOpen(true)}
+              onOpenAiDrawer={handleOpenAiDrawer}
             />
           )}
 
@@ -804,6 +888,7 @@ export default function App() {
           {currentPage === 'guide' && (
             <HelpGuidePage />
           )}
+          </Suspense>
         </main>
       </div>
 
@@ -900,7 +985,7 @@ export default function App() {
         {/* 2. Nút Trợ lý AI: Rê chuột để mở rộng trên màn hình vừa/lớn */}
         <button
           type="button"
-          onClick={() => setAiDrawerOpen(true)}
+          onClick={handleOpenAiDrawer}
           className="group flex items-center h-10 sm:h-11 pl-2.5 rounded-l-2xl border-y border-l border-purple-500/40 bg-gradient-to-r from-purple-700 via-indigo-700 to-blue-700 text-white transition-all duration-300 ease-out cursor-pointer shadow-lg hover:shadow-2xl hover:from-purple-600 hover:to-indigo-600 active:scale-95 ring-1 ring-purple-300/30 shadow-purple-900/25 overflow-hidden max-w-[42px] sm:hover:max-w-[210px]"
           title="Mở Trợ lý AI: Hỗ trợ rà soát hồ sơ, thời tiết & quy trình xuất bến"
           aria-label="Mở Trợ lý AI"
@@ -923,11 +1008,15 @@ export default function App() {
         </button>
       </aside>
 
-      <AiAssistantDrawer
-        isOpen={aiDrawerOpen}
-        onClose={() => setAiDrawerOpen(false)}
-        selectedTrip={currentSelectedTrip}
-      />
+      {aiDrawerMounted && (
+        <Suspense fallback={null}>
+          <AiAssistantDrawer
+            isOpen={aiDrawerOpen}
+            onClose={() => setAiDrawerOpen(false)}
+            selectedTrip={currentSelectedTrip}
+          />
+        </Suspense>
+      )}
 
       <NotificationDrawer
         isOpen={notiDrawerOpen}

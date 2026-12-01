@@ -92,7 +92,7 @@ if [ -d "$APP_DIR" ]; then
       cp -a "$APP_DIR/$file_name" "$BACKUP_DIR/$file_name"
     fi
   done
-  for dir_name in data uploads storage; do
+  for dir_name in data uploads storage CAPLENHVAORA; do
     if [ -d "$APP_DIR/$dir_name" ]; then
       cp -a "$APP_DIR/$dir_name" "$BACKUP_DIR/$dir_name"
     fi
@@ -151,7 +151,7 @@ if [ -f "$BACKUP_DIR/firebase-applet-config.json" ]; then
   cp -f "$BACKUP_DIR/firebase-applet-config.json" "$APP_DIR/firebase-applet-config.json"
 fi
 
-for dir_name in data uploads storage; do
+for dir_name in data uploads storage CAPLENHVAORA; do
   if [ -d "$BACKUP_DIR/$dir_name" ]; then
     rm -rf "$APP_DIR/$dir_name"
     cp -a "$BACKUP_DIR/$dir_name" "$APP_DIR/$dir_name"
@@ -175,9 +175,13 @@ module.exports = {
       autorestart: true,
       watch: false,
       max_memory_restart: '700M',
+      kill_timeout: 10000,
+      listen_timeout: 15000,
+      exp_backoff_restart_delay: 200,
       env: {
         NODE_ENV: 'production',
         PORT: ${APP_PORT},
+        DOSSIER_STORAGE_DIR: 'data/ho-so-chuyen',
       },
       error_file: './logs/pm2-error.log',
       out_file: './logs/pm2-out.log',
@@ -204,8 +208,9 @@ sleep 3
 pm2 status
 
 if command -v curl >/dev/null 2>&1; then
-  echo "  -> Kiểm tra HTTP http://127.0.0.1:${APP_PORT}:"
-  curl -fsSI "http://127.0.0.1:${APP_PORT}" | head -n 5 || true
+  echo "  -> Kiểm tra HTTP http://127.0.0.1:${APP_PORT}/api/health:"
+  curl -fsS "http://127.0.0.1:${APP_PORT}/api/health" || true
+  echo ""
 fi
 
 if command -v nginx >/dev/null 2>&1; then
@@ -221,4 +226,5 @@ echo "  - Ứng dụng đang chạy tại : http://127.0.0.1:${APP_PORT}"
 echo "  - Tên miền               : ${APP_DOMAIN}"
 echo "  - Bản sao lưu an toàn    : ${BACKUP_DIR}"
 echo "  - Xem log trực tiếp      : pm2 logs ${PM2_NAME}"
+echo "  - Lưu ý Nginx            : Đảm bảo client_max_body_size >= 25M;"
 echo "=================================================================="

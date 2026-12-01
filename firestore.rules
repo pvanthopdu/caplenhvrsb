@@ -128,7 +128,7 @@ service cloud.firestore {
         && (!('lastLogin' in data) || (data.lastLogin is string && data.lastLogin.size() <= 64))
         && (!('assignedVesselIds' in data) || (
           data.assignedVesselIds is list &&
-          data.assignedVesselIds.size() <= 10 &&
+          data.assignedVesselIds.size() <= 30 &&
           (data.assignedVesselIds.size() == 0 || (data.assignedVesselIds[0] is string && data.assignedVesselIds[0].size() <= 64))
         ));
     }
@@ -166,7 +166,7 @@ service cloud.firestore {
         && (!('assignedAt' in data) || (data.assignedAt is string && data.assignedAt.size() <= 64))
         && (!('assignedVesselIds' in data) || (
           data.assignedVesselIds is list &&
-          data.assignedVesselIds.size() <= 10 &&
+          data.assignedVesselIds.size() <= 30 &&
           (data.assignedVesselIds.size() == 0 || (data.assignedVesselIds[0] is string && data.assignedVesselIds[0].size() <= 64))
         ));
     }
@@ -251,6 +251,10 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
+          !(existing().email.lower() in ['hanh.atgt@gmail.com', 'pvantho@gmail.com']) ||
+          (incoming().role == 'ADMIN' && incoming().status == 'ACTIVE')
+        )
+        && (
           (
             isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -263,7 +267,7 @@ service cloud.firestore {
             request.auth.uid == userId &&
             incoming().role == existing().role &&
             incoming().status == existing().status &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'avatar', 'lastLogin', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'avatar', 'lastLogin', 'updatedAt'])
           ) ||
           (
             request.auth.uid == userId &&

@@ -340,13 +340,14 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
   const [selectedCaptainId, setSelectedCaptainId] = useState<string>(() => {
     if (existingTrip?.captainId) return existingTrip.captainId;
-    if (currentUser.role === 'CAPTAIN' && userCaptainCrew) {
-      return userCaptainCrew.id;
-    }
     const byVessel = crewCatalog.find(
       (c) => c.position === 'CAPTAIN' && c.assignedVesselId === selectedVesselId
     );
-    return byVessel?.id || crewCatalog.find((c) => c.position === 'CAPTAIN')?.id || '';
+    if (byVessel) return byVessel.id;
+    if (currentUser.role === 'CAPTAIN' && userCaptainCrew) {
+      return userCaptainCrew.id;
+    }
+    return crewCatalog.find((c) => c.position === 'CAPTAIN')?.id || '';
   });
 
   const [crewMembers, setCrewMembers] = useState<
@@ -364,43 +365,27 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     }[]
   >(() => {
     if (existingTrip?.crewMembers && existingTrip.crewMembers.length > 0) {
-      return existingTrip.crewMembers.map((c, idx) => {
-        if (idx === 0 && currentUser.role === 'CAPTAIN') {
-          return {
-            crewId: userCaptainCrew?.id || c.crewId,
-            fullName: currentUser.fullName,
-            positionTitle: 'Thuyền trưởng',
-            certNumber: userCaptainCrew?.certNumber || c.certNumber || 'TT-VRSB-00821',
-            certExpireDate: userCaptainCrew?.certExpireDate || c.certExpireDate || '2028-06-30',
-            nationality: c.nationality || 'Việt Nam',
-            birthDate: c.birthDate || '1980',
-            birthPlace: c.birthPlace || 'Lý Sơn, Quảng Ngãi',
-            passportNumber: userCaptainCrew?.citizenId || c.passportNumber || '',
-            isTemporary: c.isTemporary,
-          };
-        }
-        return {
-          crewId: c.crewId,
-          fullName: c.fullName,
-          positionTitle: c.positionTitle,
-          certNumber: c.certNumber,
-          certExpireDate: c.certExpireDate,
-          nationality: c.nationality || 'Việt Nam',
-          birthDate: c.birthDate || '1982',
-          birthPlace: c.birthPlace || 'Quảng Ngãi',
-          passportNumber: c.passportNumber || '',
-          isTemporary: c.isTemporary,
-        };
-      });
+      return existingTrip.crewMembers.map((c) => ({
+        crewId: c.crewId,
+        fullName: c.fullName,
+        positionTitle: c.positionTitle,
+        certNumber: c.certNumber,
+        certExpireDate: c.certExpireDate,
+        nationality: c.nationality || 'Việt Nam',
+        birthDate: c.birthDate || '1982',
+        birthPlace: c.birthPlace || 'Quảng Ngãi',
+        passportNumber: c.passportNumber || '',
+        isTemporary: c.isTemporary,
+      }));
     }
     // Mặc định nạp từ danh mục thuyền viên (nếu có) theo đúng chức danh và tàu đang chọn
     const vesselCapt = crewCatalog.find(
       (c) => c.position === 'CAPTAIN' && c.assignedVesselId === selectedVesselId
     );
     const capt =
-      currentUser.role === 'CAPTAIN' && userCaptainCrew
-        ? userCaptainCrew
-        : vesselCapt || crewCatalog.find((c) => c.position === 'CAPTAIN');
+      vesselCapt ||
+      (currentUser.role === 'CAPTAIN' && userCaptainCrew ? userCaptainCrew : undefined) ||
+      crewCatalog.find((c) => c.position === 'CAPTAIN');
     const eng = crewCatalog.find(
       (c) => c.position === 'CHIEF_ENGINEER' && (!c.assignedVesselId || c.assignedVesselId === selectedVesselId)
     );
@@ -424,7 +409,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     if (capt) {
       initialCrew.push({
         crewId: capt.id,
-        fullName: currentUser.role === 'CAPTAIN' ? currentUser.fullName : capt.fullName,
+        fullName: capt.fullName,
         positionTitle: 'Thuyền trưởng',
         certNumber: capt.certNumber,
         certExpireDate: capt.certExpireDate,
@@ -762,15 +747,81 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     return `${departureDate}T${departureHour}:${departureMinute}`;
   }, [departureDate, departureHour, departureMinute]);
 
+  const currentTripSchedule = useMemo(
+    () => ({
+      scheduledDepartureTime: fullDepartureTime,
+      routeId: selectedRouteId,
+      status: existingTrip?.status || ('NHAP' as const),
+      actualDepartureTime: existingTrip?.actualDepartureTime,
+    }),
+    [fullDepartureTime, selectedRouteId, existingTrip?.status, existingTrip?.actualDepartureTime]
+  );
+
+  const currentScheduleWindow = useMemo(
+    () => RulesEngine.computeTripScheduleWindow(currentTripSchedule, routes),
+    [currentTripSchedule, routes]
+  );
+
+  // Kiểm tra xung đột Thuyền trưởng trùng khoảng thời gian (ngày, giờ) xuất bến/hành trình (thời gian thực)
+  const captainConflictsById = useMemo(() => {
+    const map = new Map<
+      string,
+      ReturnType<typeof RulesEngine.findCaptainActiveConflicts>
+    >();
+    crewCatalog
+      .filter((c) => c.position === 'CAPTAIN')
+      .forEach((c) => {
+        const conflicts = RulesEngine.findCaptainActiveConflicts(
+          { crewId: c.id, fullName: c.fullName, certNumber: c.certNumber },
+          existingTrip?.id,
+          selectedVesselId,
+          existingTrips,
+          currentTripSchedule,
+          routes
+        );
+        if (conflicts.length > 0) {
+          map.set(c.id, conflicts);
+        }
+      });
+    return map;
+  }, [crewCatalog, existingTrip?.id, selectedVesselId, existingTrips, currentTripSchedule, routes]);
+
+  const activeCaptainRow = useMemo(() => {
+    return (
+      crewMembers.find((m) => {
+        const lower = (m.positionTitle || '').toLowerCase();
+        return lower.includes('thuyền trưởng') || lower.includes('captain');
+      }) || crewMembers[0]
+    );
+  }, [crewMembers]);
+
+  const selectedCaptainActiveConflicts = useMemo(() => {
+    if (!activeCaptainRow) return [];
+    return RulesEngine.findCaptainActiveConflicts(
+      {
+        crewId: activeCaptainRow.crewId,
+        fullName: activeCaptainRow.fullName,
+        certNumber: activeCaptainRow.certNumber,
+      },
+      existingTrip?.id,
+      selectedVesselId,
+      existingTrips,
+      currentTripSchedule,
+      routes
+    );
+  }, [activeCaptainRow, existingTrip?.id, selectedVesselId, existingTrips, currentTripSchedule, routes]);
+
   // Hồ sơ đối tượng hiện tại
   const currentDraftTrip = useMemo<Partial<TripRecord>>(() => {
     const route = routes.find((r) => r.id === selectedRouteId) || routes[0];
     const depPort = ports.find((p) => p.id === departurePortId) || ports[0];
     const arrPort = ports.find((p) => p.id === arrivalPortId) || ports[1];
-    const capt =
-      currentUser.role === 'CAPTAIN' && userCaptainCrew
-        ? userCaptainCrew
-        : crewCatalog.find((c) => c.id === selectedCaptainId) || crewCatalog[0];
+    const catalogCapt = crewCatalog.find((c) => c.id === selectedCaptainId) || crewCatalog[0];
+    const captainId = activeCaptainRow?.crewId || catalogCapt?.id || '';
+    const captainName = activeCaptainRow?.fullName || catalogCapt?.fullName || currentUser.fullName;
+    const captainCertNo = activeCaptainRow?.certNumber || catalogCapt?.certNumber || '';
+    const captainCertExpireDate =
+      activeCaptainRow?.certExpireDate || catalogCapt?.certExpireDate || '';
 
     return {
       ...(existingTrip || {}),
@@ -792,10 +843,10 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       arrivalPortName: arrPort?.name,
       scheduledDepartureTime: fullDepartureTime,
       createdDate: departureDate,
-      captainId: capt.id,
-      captainName: currentUser.role === 'CAPTAIN' ? currentUser.fullName : capt.fullName,
-      captainCertNo: capt.certNumber,
-      captainCertExpireDate: capt.certExpireDate,
+      captainId,
+      captainName,
+      captainCertNo,
+      captainCertExpireDate,
       crewMembers: crewMembers,
       passengerCount: passengers.length,
       passengers: passengers,
@@ -877,9 +928,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       existingTrips,
       rulesConfig,
       activeBpStops,
-      { context: 'SUBMIT' }
+      { context: 'SUBMIT', routes }
     );
-  }, [currentDraftTrip, selectedVessel, crewMembers, weather, existingTrips, rulesConfig, activeBpStops]);
+  }, [currentDraftTrip, selectedVessel, crewMembers, weather, existingTrips, rulesConfig, activeBpStops, routes]);
 
   // Danh sách kết quả kiểm tra Bước 6: chỉ hiển thị các kiểm tra liên quan đến
   // tàu (phương tiện), thuyền viên, hàng hóa và giấy tờ liên quan đến thuyền
@@ -1031,7 +1082,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         code: 'R4',
         groupKey: 'THUYEN_VIEN',
         groupTitle: 'II. Kiểm tra thuyền viên',
-        title: 'Thuyền viên trên chuyến chưa kết thúc',
+        title: 'Không trùng lịch xuất bến / hành trình của thuyền trưởng & thuyền viên',
         status: r4.status,
         severity: r4.severity,
         message: r4Message,
@@ -1726,34 +1777,24 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     if (!prev) return;
     setPendingCopyTrip(null);
 
-    setCrewMembers(
-      prev.crewMembers.map((c, idx) => {
-        if (idx === 0 && currentUser.role === 'CAPTAIN') {
-          return {
-            crewId: userCaptainCrew?.id || c.crewId,
-            fullName: currentUser.fullName,
-            positionTitle: 'Thuyền trưởng',
-            certNumber: userCaptainCrew?.certNumber || c.certNumber,
-            certExpireDate: userCaptainCrew?.certExpireDate || c.certExpireDate,
-            nationality: c.nationality || 'Việt Nam',
-            birthDate: c.birthDate || '1980',
-            birthPlace: c.birthPlace || 'Lý Sơn, Quảng Ngãi',
-            passportNumber: userCaptainCrew?.citizenId || c.passportNumber || '',
-          };
-        }
-        return {
-          crewId: c.crewId,
-          fullName: c.fullName,
-          positionTitle: c.positionTitle,
-          certNumber: c.certNumber,
-          certExpireDate: c.certExpireDate,
-          nationality: c.nationality || 'Việt Nam',
-          birthDate: c.birthDate || '1982',
-          birthPlace: c.birthPlace || 'Quảng Ngãi',
-          passportNumber: c.passportNumber || '',
-        };
-      })
+    const copiedCrew = prev.crewMembers.map((c) => ({
+      crewId: c.crewId,
+      fullName: c.fullName,
+      positionTitle: c.positionTitle,
+      certNumber: c.certNumber,
+      certExpireDate: c.certExpireDate,
+      nationality: c.nationality || 'Việt Nam',
+      birthDate: c.birthDate || '1982',
+      birthPlace: c.birthPlace || 'Quảng Ngãi',
+      passportNumber: c.passportNumber || '',
+    }));
+    setCrewMembers(copiedCrew);
+    const copiedCaptain = copiedCrew.find((m) =>
+      (m.positionTitle || '').toLowerCase().includes('thuyền trưởng')
     );
+    if (copiedCaptain && crewCatalog.some((c) => c.id === copiedCaptain.crewId)) {
+      setSelectedCaptainId(copiedCaptain.crewId);
+    }
     setCargoTons(prev.cargoTons);
     setCargoDescription(prev.cargoDescription || '');
     setTripSeqOfDay((prev.tripSeqOfDay || 1) + 1);
@@ -1769,34 +1810,24 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       showToast('info', 'Chưa có danh sách thuyền viên chuyến trước của tàu này.');
       return;
     }
-    setCrewMembers(
-      prev.crewMembers.map((c, idx) => {
-        if (idx === 0 && currentUser.role === 'CAPTAIN') {
-          return {
-            crewId: userCaptainCrew?.id || c.crewId,
-            fullName: currentUser.fullName,
-            positionTitle: 'Thuyền trưởng',
-            certNumber: userCaptainCrew?.certNumber || c.certNumber,
-            certExpireDate: userCaptainCrew?.certExpireDate || c.certExpireDate,
-            nationality: c.nationality || 'Việt Nam',
-            birthDate: c.birthDate || '1980',
-            birthPlace: c.birthPlace || 'Lý Sơn, Quảng Ngãi',
-            passportNumber: userCaptainCrew?.citizenId || c.passportNumber || '',
-          };
-        }
-        return {
-          crewId: c.crewId,
-          fullName: c.fullName,
-          positionTitle: c.positionTitle,
-          certNumber: c.certNumber,
-          certExpireDate: c.certExpireDate,
-          nationality: c.nationality || 'Việt Nam',
-          birthDate: c.birthDate || '1982',
-          birthPlace: c.birthPlace || 'Quảng Ngãi',
-          passportNumber: c.passportNumber || '',
-        };
-      })
+    const copiedCrew = prev.crewMembers.map((c) => ({
+      crewId: c.crewId,
+      fullName: c.fullName,
+      positionTitle: c.positionTitle,
+      certNumber: c.certNumber,
+      certExpireDate: c.certExpireDate,
+      nationality: c.nationality || 'Việt Nam',
+      birthDate: c.birthDate || '1982',
+      birthPlace: c.birthPlace || 'Quảng Ngãi',
+      passportNumber: c.passportNumber || '',
+    }));
+    setCrewMembers(copiedCrew);
+    const copiedCaptain = copiedCrew.find((m) =>
+      (m.positionTitle || '').toLowerCase().includes('thuyền trưởng')
     );
+    if (copiedCaptain && crewCatalog.some((c) => c.id === copiedCaptain.crewId)) {
+      setSelectedCaptainId(copiedCaptain.crewId);
+    }
     showToast('success', 'Đã nạp nguyên đội ngũ thuyền viên của chuyến gần nhất!');
   };
 
@@ -2084,8 +2115,13 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     }
   };
 
-  // Nếu là thuyền trưởng, chặn sửa hồ sơ không thuộc tàu mình phụ trách
-  if (currentUser.role === 'CAPTAIN' && existingTrip && selectableVessels[0] && existingTrip.vesselId !== selectableVessels[0].id) {
+  // Nếu là chủ tàu / thuyền trưởng, chặn sửa hồ sơ không thuộc các phương tiện được phân quyền
+  if (
+    currentUser.role === 'CAPTAIN' &&
+    existingTrip &&
+    selectableVessels.length > 0 &&
+    !selectableVessels.some((v) => v.id === existingTrip.vesselId)
+  ) {
     return (
       <div className="p-8 text-center bg-white rounded-2xl border border-rose-200 shadow-sm max-w-xl mx-auto my-12 animate-in fade-in">
         <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center mx-auto mb-4">
@@ -2093,7 +2129,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         </div>
         <h2 className="text-base font-bold text-slate-900">Không có quyền sửa hồ sơ này</h2>
         <p className="text-slate-600 text-xs mt-2 leading-relaxed">
-          Mỗi tài khoản thuyền trưởng/chủ tàu chỉ phụ trách 1 tàu. Bạn không thể chỉnh sửa hồ sơ của phương tiện khác ({existingTrip.vesselName} - {existingTrip.vesselRegNumber}).
+          Bạn chỉ có thể chỉnh sửa hồ sơ của các phương tiện thuộc quyền sở hữu/phụ trách của tài khoản này ({existingTrip.vesselName} - {existingTrip.vesselRegNumber} không nằm trong danh sách tàu của bạn).
         </p>
         <button
           onClick={() => onNavigate('trips')}
@@ -2397,29 +2433,36 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           <p className="text-[11px] text-slate-500 mt-0.5">Tàu thực hiện chuyến đi</p>
                         </td>
                         <td className="py-3.5 px-3 align-top">
-                          {currentUser.role === 'CAPTAIN' ? (
+                          {currentUser.role === 'CAPTAIN' && selectableVessels.length <= 1 ? (
                             <div className="flex items-center justify-between gap-2 px-3 py-2 bg-white border border-blue-300 rounded-xl">
                               <div>
                                 <p className="text-sm font-black text-slate-900">
                                   {selectedVessel?.name} ({selectedVessel?.regNumber})
                                 </p>
                                 <p className="text-[11px] text-blue-700 font-semibold">
-                                  Tàu phụ trách theo tài khoản thuyền trưởng
+                                  Phương tiện phụ trách theo tài khoản Chủ tàu / Thuyền trưởng
                                 </p>
                               </div>
                             </div>
                           ) : (
-                            <select
-                              value={selectedVesselId}
-                              onChange={(e) => setSelectedVesselId(e.target.value)}
-                              className="w-full px-3 py-2 text-xs sm:text-sm font-extrabold text-slate-900 border border-slate-300 rounded-xl bg-white focus:border-blue-600"
-                            >
-                              {selectableVessels.map((v) => (
-                                <option key={v.id} value={v.id}>
-                                  {v.name} ({v.regNumber}) · {v.maxPassengers} khách · {v.maxCargoTons} tấn
-                                </option>
-                              ))}
-                            </select>
+                            <div className="space-y-1.5">
+                              <select
+                                value={selectedVesselId}
+                                onChange={(e) => setSelectedVesselId(e.target.value)}
+                                className="w-full px-3 py-2 text-xs sm:text-sm font-extrabold text-slate-900 border border-slate-300 rounded-xl bg-white focus:border-blue-600"
+                              >
+                                {selectableVessels.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.name} ({v.regNumber}) · {v.maxPassengers} khách · {v.maxCargoTons} tấn
+                                  </option>
+                                ))}
+                              </select>
+                              {currentUser.role === 'CAPTAIN' && (
+                                <p className="text-[11px] text-blue-700 font-semibold">
+                                  Chủ tàu sở hữu {selectableVessels.length} phương tiện — chọn tàu cần đăng ký xuất bến
+                                </p>
+                              )}
+                            </div>
                           )}
                         </td>
                         <td className="py-3.5 px-3 align-top text-[11px] text-slate-700 space-y-1 tabular-nums">
@@ -2761,77 +2804,103 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             </div>
           </div>
 
-          {/* Thanh chọn / hiển thị Thuyền trưởng chỉ huy trực ca */}
-          <div className="p-3.5 bg-blue-50/70 rounded-2xl border border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-            <div className="shrink-0">
-              <p className="font-extrabold text-slate-900">
-                Thuyền trưởng chỉ huy trực ca (*)
-              </p>
-              {currentUser.role === 'CAPTAIN' && (
-                <p className="text-[11px] text-blue-700 font-semibold mt-0.5">
-                  Tài khoản đang thực hiện khai báo
+          {/* Thanh chọn Thuyền trưởng chỉ huy trực ca (cho phép điều động đa tàu, chặn trùng khung ngày/giờ xuất bến) */}
+          <div className="p-3.5 bg-blue-50/70 rounded-2xl border border-blue-200 space-y-2.5 text-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="shrink-0">
+                <p className="font-extrabold text-slate-900">
+                  Thuyền trưởng chỉ huy trực ca (*)
                 </p>
-              )}
-            </div>
-
-            {currentUser.role === 'CAPTAIN' ? (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700 tabular-nums">
-                <strong className="text-slate-950 text-sm">{currentUser.fullName}</strong>
-                <span className="text-slate-400" aria-hidden="true">·</span>
-                <span>{userCaptainCrew.certType || 'Thuyền trưởng hạng 2 VR-SB'}</span>
-                <span className="text-slate-400" aria-hidden="true">·</span>
-                <span>
-                  Bằng: <strong className="font-mono text-blue-950">{userCaptainCrew.certNumber}</strong>
-                </span>
-                <span className="text-slate-400" aria-hidden="true">·</span>
-                <span>
-                  Hạn:{' '}
-                  <strong className={userCaptainCrew.certExpireDate < todayIso ? 'text-red-600' : 'text-slate-900'}>
-                    {userCaptainCrew.certExpireDate}
-                  </strong>
-                </span>
-                <span className="text-slate-400" aria-hidden="true">·</span>
-                <span>SĐT: {currentUser.phone || userCaptainCrew.phone}</span>
+                <p className="text-[11px] text-blue-800 font-medium mt-0.5">
+                  Thuyền trưởng có thể đi nhiều tàu, chỉ chặn nếu trùng khoảng ngày, giờ xuất bến/hành trình
+                </p>
+                {currentScheduleWindow && (
+                  <p className="text-[11px] text-slate-600 font-semibold mt-0.5 tabular-nums">
+                    Khung giờ chuyến này: <strong className="text-blue-900">{currentScheduleWindow.windowLabel}</strong>
+                  </p>
+                )}
               </div>
-            ) : (
+
               <select
-                value={selectedCaptainId}
+                value={crewCatalog.some((c) => c.id === selectedCaptainId) ? selectedCaptainId : ''}
                 onChange={(e) => {
-                  setSelectedCaptainId(e.target.value);
-                  const capt = crewCatalog.find((c) => c.id === e.target.value);
+                  const nextId = e.target.value;
+                  setSelectedCaptainId(nextId);
+                  const capt = crewCatalog.find((c) => c.id === nextId);
                   if (capt) {
-                    setCrewMembers((prev) =>
-                      prev.map((item, idx) =>
-                        idx === 0
-                          ? {
-                              ...item,
-                              crewId: capt.id,
-                              fullName: capt.fullName,
-                              certNumber: capt.certNumber,
-                              certExpireDate: capt.certExpireDate,
-                            }
-                          : item
-                      )
-                    );
+                    setCrewMembers((prev) => {
+                      const captainIdx = prev.findIndex((m) =>
+                        (m.positionTitle || '').toLowerCase().includes('thuyền trưởng')
+                      );
+                      const updatedCaptainRow = {
+                        crewId: capt.id,
+                        fullName: capt.fullName,
+                        positionTitle: 'Thuyền trưởng',
+                        certNumber: capt.certNumber,
+                        certExpireDate: capt.certExpireDate,
+                        nationality: capt.nationality || 'Việt Nam',
+                        birthDate: capt.birthDate || '1980',
+                        birthPlace: capt.birthPlace || 'Lý Sơn, Quảng Ngãi',
+                        passportNumber: capt.citizenId || '',
+                        isTemporary: false,
+                      };
+                      if (captainIdx >= 0) {
+                        return prev.map((item, idx) =>
+                          idx === captainIdx ? { ...item, ...updatedCaptainRow } : item
+                        );
+                      }
+                      return [updatedCaptainRow, ...prev];
+                    });
                   }
                 }}
-                className="w-full sm:max-w-xl px-3 py-2 text-xs font-bold border border-blue-300 rounded-xl bg-white focus:border-blue-600"
+                className={`w-full sm:max-w-xl px-3 py-2 text-xs font-bold border rounded-xl bg-white focus:border-blue-600 ${
+                  selectedCaptainActiveConflicts.length > 0
+                    ? 'border-red-400 ring-2 ring-red-200 text-red-900'
+                    : 'border-blue-300 text-slate-900'
+                }`}
               >
+                <option value="">-- Chọn Thuyền trưởng từ danh bạ --</option>
                 {crewCatalog
                   .filter((c) => c.position === 'CAPTAIN')
                   .map((c) => {
                     const assignedVessel = vessels.find((v) => v.id === c.assignedVesselId);
-                    const vesselLabel = assignedVessel ? ` [${assignedVessel.name}]` : '';
+                    const vesselLabel = assignedVessel ? ` [Tàu thường trực: ${assignedVessel.name}]` : '';
                     const phoneLabel = c.phone ? ` · SĐT: ${c.phone}` : '';
+                    const conflicts = captainConflictsById.get(c.id) || [];
+                    const busyLabel =
+                      conflicts.length > 0
+                        ? ` ⛔ TRÙNG LỊCH: ${conflicts[0].vesselName} (${conflicts[0].tripNumber} · ${conflicts[0].otherDepartureLabel})`
+                        : '';
                     return (
                       <option key={c.id} value={c.id}>
                         {c.fullName}
                         {vesselLabel}
                         {phoneLabel} · Bằng: {c.certNumber} · Hạn: {c.certExpireDate}
+                        {busyLabel}
                       </option>
                     );
                   })}
               </select>
+            </div>
+
+            {selectedCaptainActiveConflicts.length > 0 && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-red-900 flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <div className="space-y-0.5 text-xs">
+                  <p className="font-extrabold">
+                    Trùng lịch đăng ký xuất bến của Thuyền trưởng {activeCaptainRow?.fullName} (Chặn nộp theo quy tắc R4)
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-red-800">
+                    {selectedCaptainActiveConflicts
+                      .map(
+                        (cf) =>
+                          `Trùng khung thời gian với tàu ${cf.vesselName} (Hồ sơ ${cf.tripNumber} · xuất bến ${cf.otherDepartureLabel}, khoảng hành trình ${cf.otherWindowLabel})`
+                      )
+                      .join('; ')}
+                    . Vui lòng chọn Thuyền trưởng khác hoặc điều chỉnh ngày/giờ xuất bến ở Bước 1 ngoài khung giờ bị trùng.
+                  </p>
+                </div>
+              </div>
             )}
           </div>
 
@@ -2875,20 +2944,29 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                     const certCheck = crewCertChecks[idx];
                     const linkedCertDoc = resolveCrewCertDoc(cm, certCheck);
                     const isUploadingThisCrew = uploadingCrewCertId === cm.crewId;
-                    const isFirstCaptainLocked = idx === 0 && currentUser.role === 'CAPTAIN';
+                    const isCaptainRow = (cm.positionTitle || '').toLowerCase().includes('thuyền trưởng');
                     const isMissingName = !cm.fullName || cm.fullName.trim() === '';
                     const isCertExpired = Boolean(cm.certExpireDate && cm.certExpireDate < todayIso);
                     const needsUpload = !certCheck || certCheck.requiresStep5Upload;
+                    const rowConflicts = RulesEngine.findCaptainActiveConflicts(
+                      { crewId: cm.crewId, fullName: cm.fullName, certNumber: cm.certNumber },
+                      existingTrip?.id,
+                      selectedVesselId,
+                      existingTrips,
+                      currentTripSchedule,
+                      routes
+                    );
+                    const hasRowConflict = rowConflicts.length > 0;
 
                     return (
                       <tr
                         key={idx}
                         className={
-                          isMissingName || isCertExpired
+                          isMissingName || isCertExpired || hasRowConflict
                             ? 'bg-red-50/55 hover:bg-red-50/80 transition-colors'
                             : needsUpload
                             ? 'bg-amber-50/40 hover:bg-amber-50/75 transition-colors'
-                            : isFirstCaptainLocked
+                            : isCaptainRow
                             ? 'bg-blue-50/30 hover:bg-blue-50/50 transition-colors'
                             : 'hover:bg-slate-50/70 transition-colors'
                         }
@@ -2902,18 +2980,13 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           <input
                             type="text"
                             value={cm.positionTitle}
-                            readOnly={isFirstCaptainLocked}
                             onChange={(e) => {
                               const val = e.target.value;
                               setCrewMembers((prev) =>
                                 prev.map((item, i) => (i === idx ? { ...item, positionTitle: val } : item))
                               );
                             }}
-                            className={`w-full px-2.5 py-1.5 text-xs font-bold border rounded-lg ${
-                              isFirstCaptainLocked
-                                ? 'bg-slate-100 text-slate-800 border-slate-200 cursor-not-allowed'
-                                : 'border-slate-300 bg-white'
-                            }`}
+                            className="w-full px-2.5 py-1.5 text-xs font-bold border border-slate-300 bg-white rounded-lg"
                           />
                           {cm.isTemporary && (
                             <span className="block text-[10px] font-semibold text-amber-700 mt-1">
@@ -2927,7 +3000,6 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           <input
                             type="text"
                             value={cm.fullName}
-                            readOnly={isFirstCaptainLocked}
                             placeholder="Nhập đầy đủ họ và tên..."
                             onChange={(e) => {
                               const val = e.target.value;
@@ -2936,9 +3008,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               );
                             }}
                             className={`w-full px-2.5 py-1.5 text-xs font-bold border rounded-lg ${
-                              isFirstCaptainLocked
-                                ? 'bg-blue-50/80 border-blue-200 text-blue-950 cursor-not-allowed'
-                                : isMissingName
+                              isMissingName || hasRowConflict
                                 ? 'border-red-500 bg-white'
                                 : 'border-slate-300 bg-white'
                             }`}
@@ -2948,44 +3018,46 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               Chưa nhập họ tên thuyền viên
                             </p>
                           )}
-                          {isFirstCaptainLocked ? (
-                            <p className="text-[11px] text-blue-700 font-semibold">
-                              Tài khoản đang khai báo
+                          {hasRowConflict && (
+                            <p className="text-[11px] text-red-700 font-bold leading-snug">
+                              ⛔ Trùng lịch xuất bến/hành trình: tàu {rowConflicts[0].vesselName} ({rowConflicts[0].tripNumber} · {rowConflicts[0].otherWindowLabel})
                             </p>
-                          ) : (
-                            <select
-                              value={crewCatalog.some((c) => c.id === cm.crewId) ? cm.crewId : ''}
-                              onChange={(e) => {
-                                const picked = crewCatalog.find((c) => c.id === e.target.value);
-                                if (!picked) return;
-                                setCrewMembers((prev) =>
-                                  prev.map((item, i) =>
-                                    i === idx
-                                      ? {
-                                          ...item,
-                                          crewId: picked.id,
-                                          fullName: picked.fullName,
-                                          positionTitle: picked.positionTitle,
-                                          certNumber: picked.certNumber,
-                                          certExpireDate: picked.certExpireDate,
-                                          passportNumber: picked.citizenId,
-                                          isTemporary: false,
-                                        }
-                                      : item
-                                  )
-                                );
-                              }}
-                              className="w-full px-2 py-1 border border-slate-200 rounded-lg bg-slate-50 text-[11px] text-slate-700 font-medium"
-                              title="Chọn nhanh từ danh bạ thuyền viên hệ thống"
-                            >
-                              <option value="">-- Chọn từ danh bạ ({crewCatalog.length} TV) --</option>
-                              {crewCatalog.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.fullName} ({c.positionTitle} · {c.certNumber})
-                                </option>
-                              ))}
-                            </select>
                           )}
+                          <select
+                            value={crewCatalog.some((c) => c.id === cm.crewId) ? cm.crewId : ''}
+                            onChange={(e) => {
+                              const picked = crewCatalog.find((c) => c.id === e.target.value);
+                              if (!picked) return;
+                              if (picked.position === 'CAPTAIN' || isCaptainRow) {
+                                setSelectedCaptainId(picked.id);
+                              }
+                              setCrewMembers((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? {
+                                        ...item,
+                                        crewId: picked.id,
+                                        fullName: picked.fullName,
+                                        positionTitle: picked.positionTitle,
+                                        certNumber: picked.certNumber,
+                                        certExpireDate: picked.certExpireDate,
+                                        passportNumber: picked.citizenId,
+                                        isTemporary: false,
+                                      }
+                                    : item
+                                )
+                              );
+                            }}
+                            className="w-full px-2 py-1 border border-slate-200 rounded-lg bg-slate-50 text-[11px] text-slate-700 font-medium"
+                            title="Chọn nhanh từ danh bạ thuyền viên hệ thống"
+                          >
+                            <option value="">-- Chọn từ danh bạ ({crewCatalog.length} TV) --</option>
+                            {crewCatalog.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.fullName} ({c.positionTitle} · {c.certNumber})
+                              </option>
+                            ))}
+                          </select>
                         </td>
 
                         {/* Số GCN & Hạn bằng */}
@@ -2993,7 +3065,6 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           <input
                             type="text"
                             value={cm.certNumber}
-                            readOnly={isFirstCaptainLocked}
                             placeholder="Số GCNKNCM"
                             onChange={(e) => {
                               const val = e.target.value;
@@ -3001,16 +3072,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                 prev.map((item, i) => (i === idx ? { ...item, certNumber: val } : item))
                               );
                             }}
-                            className={`w-full px-2.5 py-1.5 text-xs font-mono border rounded-lg ${
-                              isFirstCaptainLocked
-                                ? 'bg-slate-100 border-slate-200 text-slate-800 cursor-not-allowed font-bold'
-                                : 'border-slate-300 bg-white'
-                            }`}
+                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 bg-white rounded-lg"
                           />
                           <input
                             type="date"
                             value={cm.certExpireDate}
-                            readOnly={isFirstCaptainLocked && !certCheck?.isExpired}
                             onChange={(e) => {
                               const val = e.target.value;
                               setCrewMembers((prev) =>

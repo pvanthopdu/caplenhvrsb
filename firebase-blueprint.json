@@ -64,7 +64,7 @@
         },
         "assignedVesselIds": {
           "type": "array",
-          "description": "Danh sách ID tàu phụ trách (tối đa 10, dành cho Thuyền trưởng)"
+          "description": "Danh sách ID các phương tiện sở hữu/phụ trách (tối đa 30, dành cho Chủ tàu / Thuyền trưởng)"
         },
         "assignedPortId": {
           "type": "string",
@@ -175,7 +175,7 @@
         },
         "assignedVesselIds": {
           "type": "array",
-          "description": "Danh sách ID tàu phụ trách (tối đa 10, dành cho Thuyền trưởng)"
+          "description": "Danh sách ID các phương tiện sở hữu/phụ trách (tối đa 30, dành cho Chủ tàu / Thuyền trưởng)"
         },
         "assignedPortId": {
           "type": "string",

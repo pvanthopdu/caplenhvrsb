@@ -14,9 +14,13 @@ module.exports = {
       autorestart: true,
       watch: false,
       max_memory_restart: '700M',
+      kill_timeout: 10000,
+      listen_timeout: 15000,
+      exp_backoff_restart_delay: 200,
       env: {
         NODE_ENV: 'production',
         PORT: 3008,
+        DOSSIER_STORAGE_DIR: 'data/ho-so-chuyen',
       },
       error_file: './logs/pm2-error.log',
       out_file: './logs/pm2-out.log',

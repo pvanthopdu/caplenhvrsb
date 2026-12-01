@@ -37,7 +37,71 @@ export function normalizeStatus(raw?: string): TripStatus {
 }
 
 /**
- * Lấy ID phương tiện duy nhất mà tài khoản Chủ tàu / Thuyền trưởng phụ trách.
+ * Lấy danh sách tất cả ID phương tiện mà tài khoản Chủ tàu / Thuyền trưởng sở hữu hoặc được Admin phân công.
+ */
+export function getUserAccessibleVesselIds(
+  user: UserAccount,
+  allVessels: Vessel[],
+  allCrew: CrewMember[] = []
+): string[] {
+  if (user.role !== 'CAPTAIN') {
+    return allVessels.map((v) => v.id);
+  }
+
+  const vesselIdSet = new Set(allVessels.map((v) => v.id));
+
+  // 1. Ưu tiên danh sách phương tiện do Admin thiết lập cho tài khoản Chủ tàu
+  if (user.assignedVesselIds && user.assignedVesselIds.length > 0) {
+    const validAssigned = Array.from(
+      new Set(user.assignedVesselIds.filter((id) => vesselIdSet.has(id)))
+    );
+    if (validAssigned.length > 0) {
+      return validAssigned;
+    }
+  }
+
+  // 2. Đối chiếu theo SĐT chủ tàu hoặc tên chủ tàu (hỗ trợ sở hữu nhiều tàu)
+  const matchedIds = new Set<string>();
+  const cleanPhone = (user.phone || '').replace(/\D/g, '');
+  if (cleanPhone) {
+    allVessels.forEach((v) => {
+      if (v.ownerPhone && v.ownerPhone.replace(/\D/g, '') === cleanPhone) {
+        matchedIds.add(v.id);
+      }
+    });
+  }
+
+  const normName = (user.fullName || '').trim().toLowerCase();
+  if (normName) {
+    allVessels.forEach((v) => {
+      if (v.ownerName && v.ownerName.toLowerCase().includes(normName)) {
+        matchedIds.add(v.id);
+      }
+    });
+  }
+
+  if (allCrew.length > 0) {
+    allCrew.forEach((c) => {
+      if (
+        c.assignedVesselId &&
+        vesselIdSet.has(c.assignedVesselId) &&
+        ((cleanPhone && c.phone && c.phone.replace(/\D/g, '') === cleanPhone) ||
+          (c.fullName && c.fullName.trim().toLowerCase() === normName))
+      ) {
+        matchedIds.add(c.assignedVesselId);
+      }
+    });
+  }
+
+  if (matchedIds.size > 0) {
+    return Array.from(matchedIds);
+  }
+
+  return allVessels[0]?.id ? [allVessels[0].id] : [];
+}
+
+/**
+ * Lấy ID phương tiện chính (đầu tiên) của tài khoản Chủ tàu / Thuyền trưởng (tương thích ngược).
  */
 export function getCaptainAssignedVesselId(
   user: UserAccount,
@@ -47,41 +111,7 @@ export function getCaptainAssignedVesselId(
   if (user.role !== 'CAPTAIN') {
     return undefined;
   }
-
-  if (user.assignedVesselIds && user.assignedVesselIds.length > 0) {
-    const found = allVessels.find((v) => v.id === user.assignedVesselIds![0]);
-    if (found) return found.id;
-  }
-
-  const cleanPhone = (user.phone || '').replace(/\D/g, '');
-  if (cleanPhone) {
-    const vPhone = allVessels.find(
-      (v) => v.ownerPhone && v.ownerPhone.replace(/\D/g, '') === cleanPhone
-    );
-    if (vPhone) return vPhone.id;
-  }
-
-  const normName = (user.fullName || '').trim().toLowerCase();
-  if (normName) {
-    const vOwner = allVessels.find(
-      (v) => v.ownerName && v.ownerName.toLowerCase().includes(normName)
-    );
-    if (vOwner) return vOwner.id;
-  }
-
-  if (allCrew.length > 0) {
-    const crewMatch = allCrew.find(
-      (c) =>
-        c.assignedVesselId &&
-        ((cleanPhone && c.phone && c.phone.replace(/\D/g, '') === cleanPhone) ||
-          (c.fullName && c.fullName.trim().toLowerCase() === normName))
-    );
-    if (crewMatch?.assignedVesselId) {
-      return crewMatch.assignedVesselId;
-    }
-  }
-
-  return allVessels[0]?.id || 'VES-01';
+  return getUserAccessibleVesselIds(user, allVessels, allCrew)[0];
 }
 
 /**
@@ -116,21 +146,9 @@ export function isTripAtAssignedArrivalPort(user: UserAccount, trip: TripRecord)
   return trip.arrivalPortId === assignedPort;
 }
 
-export function getUserAccessibleVesselIds(
-  user: UserAccount,
-  allVessels: Vessel[],
-  allCrew: CrewMember[] = []
-): string[] {
-  if (user.role !== 'CAPTAIN') {
-    return allVessels.map((v) => v.id);
-  }
-  const singleVesselId = getCaptainAssignedVesselId(user, allVessels, allCrew);
-  return singleVesselId ? [singleVesselId] : [];
-}
-
 /**
  * Kiểm tra quyền xem hồ sơ:
- * - CAPTAIN: chỉ xem chuyến của đúng 1 tàu mình phụ trách
+ * - CAPTAIN: xem toàn bộ hồ sơ của các phương tiện mình sở hữu / được Admin phân công
  * - Các vai trò cơ quan khác: xem tất cả hồ sơ (riêng thao tác nghiệp vụ kiểm tra/kiểm soát tại bến sẽ lọc theo assignedPortId)
  */
 export function isTripAccessibleToUser(
@@ -141,11 +159,10 @@ export function isTripAccessibleToUser(
   if (user.role !== 'CAPTAIN') {
     return true;
   }
-  const myVesselId = accessibleVesselIds[0];
-  if (!myVesselId) {
+  if (!accessibleVesselIds || accessibleVesselIds.length === 0) {
     return false;
   }
-  return trip.vesselId === myVesselId;
+  return accessibleVesselIds.includes(trip.vesselId);
 }
 
 /**

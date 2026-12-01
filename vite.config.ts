@@ -19,7 +19,11 @@ export default defineConfig(() => {
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
     build: {
-      chunkSizeWarningLimit: 1000,
+      target: 'es2020',
+      sourcemap: false,
+      cssCodeSplit: true,
+      reportCompressedSize: true,
+      chunkSizeWarningLimit: 900,
       rollupOptions: {
         output: {
           manualChunks(id) {
@@ -29,8 +33,9 @@ export default defineConfig(() => {
             if (id.includes('xlsx') || id.includes('jspdf') || id.includes('html2canvas')) {
               return 'vendor-export';
             }
+            if (id.includes('html5-qrcode') || id.includes('qrcode')) return 'vendor-qr';
             if (id.includes('lucide-react') || id.includes('motion')) return 'vendor-ui';
-            if (id.includes('react')) return 'vendor-react';
+            if (id.includes('react') || id.includes('scheduler')) return 'vendor-react';
           },
         },
       },
