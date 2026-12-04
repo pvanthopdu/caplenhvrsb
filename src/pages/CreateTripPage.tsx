@@ -12,6 +12,7 @@ import {
   TripRecord,
   RuleEvaluationResult,
   UploadedDocument,
+  AiDocumentVerification,
   normalizeStatus,
 } from '../types';
 import { repository } from '../services/repository';
@@ -28,6 +29,7 @@ import { RulesEngine } from '../services/rulesEngine';
 import { GeminiService } from '../services/geminiService';
 import { OfficialFormsModal } from '../components/OfficialFormsModal';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
+import { SearchableCrewSelect } from '../components/SearchableCrewSelect';
 import {
   formatDate,
   formatTime,
@@ -43,6 +45,10 @@ import {
   parsePassengerExcelBuffer,
   parseBirthValue,
 } from '../utils/passengerExcel';
+import {
+  compareCrewCertificateName,
+  normalizeVietnameseText,
+} from '../utils/certificateNameMatch';
 import {
   FileText,
   Ship,
@@ -619,6 +625,53 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   const [uploadingCrewCertId, setUploadingCrewCertId] = useState<string | null>(null);
   const quickUploadCategoryRef = useRef<UploadedDocument['category'] | null>(null);
   const [uploadingCategory, setUploadingCategory] = useState<UploadedDocument['category'] | null>(null);
+  const autoScannedAiKeysRef = useRef<Set<string>>(new Set());
+
+  // Phân loại vai trò để lọc danh bạ thuyền viên theo đúng chức danh ở Bước 2
+  const getCrewRoleFilterMeta = (positionTitle: string, rowIndex: number) => {
+    const normTitle = normalizeVietnameseText(positionTitle || '');
+    if (normTitle.includes('thuyen truong') || (!normTitle && rowIndex === 0)) {
+      return {
+        label: 'Thuyền trưởng',
+        searchPlaceholder: 'Tìm thuyền trưởng theo tên...',
+        matches: (c: CrewMember) =>
+          c.position === 'CAPTAIN' ||
+          normalizeVietnameseText(c.positionTitle || '').includes('thuyen truong'),
+      };
+    }
+    if (normTitle.includes('may truong') || (!normTitle && rowIndex === 1)) {
+      return {
+        label: 'Máy trưởng',
+        searchPlaceholder: 'Tìm máy trưởng theo tên...',
+        matches: (c: CrewMember) =>
+          c.position === 'CHIEF_ENGINEER' ||
+          normalizeVietnameseText(c.positionTitle || '').includes('may truong'),
+      };
+    }
+    if (normTitle.includes('thuy thu') || (!normTitle && rowIndex >= 2)) {
+      return {
+        label: 'Thủy thủ',
+        searchPlaceholder: 'Tìm thủy thủ theo tên...',
+        matches: (c: CrewMember) =>
+          c.position === 'DECKHAND' ||
+          normalizeVietnameseText(c.positionTitle || '').includes('thuy thu'),
+      };
+    }
+    if (normTitle.includes('tho may')) {
+      return {
+        label: 'Thợ máy',
+        searchPlaceholder: 'Tìm thợ máy theo tên...',
+        matches: (c: CrewMember) =>
+          c.position === 'ENGINEER_ASSISTANT' ||
+          normalizeVietnameseText(c.positionTitle || '').includes('tho may'),
+      };
+    }
+    return {
+      label: 'Thuyền viên',
+      searchPlaceholder: 'Tìm thuyền viên theo tên...',
+      matches: () => true,
+    };
+  };
 
   // ==========================================
   // BƯỚC 6: NỘP HỒ SƠ (THẨM ĐỊNH 12 QUY TẮC & NỘP)
@@ -1221,6 +1274,64 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       });
     }
 
+    // Cảnh báo đối chiếu AI: tên chọn từ danh bạ vs tên trên giấy chứng nhận thuyền viên
+    const aiCrewMismatches: string[] = [];
+    crewMembers.forEach((cm, idx) => {
+      const check = crewCertChecks[idx];
+      const doc =
+        check?.currentStep5Doc ||
+        uploadedDocuments.find(
+          (d) =>
+            d.category === 'CREW_CERTIFICATE' &&
+            (d.crewId === cm.crewId ||
+              (check?.matchedCatalogCrew?.id && d.crewId === check.matchedCatalogCrew.id))
+        );
+      const aiVer = doc?.aiVerification || check?.reusableAttachment?.aiVerification;
+      if (aiVer?.extractedHolderName) {
+        const live = compareCrewCertificateName(aiVer.extractedHolderName, cm.fullName);
+        if (live.status === 'MISMATCH') {
+          aiCrewMismatches.push(
+            `${cm.positionTitle} "${cm.fullName}" ≠ GCN ghi "${aiVer.extractedHolderName}"`
+          );
+        }
+      }
+    });
+    if (aiCrewMismatches.length > 0) {
+      items.push({
+        code: 'AI-TV',
+        groupKey: 'THUYEN_VIEN',
+        groupTitle: 'II. Kiểm tra thuyền viên',
+        title: 'Đối chiếu AI: Tên danh bạ & Tên trên giấy chứng nhận thuyền viên',
+        status: 'WARNING',
+        severity: 'WARNING',
+        message: `AI phát hiện ${aiCrewMismatches.length} chứng chỉ có tên không khớp với tên chọn từ danh bạ: ${aiCrewMismatches.join('; ')}.`,
+        details: 'Vui lòng mở Bước 2 (Thuyền viên) hoặc Bước 5 (Giấy tờ) để đối chiếu lại đúng tên người được cấp hoặc tải lại giấy chứng nhận đúng người.',
+        targetStep: 2,
+        targetLabel: 'Bước 2',
+      });
+    }
+
+    // Cảnh báo đối chiếu AI: giấy tờ phương tiện lệch tên tàu / số đăng ký
+    const aiVesselMismatches = uploadedDocuments.filter(
+      (d) =>
+        d.category !== 'CREW_CERTIFICATE' &&
+        d.aiVerification?.nameMatchStatus === 'MISMATCH'
+    );
+    if (aiVesselMismatches.length > 0) {
+      items.push({
+        code: 'AI-GT',
+        groupKey: 'GIAY_TO_TAU',
+        groupTitle: 'IV. Kiểm tra giấy tờ liên quan đến thuyền',
+        title: 'Đối chiếu AI: Giấy tờ phương tiện với tàu đang khai',
+        status: 'WARNING',
+        severity: 'WARNING',
+        message: `AI phát hiện ${aiVesselMismatches.length} giấy tờ có tên tàu hoặc số đăng ký khác với tàu ${selectedVessel?.name || ''} (${selectedVessel?.regNumber || ''}).`,
+        details: aiVesselMismatches.map((d) => `${d.categoryName}: ${d.aiVerification?.comparisonNote || ''}`).join(' | '),
+        targetStep: 5,
+        targetLabel: 'Bước 5',
+      });
+    }
+
     const passedCount = items.filter((i) => i.status === 'PASSED').length;
     const warningCount = items.filter((i) => i.status === 'WARNING').length;
     const blockingCount = items.filter((i) => i.status === 'FAILED').length;
@@ -1238,7 +1349,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     evaluation.results,
     selectedVessel,
     passengers.length,
-    crewMembers.length,
+    crewMembers,
+    crewCertChecks,
     actualLifeJackets,
     cargoTons,
     cargoDescription,
@@ -1400,6 +1512,289 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     OTHER: 'Giấy tờ, biên bản khác',
   };
 
+  const hasAnalyzableDocFile = (doc?: UploadedDocument): boolean => {
+    return Boolean(doc && (doc.storageKey || doc.previewUrl || doc.serverUrl));
+  };
+
+  const getLiveCrewAiEvaluation = (
+    cm: { fullName: string },
+    doc?: UploadedDocument
+  ): {
+    verification: AiDocumentVerification;
+    liveStatus: AiDocumentVerification['nameMatchStatus'];
+    liveNote: string;
+  } | null => {
+    const ver = doc?.aiVerification;
+    if (!ver) return null;
+    if (ver.extractedHolderName) {
+      const live = compareCrewCertificateName(ver.extractedHolderName, cm.fullName);
+      return {
+        verification: ver,
+        liveStatus: live.status,
+        liveNote: live.note,
+      };
+    }
+    return {
+      verification: ver,
+      liveStatus: ver.nameMatchStatus,
+      liveNote: ver.comparisonNote,
+    };
+  };
+
+  const applyExtractedHolderNameToCrew = (crewId: string, extractedHolderName: string) => {
+    const cleanName = extractedHolderName.trim();
+    if (!cleanName) return;
+    const matchedCatalog = crewCatalog.find(
+      (c) => compareCrewCertificateName(cleanName, c.fullName).status === 'MATCH'
+    );
+    setCrewMembers((prev) =>
+      prev.map((cm) =>
+        cm.crewId === crewId
+          ? {
+              ...cm,
+              fullName: matchedCatalog ? matchedCatalog.fullName : cleanName,
+              ...(matchedCatalog
+                ? {
+                    passportNumber: matchedCatalog.citizenId || cm.passportNumber,
+                    nationality: matchedCatalog.nationality || cm.nationality,
+                  }
+                : {}),
+            }
+          : cm
+      )
+    );
+  };
+
+  const analyzeCrewCertificateWithAi = async (
+    crewId: string,
+    options?: {
+      file?: File;
+      docOverride?: UploadedDocument;
+      silentToast?: boolean;
+    }
+  ): Promise<AiDocumentVerification | null> => {
+    const tripCrew = crewMembers.find((cm) => cm.crewId === crewId);
+    const certCheck = crewCertChecks.find((c) => c.crewId === crewId);
+    const targetDoc =
+      options?.docOverride ||
+      (tripCrew ? resolveCrewCertDoc(tripCrew, certCheck) : certCheck?.currentStep5Doc);
+
+    if (!options?.file && !hasAnalyzableDocFile(targetDoc)) {
+      return null;
+    }
+
+    try {
+      const verification = await GeminiService.analyzeCertificateDocument({
+        mode: 'CREW_CERTIFICATE',
+        file: options?.file,
+        document: targetDoc,
+        expectedFullName: tripCrew?.fullName || '',
+        expectedPositionTitle: tripCrew?.positionTitle || '',
+      });
+
+      const resolvedExpire =
+        verification.extractedExpireDate ||
+        (verification.isIndefinite && (!tripCrew?.certExpireDate || tripCrew.certExpireDate < todayIso)
+          ? '2099-12-31'
+          : '');
+
+      const nextValidUntil = verification.isIndefinite
+        ? 'Không thời hạn'
+        : verification.extractedExpireDate
+        ? formatDate(verification.extractedExpireDate)
+        : verification.validityText || targetDoc?.validUntil;
+
+      // 1. Tự động bóc tách và điền Số GCNKNCM & Hạn bằng vào dòng thuyền viên
+      let updatedCrewSnapshot: typeof crewMembers = crewMembers;
+      setCrewMembers((prev) => {
+        const nextList = prev.map((cm) => {
+          if (cm.crewId !== crewId) return cm;
+          return {
+            ...cm,
+            certNumber: verification.extractedCertNumber || cm.certNumber,
+            certExpireDate: resolvedExpire || cm.certExpireDate,
+            isTemporary: false,
+          };
+        });
+        updatedCrewSnapshot = nextList;
+        return nextList;
+      });
+
+      // 2. Lưu kết quả AI vào UploadedDocument
+      let updatedDocsSnapshot: UploadedDocument[] = uploadedDocuments;
+      setUploadedDocuments((prev) => {
+        const existingIdx = prev.findIndex(
+          (d) =>
+            d.category === 'CREW_CERTIFICATE' &&
+            (d.crewId === crewId || (targetDoc?.id && d.id === targetDoc.id))
+        );
+        if (existingIdx >= 0) {
+          const nextDocs = prev.map((d, i) =>
+            i === existingIdx
+              ? {
+                  ...d,
+                  validUntil: nextValidUntil,
+                  aiVerification: verification,
+                }
+              : d
+          );
+          updatedDocsSnapshot = nextDocs;
+          return nextDocs;
+        }
+        if (targetDoc) {
+          const clonedDoc: UploadedDocument = {
+            ...targetDoc,
+            crewId,
+            validUntil: nextValidUntil,
+            aiVerification: verification,
+          };
+          const nextDocs = [...prev, clonedDoc];
+          updatedDocsSnapshot = nextDocs;
+          return nextDocs;
+        }
+        return prev;
+      });
+
+      // Đồng bộ về danh mục hệ thống (không ghi đè tệp nếu AI phát hiện lệch tên)
+      syncTripCrewAndCertificatesToSystem(
+        updatedCrewSnapshot,
+        selectedVesselId,
+        updatedDocsSnapshot,
+        currentUser
+      );
+
+      // Chỉ hiển thị thông báo lỗi khi tên trên giấy chứng nhận KHÔNG KHỚP danh bạ
+      if (!options?.silentToast && verification.nameMatchStatus === 'MISMATCH') {
+        showToast(
+          'error',
+          `Không khớp tên: Giấy chứng nhận ghi "${verification.extractedHolderName}" ≠ Danh bạ "${tripCrew?.fullName || ''}".`
+        );
+      }
+
+      return verification;
+    } catch {
+      return null;
+    }
+  };
+
+  const analyzeVesselDocumentWithAi = async (
+    doc: UploadedDocument,
+    options?: {
+      file?: File;
+      silentToast?: boolean;
+    }
+  ): Promise<AiDocumentVerification | null> => {
+    if (!options?.file && !hasAnalyzableDocFile(doc)) {
+      return null;
+    }
+
+    try {
+      const verification = await GeminiService.analyzeCertificateDocument({
+        mode: 'VESSEL_DOCUMENT',
+        file: options?.file,
+        document: doc,
+        expectedVesselName: selectedVessel?.name || '',
+        expectedVesselRegNumber: selectedVessel?.regNumber || '',
+        documentCategory: doc.categoryName,
+      });
+
+      const nextValidUntil = verification.isIndefinite
+        ? 'Hiệu lực lâu dài'
+        : verification.extractedExpireDate
+        ? formatDate(verification.extractedExpireDate)
+        : verification.validityText || doc.validUntil;
+
+      setUploadedDocuments((prev) =>
+        prev.map((d) =>
+          d.id === doc.id
+            ? {
+                ...d,
+                validUntil: nextValidUntil,
+                aiVerification: verification,
+              }
+            : d
+        )
+      );
+
+      // Tự động cập nhật thời hạn vào hồ sơ phương tiện nếu tên/số ĐK không lệch
+      if (
+        selectedVessel &&
+        verification.extractedExpireDate &&
+        verification.nameMatchStatus !== 'MISMATCH'
+      ) {
+        if (doc.category === 'TECH_SAFETY_CERT') {
+          repository.saveVessel({
+            ...selectedVessel,
+            registryExpireDate: verification.extractedExpireDate,
+            techSafetyExpireDate: verification.extractedExpireDate,
+          });
+        } else if (doc.category === 'CIVIL_INSURANCE') {
+          repository.saveVessel({
+            ...selectedVessel,
+            civilInsuranceExpireDate: verification.extractedExpireDate,
+          });
+        }
+      }
+
+      if (
+        doc.category === 'FEE_RECEIPT' &&
+        verification.extractedCertNumber &&
+        !feeTransactionCode.trim()
+      ) {
+        setFeeTransactionCode(verification.extractedCertNumber);
+      }
+
+      // Chỉ hiển thị thông báo lỗi khi tên/số đăng ký phương tiện KHÔNG KHỚP
+      if (!options?.silentToast && verification.nameMatchStatus === 'MISMATCH') {
+        showToast(
+          'error',
+          `Không khớp phương tiện trên "${doc.categoryName}": ${verification.comparisonNote}`
+        );
+      }
+
+      return verification;
+    } catch {
+      return null;
+    }
+  };
+
+  // Tự động chạy AI ngầm cho các chứng chỉ/giấy tờ đã có tệp ảnh/PDF gốc nhưng chưa bóc tách
+  useEffect(() => {
+    if (currentStep !== 2 && currentStep !== 5) return;
+    let cancelled = false;
+
+    const runAutoExtraction = async () => {
+      for (let i = 0; i < crewMembers.length; i += 1) {
+        if (cancelled) return;
+        const cm = crewMembers[i];
+        const doc = resolveCrewCertDoc(cm, crewCertChecks[i]);
+        if (!doc || doc.aiVerification || !hasAnalyzableDocFile(doc)) continue;
+        const scanKey = `CREW:${cm.crewId}:${doc.id}:${doc.storageKey || doc.serverUrl || doc.fileName}`;
+        if (autoScannedAiKeysRef.current.has(scanKey)) continue;
+        autoScannedAiKeysRef.current.add(scanKey);
+        await analyzeCrewCertificateWithAi(cm.crewId, { docOverride: doc, silentToast: true });
+      }
+
+      if (currentStep === 5) {
+        for (const doc of uploadedDocuments) {
+          if (cancelled) return;
+          if (doc.category === 'CREW_CERTIFICATE' || doc.aiVerification || !hasAnalyzableDocFile(doc)) {
+            continue;
+          }
+          const scanKey = `DOC:${doc.id}:${doc.storageKey || doc.serverUrl || doc.fileName}`;
+          if (autoScannedAiKeysRef.current.has(scanKey)) continue;
+          autoScannedAiKeysRef.current.add(scanKey);
+          await analyzeVesselDocumentWithAi(doc, { silentToast: true });
+        }
+      }
+    };
+
+    void runAutoExtraction();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentStep, crewMembers.length, uploadedDocuments.length, selectedVesselId]);
+
   const uploadCrewCertificateForMember = async (crewId: string, file: File) => {
     const saved = await fileStorageService.saveUploadedFile(file, `crew_step5_${crewId}`);
     const tripCrew = crewMembers.find((cm) => cm.crewId === crewId);
@@ -1462,10 +1857,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       note: noteText,
     };
 
-    setUploadedDocuments((prev) => [
-      ...prev.filter((d) => !(d.category === 'CREW_CERTIFICATE' && d.crewId === crewId)),
+    const nextUploaded = [
+      ...uploadedDocuments.filter((d) => !(d.category === 'CREW_CERTIFICATE' && d.crewId === crewId)),
       newDoc,
-    ]);
+    ];
+    setUploadedDocuments(nextUploaded);
 
     // Đồng bộ ngay vào danh sách thuyền viên trong chuyến và Danh mục Thuyền viên hệ thống
     setCrewMembers((prev) =>
@@ -1486,12 +1882,13 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       syncTripCrewAndCertificatesToSystem(
         updatedCrewList,
         selectedVesselId,
-        [...uploadedDocuments.filter((d) => !(d.category === 'CREW_CERTIFICATE' && d.crewId === crewId)), newDoc],
+        nextUploaded,
         currentUser
       );
     }
 
-    setPreviewDocModal(newDoc);
+    // Tự động kích hoạt AI đối chiếu tên và bóc tách Số GCNKNCM & Hạn bằng ngay khi tải tệp lên
+    await analyzeCrewCertificateWithAi(crewId, { file, docOverride: newDoc });
   };
 
   const resolveCrewCertDoc = (
@@ -1529,6 +1926,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       note:
         att.note ||
         `${cm.positionTitle}: ${cm.fullName} • Số bằng ${cm.certNumber}`,
+      aiVerification: att.aiVerification,
     };
   };
 
@@ -1545,11 +1943,6 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     setUploadingCrewCertId(targetCrewId);
     try {
       await uploadCrewCertificateForMember(targetCrewId, file);
-      const targetMember = crewMembers.find((c) => c.crewId === targetCrewId);
-      showToast(
-        'success',
-        `Đã tải giấy chứng nhận "${file.name}" cho ${targetMember?.fullName || 'thuyền viên'} và lưu hệ thống để tự động đọc lại cho các chuyến sau.`
-      );
     } catch (err: any) {
       showToast('error', err?.message || 'Không thể tải tệp chứng chỉ lên.');
     } finally {
@@ -1639,8 +2032,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         return [...prev, newDoc];
       });
       setDocNoteInput('');
-      setPreviewDocModal(newDoc);
-      showToast('success', `Đã bổ sung "${saved.fileName}" vào mục ${categoryNamesMap[targetCategory]}.`);
+      // Tự động chạy AI đọc & bóc tách thời hạn giấy tờ phương tiện vừa tải lên
+      await analyzeVesselDocumentWithAi(newDoc, { file });
     } catch (err: any) {
       showToast('error', err?.message || 'Không thể tải tệp lên. Vui lòng chọn tệp PDF hoặc ảnh hợp lệ (<= 15MB).');
     } finally {
@@ -1650,6 +2043,63 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
   const handleRemoveUploadedDoc = (id: string) => {
     setUploadedDocuments(uploadedDocuments.filter((d) => d.id !== id));
+  };
+
+  // Chỉ hiển thị cảnh báo lỗi khi AI phát hiện tên trên giấy chứng nhận KHÔNG KHỚP danh bạ
+  const renderCrewAiResultBox = (
+    cm: { crewId: string; fullName: string },
+    linkedDoc?: UploadedDocument
+  ) => {
+    const liveEval = getLiveCrewAiEvaluation(cm, linkedDoc);
+    if (!liveEval || liveEval.liveStatus !== 'MISMATCH') return null;
+
+    const { verification, liveNote } = liveEval;
+
+    return (
+      <div className="mt-1.5 px-2.5 py-2 rounded-lg border bg-red-50 border-red-300 text-red-900 text-[11px] space-y-1 leading-snug">
+        <div className="flex items-start gap-1.5 font-extrabold">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
+          <span>Lỗi: Tên trên giấy chứng nhận KHÔNG KHỚP danh bạ</span>
+        </div>
+
+        <p className="text-[11px] text-red-800">{liveNote}</p>
+
+        {verification.extractedHolderName && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <button
+              type="button"
+              onClick={() => applyExtractedHolderNameToCrew(cm.crewId, verification.extractedHolderName!)}
+              className="px-2 py-1 rounded-md text-[10.5px] font-bold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 cursor-pointer transition"
+            >
+              Dùng tên trên GCN ({verification.extractedHolderName})
+            </button>
+            <button
+              type="button"
+              onClick={() => triggerCrewCertUpload(cm.crewId)}
+              className="px-2 py-1 rounded-md text-[10.5px] font-bold bg-red-600 hover:bg-red-700 text-white cursor-pointer transition"
+            >
+              Tải lại GCN đúng người
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // Chỉ hiển thị cảnh báo lỗi khi AI phát hiện giấy tờ phương tiện KHÔNG KHỚP tên/số ĐK tàu
+  const renderVesselDocAiResultBox = (doc?: UploadedDocument) => {
+    const ver = doc?.aiVerification;
+    if (!ver || ver.nameMatchStatus !== 'MISMATCH') return null;
+
+    return (
+      <div className="mt-1.5 px-2.5 py-2 rounded-lg border bg-red-50 border-red-300 text-red-900 text-[11px] space-y-1 leading-snug">
+        <div className="flex items-start gap-1.5 font-extrabold">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
+          <span>Lỗi: Giấy tờ không khớp tên/số ĐK phương tiện</span>
+        </div>
+        <p className="text-[11px] text-red-800">{ver.comparisonNote}</p>
+      </div>
+    );
   };
 
   // Tự động nạp/dùng lại các giấy tờ dài hạn (Đăng ký phương tiện, An toàn KT/BVMT, Chứng chỉ chuyên môn còn hạn)
@@ -2160,7 +2610,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
               <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[760px] text-left text-xs border-collapse">
-                    <thead className="bg-[#edf4fe] text-[#07244d] text-[11px] font-extrabold border-b border-slate-200">
+                    <thead className="bg-[#d9e8fc] text-[#07244d] text-[11px] font-extrabold border-b border-[#bdd5f6]">
                       <tr>
                         <th className="py-3 px-3 w-12 text-center">STT</th>
                         <th className="py-3 px-3 w-[25%]">Hạng mục kê khai</th>
@@ -2170,7 +2620,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                     </thead>
                     <tbody className="divide-y divide-slate-200">
                       {/* Dòng 1 (lẻ) - Người làm thủ tục */}
-                      <tr className="bg-white hover:bg-blue-50/40 transition-colors">
+                      <tr className="bg-white hover:bg-blue-50/70 transition-colors">
                         <td className="py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
                           1
                         </td>
@@ -2243,7 +2693,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       </tr>
 
                       {/* Dòng 2 (chẵn) - Phương tiện VR-SB */}
-                      <tr className="bg-[#f1f6fd] hover:bg-blue-100/50 transition-colors">
+                      <tr className="bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors">
                         <td className="py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
                           2
                         </td>
@@ -2324,7 +2774,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       </tr>
 
                       {/* Dòng 3 (lẻ) - Số chuyến trong ngày */}
-                      <tr className="bg-white hover:bg-blue-50/40 transition-colors">
+                      <tr className="bg-white hover:bg-blue-50/70 transition-colors">
                         <td className="py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
                           3
                         </td>
@@ -2348,7 +2798,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       </tr>
 
                       {/* Dòng 4 (chẵn) - Vị trí cầu bến & Số IMO */}
-                      <tr className="bg-[#f1f6fd] hover:bg-blue-100/50 transition-colors">
+                      <tr className="bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors">
                         <td className="py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
                           4
                         </td>
@@ -2390,7 +2840,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       </tr>
 
                       {/* Dòng 5 (lẻ) - Tuyến hành trình & Cảng đi / đích */}
-                      <tr className="bg-white hover:bg-blue-50/40 transition-colors">
+                      <tr className="bg-white hover:bg-blue-50/70 transition-colors">
                         <td className="py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
                           5
                         </td>
@@ -2432,8 +2882,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       <tr
                         className={
                           departureValidation.isTooSoon
-                            ? 'bg-rose-50/80 hover:bg-rose-50 transition-colors'
-                            : 'bg-[#f1f6fd] hover:bg-blue-100/50 transition-colors'
+                            ? 'bg-rose-100/75 hover:bg-rose-100 border-l-4 border-l-rose-500 transition-colors'
+                            : 'bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors'
                         }
                       >
                         <td className="py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
@@ -2533,7 +2983,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       </tr>
 
                       {/* Dòng 7 (lẻ) - Mớn nước & Dung tích */}
-                      <tr className="bg-white hover:bg-blue-50/40 transition-colors">
+                      <tr className="bg-white hover:bg-blue-50/70 transition-colors">
                         <td className="py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
                           7
                         </td>
@@ -2656,66 +3106,84 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 )}
               </div>
 
-              <select
-                value={crewCatalog.some((c) => c.id === selectedCaptainId) ? selectedCaptainId : ''}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setSelectedCaptainId(nextId);
-                  const capt = crewCatalog.find((c) => c.id === nextId);
-                  if (capt) {
-                    setCrewMembers((prev) => {
-                      const captainIdx = prev.findIndex((m) =>
-                        (m.positionTitle || '').toLowerCase().includes('thuyền trưởng')
-                      );
-                      const updatedCaptainRow = {
-                        crewId: capt.id,
-                        fullName: capt.fullName,
-                        positionTitle: 'Thuyền trưởng',
-                        certNumber: capt.certNumber,
-                        certExpireDate: capt.certExpireDate,
-                        nationality: capt.nationality || 'Việt Nam',
-                        birthDate: capt.birthDate || '1980',
-                        birthPlace: capt.birthPlace || 'Lý Sơn, Quảng Ngãi',
-                        passportNumber: capt.citizenId || '',
-                        isTemporary: false,
-                      };
-                      if (captainIdx >= 0) {
-                        return prev.map((item, idx) =>
-                          idx === captainIdx ? { ...item, ...updatedCaptainRow } : item
-                        );
-                      }
-                      return [updatedCaptainRow, ...prev];
-                    });
-                  }
-                }}
-                className={`w-full sm:max-w-xl px-3 py-2 text-xs font-bold border rounded-xl bg-white focus:border-blue-600 ${
-                  selectedCaptainActiveConflicts.length > 0
-                    ? 'border-red-400 ring-2 ring-red-200 text-red-900'
-                    : 'border-blue-300 text-slate-900'
-                }`}
-              >
-                <option value="">-- Chọn Thuyền trưởng từ danh bạ --</option>
-                {crewCatalog
-                  .filter((c) => c.position === 'CAPTAIN')
-                  .map((c) => {
-                    const assignedVessel = vessels.find((v) => v.id === c.assignedVesselId);
-                    const vesselLabel = assignedVessel ? ` [Tàu thường trực: ${assignedVessel.name}]` : '';
-                    const phoneLabel = c.phone ? ` · SĐT: ${c.phone}` : '';
-                    const conflicts = captainConflictsById.get(c.id) || [];
-                    const busyLabel =
+              {(() => {
+                const allCaptains = crewCatalog.filter(
+                  (c) =>
+                    c.position === 'CAPTAIN' ||
+                    normalizeVietnameseText(c.positionTitle || '').includes('thuyen truong')
+                );
+
+                const captainOptions = allCaptains.map((c) => {
+                  const assignedVessel = vessels.find((v) => v.id === c.assignedVesselId);
+                  const conflicts = captainConflictsById.get(c.id) || [];
+                  const details = [
+                    assignedVessel ? `Tàu thường trực: ${assignedVessel.name}` : '',
+                    c.phone ? `SĐT: ${c.phone}` : '',
+                    `Bằng: ${c.certNumber}`,
+                    `Hạn: ${c.certExpireDate}`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+
+                  return {
+                    value: c.id,
+                    label: c.fullName,
+                    sublabel:
                       conflicts.length > 0
-                        ? ` ⛔ TRÙNG LỊCH: ${conflicts[0].vesselName} (${conflicts[0].tripNumber} · ${conflicts[0].otherDepartureLabel})`
-                        : '';
-                    return (
-                      <option key={c.id} value={c.id}>
-                        {c.fullName}
-                        {vesselLabel}
-                        {phoneLabel} · Bằng: {c.certNumber} · Hạn: {c.certExpireDate}
-                        {busyLabel}
-                      </option>
-                    );
-                  })}
-              </select>
+                        ? `${details} · Trùng: ${conflicts[0].vesselName} (${conflicts[0].tripNumber})`
+                        : details,
+                    badgeText: conflicts.length > 0 ? 'TRÙNG LỊCH' : undefined,
+                    badgeTone: conflicts.length > 0 ? ('danger' as const) : undefined,
+                    searchText: c.fullName,
+                  };
+                });
+
+                return (
+                  <div className="w-full sm:max-w-xl">
+                    <SearchableCrewSelect
+                      value={allCaptains.some((c) => c.id === selectedCaptainId) ? selectedCaptainId : ''}
+                      options={captainOptions}
+                      placeholder={`-- Chọn Thuyền trưởng (${allCaptains.length}) --`}
+                      searchPlaceholder="Tìm thuyền trưởng theo tên..."
+                      emptyText="Không tìm thấy thuyền trưởng phù hợp"
+                      title="Chọn Thuyền trưởng từ danh bạ"
+                      triggerClassName={`px-3 py-2 text-xs font-bold border rounded-xl bg-white focus:border-blue-600 ${
+                        selectedCaptainActiveConflicts.length > 0
+                          ? 'border-red-400 ring-2 ring-red-200 text-red-900'
+                          : 'border-blue-300 text-slate-900'
+                      }`}
+                      onChange={(nextId) => {
+                        setSelectedCaptainId(nextId);
+                        const capt = allCaptains.find((c) => c.id === nextId);
+                        if (!capt) return;
+                        setCrewMembers((prev) => {
+                          const captainIdx = prev.findIndex((m) =>
+                            normalizeVietnameseText(m.positionTitle || '').includes('thuyen truong')
+                          );
+                          const updatedCaptainRow = {
+                            crewId: capt.id,
+                            fullName: capt.fullName,
+                            positionTitle: 'Thuyền trưởng',
+                            certNumber: capt.certNumber,
+                            certExpireDate: capt.certExpireDate,
+                            nationality: capt.nationality || 'Việt Nam',
+                            birthDate: capt.birthDate || '1980',
+                            birthPlace: capt.birthPlace || 'Lý Sơn, Quảng Ngãi',
+                            passportNumber: capt.citizenId || '',
+                            isTemporary: false,
+                          };
+                          if (captainIdx >= 0) {
+                            return prev.map((item, idx) =>
+                              idx === captainIdx ? { ...item, ...updatedCaptainRow } : item
+                            );
+                          }
+                          return [updatedCaptainRow, ...prev];
+                        });
+                      }}
+                    />
+                  </div>
+                );
+              })()}
             </div>
 
             {selectedCaptainActiveConflicts.length > 0 && (
@@ -2764,7 +3232,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full min-w-[880px] text-left text-xs border-collapse">
-                <thead className="bg-[#edf4fe] text-[#07244d] text-[11px] font-extrabold border-b border-slate-200">
+                <thead className="bg-[#d9e8fc] text-[#07244d] text-[11px] font-extrabold border-b border-[#bdd5f6]">
                   <tr>
                     <th className="py-3 px-2.5 w-11 text-center">STT</th>
                     <th className="py-3 px-2.5 w-36">Chức danh (*)</th>
@@ -2792,18 +3260,23 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       routes
                     );
                     const hasRowConflict = rowConflicts.length > 0;
+                    const isEvenRow = idx % 2 === 1;
 
                     return (
                       <tr
                         key={idx}
                         className={
                           isMissingName || isCertExpired || hasRowConflict
-                            ? 'bg-red-50/55 hover:bg-red-50/80 transition-colors'
+                            ? isEvenRow
+                              ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500 transition-colors'
+                              : 'bg-red-50/55 hover:bg-red-100/70 border-l-4 border-l-red-500 transition-colors'
                             : needsUpload
-                            ? 'bg-amber-50/40 hover:bg-amber-50/75 transition-colors'
-                            : isCaptainRow
-                            ? 'bg-blue-50/30 hover:bg-blue-50/50 transition-colors'
-                            : 'hover:bg-slate-50/70 transition-colors'
+                            ? isEvenRow
+                              ? 'bg-amber-100/65 hover:bg-amber-100/90 border-l-4 border-l-amber-400 transition-colors'
+                              : 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400 transition-colors'
+                            : isEvenRow
+                            ? 'bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors'
+                            : 'bg-white hover:bg-blue-50/70 transition-colors'
                         }
                       >
                         <td className="py-3 px-2.5 text-center font-semibold text-slate-500 tabular-nums align-top">
@@ -2858,41 +3331,51 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               ⛔ Trùng lịch xuất bến/hành trình: tàu {rowConflicts[0].vesselName} ({rowConflicts[0].tripNumber} · {rowConflicts[0].otherWindowLabel})
                             </p>
                           )}
-                          <select
-                            value={crewCatalog.some((c) => c.id === cm.crewId) ? cm.crewId : ''}
-                            onChange={(e) => {
-                              const picked = crewCatalog.find((c) => c.id === e.target.value);
-                              if (!picked) return;
-                              if (picked.position === 'CAPTAIN' || isCaptainRow) {
-                                setSelectedCaptainId(picked.id);
-                              }
-                              setCrewMembers((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx
-                                    ? {
-                                        ...item,
-                                        crewId: picked.id,
-                                        fullName: picked.fullName,
-                                        positionTitle: picked.positionTitle,
-                                        certNumber: picked.certNumber,
-                                        certExpireDate: picked.certExpireDate,
-                                        passportNumber: picked.citizenId,
-                                        isTemporary: false,
-                                      }
-                                    : item
-                                )
-                              );
-                            }}
-                            className="w-full px-2 py-1 border border-slate-200 rounded-lg bg-slate-50 text-[11px] text-slate-700 font-medium"
-                            title="Chọn nhanh từ danh bạ thuyền viên hệ thống"
-                          >
-                            <option value="">-- Chọn từ danh bạ ({crewCatalog.length} TV) --</option>
-                            {crewCatalog.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.fullName} ({c.positionTitle} · {c.certNumber})
-                              </option>
-                            ))}
-                          </select>
+                          {(() => {
+                            const roleMeta = getCrewRoleFilterMeta(cm.positionTitle, idx);
+                            const roleCatalog = crewCatalog.filter(roleMeta.matches);
+                            const roleOptions = roleCatalog.map((c) => ({
+                              value: c.id,
+                              label: c.fullName,
+                              sublabel: `Số GCN: ${c.certNumber} · Hạn: ${c.certExpireDate}`,
+                              searchText: c.fullName,
+                            }));
+
+                            return (
+                              <SearchableCrewSelect
+                                value={roleCatalog.some((c) => c.id === cm.crewId) ? cm.crewId : ''}
+                                options={roleOptions}
+                                placeholder={`-- Chọn ${roleMeta.label} (${roleCatalog.length}) --`}
+                                searchPlaceholder={roleMeta.searchPlaceholder}
+                                emptyText={`Không tìm thấy ${roleMeta.label.toLowerCase()} phù hợp`}
+                                title={`Chọn nhanh ${roleMeta.label.toLowerCase()} từ danh bạ`}
+                                triggerClassName="px-2 py-1 border border-slate-200 rounded-lg bg-slate-50 hover:bg-white text-[11px] text-slate-700 font-medium"
+                                onChange={(pickedId) => {
+                                  const picked = roleCatalog.find((c) => c.id === pickedId);
+                                  if (!picked) return;
+                                  if (picked.position === 'CAPTAIN' || isCaptainRow) {
+                                    setSelectedCaptainId(picked.id);
+                                  }
+                                  setCrewMembers((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            crewId: picked.id,
+                                            fullName: picked.fullName,
+                                            positionTitle: picked.positionTitle,
+                                            certNumber: picked.certNumber,
+                                            certExpireDate: picked.certExpireDate,
+                                            passportNumber: picked.citizenId,
+                                            isTemporary: false,
+                                          }
+                                        : item
+                                    )
+                                  );
+                                }}
+                              />
+                            );
+                          })()}
                         </td>
 
                         {/* Số GCN & Hạn bằng */}
@@ -2949,7 +3432,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
                           {linkedCertDoc ? (
                             <p
-                              className="text-[11px] text-slate-600 truncate max-w-[220px]"
+                              className="text-[11px] text-slate-600 truncate max-w-[240px]"
                               title={linkedCertDoc.fileName}
                             >
                               <span className="font-mono font-bold text-slate-700 mr-1">
@@ -2962,6 +3445,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               Chưa có tệp ảnh/PDF đính kèm
                             </p>
                           )}
+
+                          {renderCrewAiResultBox(cm, linkedCertDoc)}
                         </td>
 
                         {/* Thao tác */}
@@ -2990,7 +3475,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               }`}
                               title={
                                 needsUpload
-                                  ? 'Tải lên ảnh chụp hoặc tệp PDF giấy chứng nhận'
+                                  ? 'Tải lên ảnh chụp hoặc tệp PDF giấy chứng nhận (AI tự động đối chiếu tên & bóc tách)'
                                   : 'Thay thế bằng tệp giấy chứng nhận mới hơn'
                               }
                             >
@@ -3143,7 +3628,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           {/* Bảng hành khách */}
           <div className="overflow-x-auto border border-slate-200 rounded-xl">
             <table className="w-full text-left text-xs">
-              <thead className="bg-slate-100 text-slate-700 font-bold border-b text-[11px]">
+              <thead className="bg-[#d9e8fc] text-[#07244d] font-extrabold border-b border-[#bdd5f6] text-[11px]">
                 <tr>
                   <th className="p-2.5 text-center w-10">TT</th>
                   <th className="p-2.5">HỌ VÀ TÊN</th>
@@ -3154,10 +3639,10 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                   <th className="p-2.5 text-center w-10">Xóa</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-200">
                 {passengers.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="p-6 text-center text-slate-400 italic">
+                    <td colSpan={7} className="p-6 text-center text-slate-400 italic bg-white">
                       Chưa có hành khách nào trong danh sách. Bạn có thể bấm &quot;Thêm hành khách&quot; hoặc tải lên tệp Excel theo mẫu DANH SÁCH KHÁCH HÀNG.
                     </td>
                   </tr>
@@ -3165,7 +3650,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                   passengers.map((p, idx) => (
                     <tr
                       key={p.id}
-                      className={`${idx % 2 === 0 ? 'bg-white' : 'bg-[#f1f6fd]/70'} hover:bg-blue-50/70 transition-colors`}
+                      className={`${idx % 2 === 0 ? 'bg-white hover:bg-blue-50/70' : 'bg-[#eaf2fc] hover:bg-[#dceafb]'} transition-colors`}
                     >
                       <td className="p-2.5 text-center font-bold text-slate-500 tabular-nums">{idx + 1}</td>
                       <td className="p-2.5 font-bold text-slate-900">
@@ -3381,15 +3866,17 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={handleReloadDefaultShipDocs}
-              className="px-3.5 py-2 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
-              title="Tự động nạp và cập nhật lại các giấy tờ tái sử dụng của tàu và thuyền viên"
-            >
-              <RotateCcw className="w-4 h-4 text-emerald-600" />
-              <span>Đồng bộ giấy tờ dùng lại của tàu</span>
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={handleReloadDefaultShipDocs}
+                className="px-3.5 py-2 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
+                title="Tự động nạp và cập nhật lại các giấy tờ tái sử dụng của tàu và thuyền viên"
+              >
+                <RotateCcw className="w-4 h-4 text-emerald-600" />
+                <span>Đồng bộ giấy tờ dùng lại của tàu</span>
+              </button>
+            </div>
           </div>
 
           {/* Thanh tổng hợp tình trạng hồ sơ giấy tờ */}
@@ -3453,7 +3940,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full min-w-[780px] text-left text-xs border-collapse">
-                <thead className="bg-[#edf4fe] text-[#07244d] uppercase text-[10px] font-extrabold border-b border-slate-200">
+                <thead className="bg-[#d9e8fc] text-[#07244d] uppercase text-[10px] font-extrabold border-b border-[#bdd5f6]">
                   <tr>
                     <th className="py-3 px-3 w-10 text-center">STT</th>
                     <th className="py-3 px-3">Hồ sơ / Giấy tờ chứng thực</th>
@@ -3464,14 +3951,20 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {/* NHÓM I: GIẤY TỜ PHƯƠNG TIỆN VR-SB */}
-                  <tr className="bg-slate-50/90">
-                    <td colSpan={5} className="py-2 px-3 text-[11px] font-extrabold text-slate-700 uppercase tracking-wide">
+                  <tr className="bg-slate-100 border-y border-slate-200">
+                    <td colSpan={5} className="py-2 px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
                       I. Giấy tờ phương tiện VR-SB ({selectedVessel?.name} — {selectedVessel?.regNumber})
                     </td>
                   </tr>
 
-                  {/* 1. GCN Đăng ký phương tiện */}
-                  <tr className={!regDoc ? 'bg-amber-50/70' : 'hover:bg-slate-50/60'}>
+                  {/* 1. GCN Đăng ký phương tiện (dòng lẻ) */}
+                  <tr
+                    className={
+                      !regDoc
+                        ? 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400 transition-colors'
+                        : 'bg-white hover:bg-blue-50/70 transition-colors'
+                    }
+                  >
                     <td className="py-3 px-3 text-center font-bold text-slate-500">1</td>
                     <td className="py-3 px-3">
                       <p className="font-bold text-slate-900">Giấy chứng nhận đăng ký phương tiện thủy nội địa</p>
@@ -3504,6 +3997,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             </span>
                           </div>
                           <p className="text-[11px] text-slate-500">{regDoc.validUntil || 'Hiệu lực lâu dài'}</p>
+                          {renderVesselDocAiResultBox(regDoc)}
                         </div>
                       ) : (
                         <p className="text-[11px] font-semibold text-red-700">
@@ -3512,7 +4006,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       )}
                     </td>
                     <td className="py-3 px-3 text-right">
-                      <div className="inline-flex items-center justify-end gap-1.5">
+                      <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
                         {regDoc ? (
                           <>
                             <button
@@ -3564,8 +4058,14 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                     </td>
                   </tr>
 
-                  {/* 2. GCN An toàn kỹ thuật & BVMT (Đăng kiểm) */}
-                  <tr className={!safetyDoc || isSafetyExpired ? 'bg-red-50/60' : 'hover:bg-slate-50/60'}>
+                  {/* 2. GCN An toàn kỹ thuật & BVMT (Đăng kiểm) (dòng chẵn) */}
+                  <tr
+                    className={
+                      !safetyDoc || isSafetyExpired
+                        ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500 transition-colors'
+                        : 'bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors'
+                    }
+                  >
                     <td className="py-3 px-3 text-center font-bold text-slate-500">2</td>
                     <td className="py-3 px-3">
                       <p className="font-bold text-slate-900">Giấy CN an toàn kỹ thuật và BVMT (Đăng kiểm VR-SB)</p>
@@ -3607,6 +4107,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               ? `Cảnh báo: Hết hạn đăng kiểm ngày ${formatDate(selectedVessel?.registryExpireDate)} — Cần bổ sung bản gia hạn mới.`
                               : `Hiệu lực đến: ${safetyDoc.validUntil || formatDate(selectedVessel?.registryExpireDate)}`}
                           </p>
+                          {renderVesselDocAiResultBox(safetyDoc)}
                         </div>
                       ) : (
                         <p className="text-[11px] font-semibold text-red-700">
@@ -3615,7 +4116,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       )}
                     </td>
                     <td className="py-3 px-3 text-right">
-                      <div className="inline-flex items-center justify-end gap-1.5">
+                      <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
                         {safetyDoc && (
                           <button
                             type="button"
@@ -3669,8 +4170,14 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                     </td>
                   </tr>
 
-                  {/* 3. Bảo hiểm TNDS chủ tàu */}
-                  <tr className={!insuranceDoc || isInsuranceExpired ? 'bg-amber-50/70' : 'hover:bg-slate-50/60'}>
+                  {/* 3. Bảo hiểm TNDS chủ tàu (dòng lẻ) */}
+                  <tr
+                    className={
+                      !insuranceDoc || isInsuranceExpired
+                        ? 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400 transition-colors'
+                        : 'bg-white hover:bg-blue-50/70 transition-colors'
+                    }
+                  >
                     <td className="py-3 px-3 text-center font-bold text-slate-500">3</td>
                     <td className="py-3 px-3">
                       <p className="font-bold text-slate-900">Giấy chứng nhận bảo hiểm trách nhiệm dân sự chủ tàu</p>
@@ -3709,7 +4216,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           </div>
                           <p className="text-[11px] text-slate-500">
                             {insuranceDoc.fileSize} • {insuranceDoc.uploadedAt}
+                            {insuranceDoc.validUntil ? ` • Hạn: ${insuranceDoc.validUntil}` : ''}
                           </p>
+                          {renderVesselDocAiResultBox(insuranceDoc)}
                         </div>
                       ) : (
                         <p className={`text-[11px] font-semibold ${isInsuranceExpired ? 'text-red-700' : 'text-amber-800'}`}>
@@ -3720,7 +4229,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       )}
                     </td>
                     <td className="py-3 px-3 text-right">
-                      <div className="inline-flex items-center justify-end gap-1.5">
+                      <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
                         {insuranceDoc ? (
                           <>
                             <button
@@ -3773,8 +4282,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                   </tr>
 
                   {/* NHÓM II: GIẤY CHỨNG NHẬN CHUYÊN MÔN THUYỀN VIÊN */}
-                  <tr className="bg-slate-50/90">
-                    <td colSpan={5} className="py-2 px-3 text-[11px] font-extrabold text-slate-700 uppercase tracking-wide">
+                  <tr className="bg-slate-100 border-y border-slate-200">
+                    <td colSpan={5} className="py-2 px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
                       II. Giấy chứng nhận khả năng chuyên môn thuyền viên trực ca ({crewCertChecks.length} người)
                     </td>
                   </tr>
@@ -3790,6 +4299,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       : check.currentStep5Doc;
                     const isUploadingCrew = uploadingCrewCertId === check.crewId;
                     const rowStt = 4 + idx;
+                    const isEvenRow = rowStt % 2 === 0;
 
                     return (
                       <tr
@@ -3797,9 +4307,15 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                         className={
                           check.requiresStep5Upload
                             ? check.isExpired
-                              ? 'bg-red-50/60'
-                              : 'bg-amber-50/70'
-                            : 'hover:bg-slate-50/60'
+                              ? isEvenRow
+                                ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500 transition-colors'
+                                : 'bg-red-50/55 hover:bg-red-100/70 border-l-4 border-l-red-500 transition-colors'
+                              : isEvenRow
+                              ? 'bg-amber-100/65 hover:bg-amber-100/90 border-l-4 border-l-amber-400 transition-colors'
+                              : 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400 transition-colors'
+                            : isEvenRow
+                            ? 'bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors'
+                            : 'bg-white hover:bg-blue-50/70 transition-colors'
                         }
                       >
                         <td className="py-3 px-3 text-center font-bold text-slate-500">{rowStt}</td>
@@ -3855,6 +4371,10 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               <p className="text-[11px] text-slate-500">
                                 {check.canReuse ? 'Đọc lại từ hệ thống (không cần tải lại)' : `Đã tải lên • ${linkedDoc.fileSize}`}
                               </p>
+                              {renderCrewAiResultBox(
+                                memberRow || { crewId: check.crewId, fullName: check.fullName },
+                                linkedDoc
+                              )}
                             </div>
                           ) : (
                             <div className="space-y-1.5">
@@ -3898,6 +4418,10 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                 <p className="text-[10px] text-amber-800 font-semibold">
                                   Tệp vừa chọn: {check.currentStep5Doc.fileName} (cần hạn ≥ {formatDate(todayIso)})
                                 </p>
+                              )}
+                              {renderCrewAiResultBox(
+                                memberRow || { crewId: check.crewId, fullName: check.fullName },
+                                linkedDoc
                               )}
                             </div>
                           )}
@@ -3950,13 +4474,23 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                   })}
 
                   {/* NHÓM III: CHỨNG TỪ NỘP PHÍ, LỆ PHÍ CẢNG BẾN (R11) */}
-                  <tr className="bg-slate-50/90">
-                    <td colSpan={5} className="py-2 px-3 text-[11px] font-extrabold text-slate-700 uppercase tracking-wide">
+                  <tr className="bg-slate-100 border-y border-slate-200">
+                    <td colSpan={5} className="py-2 px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
                       III. Chứng từ nộp phí, lệ phí cảng bến chuyến này (Quy tắc R11)
                     </td>
                   </tr>
 
-                  <tr className={!hasValidFee ? 'bg-red-50/60' : 'hover:bg-slate-50/60'}>
+                  <tr
+                    className={
+                      !hasValidFee
+                        ? (4 + crewCertChecks.length) % 2 === 0
+                          ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500 transition-colors'
+                          : 'bg-red-50/55 hover:bg-red-100/70 border-l-4 border-l-red-500 transition-colors'
+                        : (4 + crewCertChecks.length) % 2 === 0
+                        ? 'bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors'
+                        : 'bg-white hover:bg-blue-50/70 transition-colors'
+                    }
+                  >
                     <td className="py-3 px-3 text-center font-bold text-slate-500">{4 + crewCertChecks.length}</td>
                     <td className="py-3 px-3">
                       <p className="font-bold text-slate-900">Biên lai nộp phí, lệ phí cảng vụ / Chứng từ chuyển khoản</p>
@@ -3981,32 +4515,35 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       {feeDocs.length > 0 ? (
                         <div className="space-y-1">
                           {feeDocs.map((doc) => (
-                            <div key={doc.id} className="flex items-center justify-between gap-2 bg-slate-50 px-2 py-1 rounded-lg border border-slate-200">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-white text-slate-700 border border-slate-200 shrink-0">
-                                  {doc.fileType}
-                                </span>
-                                <span className="font-semibold text-slate-900 truncate max-w-[190px]" title={doc.fileName}>
-                                  {doc.fileName}
-                                </span>
+                            <div key={doc.id} className="bg-slate-50 px-2 py-1.5 rounded-lg border border-slate-200 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-white text-slate-700 border border-slate-200 shrink-0">
+                                    {doc.fileType}
+                                  </span>
+                                  <span className="font-semibold text-slate-900 truncate max-w-[190px]" title={doc.fileName}>
+                                    {doc.fileName}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewDocModal(doc)}
+                                    className="text-blue-600 hover:underline font-bold text-[11px] px-1 cursor-pointer"
+                                  >
+                                    Xem
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveUploadedDoc(doc.id)}
+                                    className="text-slate-400 hover:text-red-600 p-0.5 cursor-pointer"
+                                    title="Xóa biên lai"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
                               </div>
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => setPreviewDocModal(doc)}
-                                  className="text-blue-600 hover:underline font-bold text-[11px] px-1 cursor-pointer"
-                                >
-                                  Xem
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveUploadedDoc(doc.id)}
-                                  className="text-slate-400 hover:text-red-600 p-0.5 cursor-pointer"
-                                  title="Xóa biên lai"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
-                              </div>
+                              {renderVesselDocAiResultBox(doc)}
                             </div>
                           ))}
                           {feeTransactionCode.trim() && (
@@ -4061,15 +4598,24 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                   {/* NHÓM IV: GIẤY TỜ BỔ SUNG KHÁC (NẾU CÓ) */}
                   {otherDocs.length > 0 && (
                     <>
-                      <tr className="bg-slate-50/90">
-                        <td colSpan={5} className="py-2 px-3 text-[11px] font-extrabold text-slate-700 uppercase tracking-wide">
+                      <tr className="bg-slate-100 border-y border-slate-200">
+                        <td colSpan={5} className="py-2 px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
                           IV. Giấy tờ, biên bản bổ sung khác ({otherDocs.length} tệp)
                         </td>
                       </tr>
-                      {otherDocs.map((doc, oIdx) => (
-                        <tr key={doc.id} className="hover:bg-slate-50/60">
+                      {otherDocs.map((doc, oIdx) => {
+                        const otherStt = 5 + crewCertChecks.length + oIdx;
+                        return (
+                        <tr
+                          key={doc.id}
+                          className={
+                            otherStt % 2 === 0
+                              ? 'bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors'
+                              : 'bg-white hover:bg-blue-50/70 transition-colors'
+                          }
+                        >
                           <td className="py-3 px-3 text-center font-bold text-slate-500">
-                            {5 + crewCertChecks.length + oIdx}
+                            {otherStt}
                           </td>
                           <td className="py-3 px-3">
                             <p className="font-bold text-slate-900">{doc.categoryName}</p>
@@ -4090,10 +4636,14 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                 {doc.fileName}
                               </span>
                             </div>
-                            <p className="text-[11px] text-slate-500">{doc.fileSize} • {doc.uploadedAt}</p>
+                            <p className="text-[11px] text-slate-500">
+                              {doc.fileSize} • {doc.uploadedAt}
+                              {doc.validUntil ? ` • Hạn: ${doc.validUntil}` : ''}
+                            </p>
+                            {renderVesselDocAiResultBox(doc)}
                           </td>
                           <td className="py-3 px-3 text-right">
-                            <div className="inline-flex items-center justify-end gap-1.5">
+                            <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
                               <button
                                 type="button"
                                 onClick={() => setPreviewDocModal(doc)}
@@ -4113,7 +4663,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </>
                   )}
                 </tbody>
@@ -4298,7 +4849,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full min-w-[760px] text-left text-xs border-collapse">
-                <thead className="bg-[#edf4fe] text-[#07244d] text-[11px] font-extrabold border-b border-slate-200">
+                <thead className="bg-[#d9e8fc] text-[#07244d] text-[11px] font-extrabold border-b border-[#bdd5f6]">
                   <tr>
                     <th className="py-3 px-3 w-12 text-center">STT</th>
                     <th className="py-3 px-3 w-20">Mã</th>
@@ -4311,7 +4862,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 <tbody className="divide-y divide-slate-200">
                   {filteredItems.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-8 px-4 text-center text-slate-500">
+                      <td colSpan={6} className="py-8 px-4 text-center text-slate-500 bg-white">
                         <p className="font-medium">Không có hạng mục kiểm tra nào thuộc trạng thái đang lọc.</p>
                         <button
                           type="button"
@@ -4329,7 +4880,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
                       return (
                         <React.Fragment key={grp.key}>
-                          <tr className="bg-slate-50/95">
+                          <tr className="bg-slate-100 border-y border-slate-200">
                             <td
                               colSpan={6}
                               className="py-2 px-3 text-[11px] font-extrabold text-[#07244d] tracking-wide"
@@ -4341,16 +4892,23 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             rowSerial += 1;
                             const isFailed = item.status === 'FAILED';
                             const isWarning = item.status === 'WARNING';
+                            const isEvenRow = rowSerial % 2 === 0;
 
                             return (
                               <tr
                                 key={item.code}
                                 className={
                                   isFailed
-                                    ? 'bg-red-50/55 hover:bg-red-50/85 transition-colors'
+                                    ? isEvenRow
+                                      ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500 transition-colors'
+                                      : 'bg-red-50/55 hover:bg-red-100/70 border-l-4 border-l-red-500 transition-colors'
                                     : isWarning
-                                    ? 'bg-amber-50/45 hover:bg-amber-50/80 transition-colors'
-                                    : 'hover:bg-slate-50/70 transition-colors'
+                                    ? isEvenRow
+                                      ? 'bg-amber-100/65 hover:bg-amber-100/90 border-l-4 border-l-amber-400 transition-colors'
+                                      : 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400 transition-colors'
+                                    : isEvenRow
+                                    ? 'bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors'
+                                    : 'bg-white hover:bg-blue-50/70 transition-colors'
                                 }
                               >
                                 <td className="py-3 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">

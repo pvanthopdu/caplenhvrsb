@@ -380,6 +380,7 @@ export function buildReusableCrewDocuments(
         note:
           att?.note ||
           `${c.positionTitle}: ${c.fullName} • Số bằng ${c.certNumber} • Còn hạn đến ${formatDate(c.effectiveExpireDate)}`,
+        aiVerification: att?.aiVerification,
       };
     });
 }
@@ -416,8 +417,11 @@ export function syncTripCrewAndCertificatesToSystem(
       ? 'ENGINEER_ASSISTANT'
       : 'DECKHAND';
 
+    const isAiNameMismatch = matchingStep5Doc?.aiVerification?.nameMatchStatus === 'MISMATCH';
     const nextAttachment: CrewCertificateAttachment | undefined =
-      matchingStep5Doc && (matchingStep5Doc.storageKey || matchingStep5Doc.previewUrl || matchingStep5Doc.serverUrl)
+      matchingStep5Doc &&
+      !isAiNameMismatch &&
+      (matchingStep5Doc.storageKey || matchingStep5Doc.previewUrl || matchingStep5Doc.serverUrl)
         ? {
             storageKey: matchingStep5Doc.storageKey,
             fileName: matchingStep5Doc.fileName,
@@ -433,6 +437,7 @@ export function syncTripCrewAndCertificatesToSystem(
             serverUrl: matchingStep5Doc.serverUrl,
             serverPath: matchingStep5Doc.serverPath,
             note: matchingStep5Doc.note,
+            aiVerification: matchingStep5Doc.aiVerification,
           }
         : existing?.certDocument;
 

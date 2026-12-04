@@ -583,7 +583,7 @@ export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavig
                   </td>
                 </tr>
               ) : (
-                pagination.pageItems.map((trip) => {
+                pagination.pageItems.map((trip, rowIdx) => {
                   const s = roleStatusMap.get(trip.id) || getRoleTripStatusInfo(trip, currentUser.role);
                   const isMyTask = Boolean(myActionMap.get(trip.id));
                   const handler = repository.getCurrentTripHandler(trip, currentTime);
@@ -594,12 +594,19 @@ export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavig
                   const showDeptClk = isDeptProcessingStatus(st) && Boolean(trip.approvalNotice?.issuedAt || trip.deptClock?.startedAt);
                   const latestCtrl = repository.getLatestKiemSoatForTrip(trip.id);
                   const hasDiscrepancy = latestCtrl?.ketQua === 'chenh_lech';
+                  const isEvenRow = rowIdx % 2 === 1;
                   return (
                     <tr
                       key={trip.id}
                       onClick={() => onNavigate('trip-detail', trip.id)}
-                      className={`hover:bg-blue-50/50 transition cursor-pointer ${
-                        isMyTask ? 'bg-blue-50/25' : ''
+                      className={`transition cursor-pointer ${
+                        isMyTask
+                          ? isEvenRow
+                            ? 'bg-blue-100/55 hover:bg-blue-100/80 border-l-4 border-l-blue-500'
+                            : 'bg-blue-50/40 hover:bg-blue-100/60 border-l-4 border-l-blue-500'
+                          : isEvenRow
+                          ? 'bg-[#eaf2fc] hover:bg-[#dceafb]'
+                          : 'bg-white hover:bg-blue-50/70'
                       }`}
                     >
                       <td className="py-4 px-4">

@@ -49,39 +49,113 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ============================================================================
+   THỐNG NHẤT CỠ CHỮ CÙNG CẤP TRONG CÁC FORM TOÀN HỆ THỐNG (CHỈ ÁP DỤNG MÀN HÌNH)
+   - Cấp 1 (Tiêu đề form / bước - h2): 16px (1rem)
+   - Cấp 2 (Tiêu đề nhóm / phân mục - h3): 14px (0.875rem)
+   - Cấp 3 (Nhãn trường, ô nhập liệu, select, textarea, nội dung ô bảng): 13px (0.8125rem)
+   - Cấp 4 (Tiêu đề cột bảng, chú thích phụ, gợi ý, nhãn trạng thái, nút phụ): 12px (0.75rem)
+   * Giữ nguyên mẫu biểu hành chính A4 (.font-serif) và thanh điều hướng trên cùng.
+   ============================================================================ */
+@media screen {
+  /* 1. Thống nhất toàn bộ cỡ chữ phụ li ti (9px–11.5px) trong form về cùng một mức 12px dễ đọc */
+  main :is(.text-\[9px\], .text-\[9\.5px\], .text-\[10px\], .text-\[10\.5px\], .text-\[11px\], .text-\[11\.5px\]):not(input):not(select):not(textarea):not(label):not([data-form-control="select"]):not(.font-serif):not(.font-serif *),
+  form :is(.text-\[9px\], .text-\[9\.5px\], .text-\[10px\], .text-\[10\.5px\], .text-\[11px\], .text-\[11\.5px\]):not(input):not(select):not(textarea):not(label):not([data-form-control="select"]):not(.font-serif):not(.font-serif *) {
+    font-size: 0.75rem;
+    line-height: 1.4;
+  }
+
+  /* 2. Đồng bộ bảng nhập liệu / danh sách trong form & trang nội dung */
+  main table:not(.font-serif):not(.font-serif *) thead th,
+  form table:not(.font-serif):not(.font-serif *) thead th {
+    font-size: 0.75rem;
+    line-height: 1.35;
+  }
+
+  main table:not(.font-serif):not(.font-serif *) tbody td,
+  form table:not(.font-serif):not(.font-serif *) tbody td {
+    font-size: 0.8125rem;
+    line-height: 1.45;
+  }
+
+  /* 3. Đồng bộ toàn bộ nhãn trường (<label>) trong form & trang nội dung -> 13px */
+  main label:not(.font-serif):not(.font-serif *),
+  form label:not(.font-serif):not(.font-serif *) {
+    font-size: 0.8125rem;
+    line-height: 1.4;
+  }
+
+  /* 4. Đồng bộ toàn bộ ô nhập liệu, select, textarea và nút mở Select có tìm kiếm -> 13px */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):not([type="hidden"]):not(.font-serif):not(.font-serif *),
+  select:not(.font-serif):not(.font-serif *),
+  textarea:not(.font-serif):not(.font-serif *),
+  [data-form-control="select"]:not(.font-serif):not(.font-serif *),
+  [data-form-select-option]:not(.font-serif):not(.font-serif *) {
+    font-size: 0.8125rem;
+    line-height: 1.45;
+  }
+
+  [data-form-select-sublabel]:not(.font-serif):not(.font-serif *) {
+    font-size: 0.75rem;
+    line-height: 1.4;
+  }
+
+  /* 5. Đồng bộ tiêu đề bước / form (h2) -> 16px và tiêu đề nhóm (h3) -> 14px */
+  main h2:is(.text-sm, .text-base, .text-\[15px\]):not(.font-serif):not(.font-serif *),
+  form h2:is(.text-sm, .text-base, .text-\[15px\]):not(.font-serif):not(.font-serif *) {
+    font-size: 1rem;
+    line-height: 1.35;
+  }
+
+  main h3:is(.text-xs, .text-\[13px\], .text-sm):not(.font-serif):not(.font-serif *),
+  form h3:is(.text-xs, .text-\[13px\], .text-sm):not(.font-serif):not(.font-serif *) {
+    font-size: 0.875rem;
+    line-height: 1.4;
+  }
+}
+
 /* Chế độ Chữ Lớn (High Readability Zoom) cho Thuyền trưởng / Chủ tàu lớn tuổi & Cán bộ hiện trường */
 .large-font-mode {
   font-size: 114%;
 }
 
-.large-font-mode input,
-.large-font-mode select,
-.large-font-mode textarea {
-  font-size: 1.05rem !important;
-  line-height: 1.5 !important;
+.large-font-mode .text-xs:not(input):not(select):not(textarea):not(label):not([data-form-control="select"]),
+.large-font-mode [data-form-select-sublabel],
+.large-font-mode main :is(.text-\[9px\], .text-\[9\.5px\], .text-\[10px\], .text-\[10\.5px\], .text-\[11px\], .text-\[11\.5px\]):not(input):not(select):not(textarea):not(label):not([data-form-control="select"]):not(.font-serif):not(.font-serif *),
+.large-font-mode form :is(.text-\[9px\], .text-\[9\.5px\], .text-\[10px\], .text-\[10\.5px\], .text-\[11px\], .text-\[11\.5px\]):not(input):not(select):not(textarea):not(label):not([data-form-control="select"]):not(.font-serif):not(.font-serif *) {
+  font-size: 0.875rem !important; /* 14px */
 }
 
-.large-font-mode table th {
+.large-font-mode table:not(.font-serif):not(.font-serif *) th {
   font-size: 0.875rem !important;
+  padding-top: 0.875rem !important;
+  padding-bottom: 0.875rem !important;
+}
+
+.large-font-mode table:not(.font-serif):not(.font-serif *) td {
+  font-size: 0.9375rem !important;
   padding-top: 1rem !important;
   padding-bottom: 1rem !important;
 }
 
-.large-font-mode table td {
-  font-size: 1rem !important;
-  padding-top: 1.15rem !important;
-  padding-bottom: 1.15rem !important;
-}
-
-.large-font-mode .text-xs {
-  font-size: 0.875rem !important; /* 14px */
-}
-
-.large-font-mode .text-sm {
+.large-font-mode .text-sm:not(input):not(select):not(textarea):not(label):not([data-form-control="select"]) {
   font-size: 1rem !important; /* 16px */
 }
 
-.large-font-mode .text-base {
+.large-font-mode input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):not([type="hidden"]):not(.font-serif):not(.font-serif *),
+.large-font-mode select:not(.font-serif):not(.font-serif *),
+.large-font-mode textarea:not(.font-serif):not(.font-serif *),
+.large-font-mode [data-form-control="select"]:not(.font-serif):not(.font-serif *),
+.large-font-mode [data-form-select-option]:not(.font-serif):not(.font-serif *),
+.large-font-mode main label:not(.font-serif):not(.font-serif *),
+.large-font-mode form label:not(.font-serif):not(.font-serif *) {
+  font-size: 0.9375rem !important; /* 15px */
+  line-height: 1.5 !important;
+}
+
+.large-font-mode .text-base,
+.large-font-mode main h2:is(.text-sm, .text-base, .text-\[15px\]):not(.font-serif):not(.font-serif *),
+.large-font-mode form h2:is(.text-sm, .text-base, .text-\[15px\]):not(.font-serif):not(.font-serif *) {
   font-size: 1.125rem !important; /* 18px */
 }
 

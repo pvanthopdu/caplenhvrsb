@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { TripRecord } from '../types';
+import { AiDocumentVerification, TripRecord, UploadedDocument } from '../types';
 import { repository } from './repository';
 import { SESSION_EXPIRED_MESSAGE, sessionManager } from './sessionManager';
+import { fileStorageService } from './fileStorageService';
 
 /**
  * Ẩn danh hóa dữ liệu trước khi gửi cho AI:
@@ -476,5 +477,92 @@ export class GeminiService {
     } catch (err: any) {
       if (onError) onError(err?.message || 'Lỗi luồng dữ liệu');
     }
+  }
+
+  /**
+   * (c) Đọc ảnh / PDF giấy chứng nhận thuyền viên hoặc giấy tờ phương tiện bằng Gemini AI:
+   * - Kiểm tra tên chọn từ danh bạ có khớp với tên in trên giấy chứng nhận hay không
+   * - Tự động bóc tách Số GCNKNCM, Hạn bằng / Thời hạn hiệu lực
+   */
+  public static async analyzeCertificateDocument(params: {
+    mode: 'CREW_CERTIFICATE' | 'VESSEL_DOCUMENT';
+    file?: File;
+    document?: UploadedDocument;
+    expectedFullName?: string;
+    expectedPositionTitle?: string;
+    expectedVesselName?: string;
+    expectedVesselRegNumber?: string;
+    documentCategory?: string;
+  }): Promise<AiDocumentVerification> {
+    this.logAiUsage(
+      params.mode === 'CREW_CERTIFICATE'
+        ? 'AI_ĐỐI_CHIẾU_CHỨNG_CHỈ_THUYỀN_VIÊN'
+        : 'AI_BÓC_TÁCH_GIẤY_TỜ_PHƯƠNG_TIỆN'
+    );
+
+    let dataUrl: string | null = null;
+    let mimeType = '';
+
+    if (params.file) {
+      mimeType = params.file.type || '';
+      dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') resolve(reader.result);
+          else reject(new Error('Không thể đọc nội dung tệp tải lên để gửi AI.'));
+        };
+        reader.onerror = () => reject(new Error('Lỗi đọc tệp từ thiết bị.'));
+        reader.readAsDataURL(params.file!);
+      });
+    } else if (params.document) {
+      mimeType = params.document.mimeType || '';
+      dataUrl = await fileStorageService.resolveFileDataUrl(
+        params.document.storageKey,
+        params.document.previewUrl,
+        params.document.serverUrl
+      );
+    }
+
+    if (!dataUrl || !dataUrl.startsWith('data:')) {
+      throw new Error(
+        'Tài liệu này chưa có tệp ảnh hoặc PDF gốc trên thiết bị/máy chủ. Vui lòng bấm "Bổ sung" hoặc "Thay tệp" để tải ảnh/PDF giấy chứng nhận thật cho AI đọc và đối chiếu.'
+      );
+    }
+
+    const response = await fetch('/api/ai/analyze-certificate', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        ...sessionManager.getSessionHeaders(),
+      },
+      body: JSON.stringify({
+        mode: params.mode,
+        fileBase64: dataUrl,
+        mimeType,
+        expectedFullName: params.expectedFullName || '',
+        expectedPositionTitle: params.expectedPositionTitle || '',
+        expectedVesselName: params.expectedVesselName || '',
+        expectedVesselRegNumber: params.expectedVesselRegNumber || '',
+        documentCategory: params.documentCategory || params.document?.category || '',
+      }),
+    });
+
+    if (response.status === 401) {
+      sessionManager.handleUnauthorizedResponse();
+      throw new Error(SESSION_EXPIRED_MESSAGE);
+    }
+
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || !payload?.success || !payload?.verification) {
+      throw new Error(
+        payload?.message ||
+          payload?.error ||
+          `Không thể chạy AI kiểm tra giấy tờ (mã lỗi ${response.status}).`
+      );
+    }
+
+    return payload.verification as AiDocumentVerification;
   }
 }

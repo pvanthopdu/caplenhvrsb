@@ -146,6 +146,29 @@ export interface Vessel {
   isActive: boolean;
 }
 
+export interface AiDocumentVerification {
+  mode: 'CREW_CERTIFICATE' | 'VESSEL_DOCUMENT';
+  checkedAt: string;
+  model: string;
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+  // Kết quả đối chiếu tên (thuyền viên) hoặc tên/số ĐK phương tiện
+  expectedName?: string;
+  extractedHolderName?: string;
+  extractedPositionTitle?: string;
+  extractedVesselName?: string;
+  extractedVesselRegNumber?: string;
+  extractedDocumentTitle?: string;
+  nameMatchStatus: 'MATCH' | 'PARTIAL' | 'MISMATCH' | 'UNREADABLE';
+  comparisonNote: string;
+  // Thông tin tự động bóc tách
+  extractedCertNumber?: string;
+  extractedIssueDate?: string;   // YYYY-MM-DD
+  extractedExpireDate?: string;  // YYYY-MM-DD
+  isIndefinite?: boolean;
+  validityText?: string;
+  summary?: string;
+}
+
 export interface CrewCertificateAttachment {
   storageKey?: string;
   fileName: string;
@@ -159,6 +182,7 @@ export interface CrewCertificateAttachment {
   serverUrl?: string;
   serverPath?: string;
   note?: string;
+  aiVerification?: AiDocumentVerification;
 }
 
 // Thuyền viên & Chứng chỉ
@@ -340,6 +364,7 @@ export interface UploadedDocument {
   isReusable?: boolean;
   reusableSource?: 'VESSEL' | 'CREW' | 'MANUAL';
   validUntil?: string;
+  aiVerification?: AiDocumentVerification;
 }
 
 export type ReturnSourceParty =

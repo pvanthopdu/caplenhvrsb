@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 import {
   SESSION_EXPIRED_MESSAGE,
   SessionStore,
@@ -21,6 +21,11 @@ import {
 } from './server/sessionService.ts';
 import { DossierStorageService, resolveDossierStorageRoot } from './server/dossierStorageService.ts';
 import { EmailNotificationService } from './server/emailNotificationService.ts';
+import {
+  compareCrewCertificateName,
+  compareVesselDocumentIdentity,
+  normalizeExtractedIsoDate,
+} from './src/utils/certificateNameMatch.ts';
 
 dotenv.config();
 
@@ -589,6 +594,285 @@ export async function createApp(options: CreateAppOptions = {}) {
     } catch (err: any) {
       console.error('Lỗi Gemini Generate:', err?.message || err);
       return res.status(500).json({ success: false, error: err?.message || 'Lỗi máy chủ' });
+    }
+  });
+
+  // 7. Endpoint AI đọc, đối chiếu tên và tự động bóc tách Số GCNKNCM / Hạn bằng / Thời hạn giấy tờ
+  const ALLOWED_CERT_MIME_TYPES = new Set([
+    'image/jpeg',
+    'image/jpg',
+    'image/png',
+    'image/webp',
+    'image/gif',
+    'application/pdf',
+  ]);
+
+  app.post('/api/ai/analyze-certificate', async (req: Request, res: Response) => {
+    try {
+      const hasSessionHeader =
+        typeof req.headers['x-session-token'] === 'string' && req.headers['x-session-token'].trim().length > 0;
+      const hasRequestedWith = req.headers['x-requested-with'] === 'XMLHttpRequest';
+      const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+      const forwardedHost = typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : '';
+      const hostHeader = forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host : '');
+      let sameOrigin = false;
+      if (originHeader && hostHeader) {
+        try {
+          sameOrigin = new URL(originHeader).host === hostHeader;
+        } catch {
+          sameOrigin = false;
+        }
+      }
+      if (!hasSessionHeader && !hasRequestedWith && !sameOrigin) {
+        return res.status(403).json({
+          success: false,
+          error: 'CSRF_VALIDATION_FAILED',
+          message: 'Yêu cầu phân tích AI thiếu thông tin xác thực nguồn gốc hợp lệ.',
+        });
+      }
+
+      if (!ai) {
+        return res.status(503).json({
+          success: false,
+          error: 'MISSING_GEMINI_API_KEY',
+          message: 'Máy chủ chưa cấu hình GEMINI_API_KEY nên chưa thể chạy AI đối chiếu và bóc tách giấy chứng nhận.',
+        });
+      }
+
+      const mode = req.body?.mode === 'VESSEL_DOCUMENT' ? 'VESSEL_DOCUMENT' : 'CREW_CERTIFICATE';
+      const rawData = typeof req.body?.fileBase64 === 'string' ? req.body.fileBase64.trim() : '';
+      let mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : '';
+      let cleanBase64 = rawData;
+
+      const dataUrlMatch = rawData.match(/^data:([^;]+);base64,(.+)$/i);
+      if (dataUrlMatch) {
+        mimeType = mimeType || dataUrlMatch[1].trim().toLowerCase();
+        cleanBase64 = dataUrlMatch[2].trim();
+      }
+      if (mimeType === 'image/jpg') {
+        mimeType = 'image/jpeg';
+      }
+
+      if (!cleanBase64 || !mimeType || !ALLOWED_CERT_MIME_TYPES.has(mimeType)) {
+        return res.status(400).json({
+          success: false,
+          error: 'INVALID_FILE_PAYLOAD',
+          message: 'Chỉ hỗ trợ phân tích AI với tệp ảnh (JPG, PNG, WEBP) hoặc PDF hợp lệ.',
+        });
+      }
+
+      // Giới hạn tối đa ~15MB dữ liệu gốc (~20MB base64)
+      if (cleanBase64.length > 21 * 1024 * 1024) {
+        return res.status(413).json({
+          success: false,
+          error: 'FILE_TOO_LARGE',
+          message: 'Tệp giấy tờ vượt quá giới hạn tối đa 15MB để AI phân tích.',
+        });
+      }
+
+      const expectedFullName = String(req.body?.expectedFullName || '').trim().slice(0, 200);
+      const expectedPositionTitle = String(req.body?.expectedPositionTitle || '').trim().slice(0, 120);
+      const expectedVesselName = String(req.body?.expectedVesselName || '').trim().slice(0, 160);
+      const expectedVesselRegNumber = String(req.body?.expectedVesselRegNumber || '').trim().slice(0, 80);
+      const documentCategory = String(req.body?.documentCategory || '').trim().slice(0, 80);
+
+      const inlinePart = {
+        inlineData: {
+          mimeType,
+          data: cleanBase64,
+        },
+      };
+
+      if (mode === 'CREW_CERTIFICATE') {
+        const prompt = [
+          'Bạn là chuyên gia thẩm định hồ sơ đường thủy nội địa Việt Nam (Cục Đường thủy nội địa / Sở Xây dựng).',
+          'Hãy đọc ảnh hoặc tệp PDF Giấy chứng nhận khả năng chuyên môn (GCNKNCM) / Chứng chỉ chuyên môn thuyền viên đính kèm và trích xuất chính xác thông tin thực tế in trên giấy tờ.',
+          expectedFullName
+            ? `Tên thuyền viên đang được chọn từ danh bạ trên hồ sơ để đối chiếu: "${expectedFullName}"${expectedPositionTitle ? ` (Chức danh: ${expectedPositionTitle})` : ''}.`
+            : 'Chưa có tên đối chiếu từ danh bạ.',
+          '',
+          'Yêu cầu bắt buộc:',
+          '1. Đọc chính xác tuyệt đối "Họ và tên" (holderName) in trên giấy chứng nhận (giữ nguyên dấu tiếng Việt). Nếu không thấy hoặc ảnh mờ không đọc được thì để chuỗi rỗng "".',
+          '2. Đọc chính xác "Số GCNKNCM / Số bằng / Số chứng chỉ" (certNumber), ví dụ: "12345/GCN-ĐTNĐ" hoặc "QNg-TT-0012". Không tự bịa số nếu không có.',
+          '3. Đọc "Chức danh / Hạng bằng" (positionTitle), ví dụ: Thuyền trưởng hạng nhất, Máy trưởng hạng nhì, Thủy thủ...',
+          '4. Đọc "Ngày cấp" (issueDate) và "Ngày hết hạn / Có giá trị đến / Hạn bằng" (expireDate) chuẩn hóa về định dạng YYYY-MM-DD. Nếu giấy ghi "Không thời hạn" / "Vô thời hạn" / "Không có thời hạn" thì đặt isIndefinite = true và expireDate = "".',
+          '5. Ghi rõ chuỗi thời hạn đọc được (validityText), ví dụ: "Đến 20/08/2028" hoặc "Không thời hạn".',
+          '6. Đối chiếu holderName đọc được với tên chọn từ danh bạ để đánh giá nameMatchStatus: MATCH (trùng tên, bỏ qua hoa thường), PARTIAL (gần giống/lệch nhẹ chữ đệm hoặc dấu), MISMATCH (khác người hoàn toàn), UNREADABLE (không đọc được tên trên giấy).',
+          '7. Viết summary ngắn gọn bằng tiếng Việt (1 câu).',
+        ].join('\n');
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: { parts: [inlinePart, { text: prompt }] },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                holderName: { type: Type.STRING, description: 'Họ và tên người được cấp in trên giấy chứng nhận' },
+                positionTitle: { type: Type.STRING, description: 'Chức danh / Hạng bằng in trên giấy chứng nhận' },
+                certNumber: { type: Type.STRING, description: 'Số GCNKNCM / Số bằng / Số chứng chỉ' },
+                issueDate: { type: Type.STRING, description: 'Ngày cấp định dạng YYYY-MM-DD hoặc chuỗi rỗng' },
+                expireDate: { type: Type.STRING, description: 'Ngày hết hạn / hạn bằng định dạng YYYY-MM-DD hoặc chuỗi rỗng' },
+                isIndefinite: { type: Type.BOOLEAN, description: 'True nếu chứng chỉ ghi không thời hạn' },
+                validityText: { type: Type.STRING, description: 'Mô tả thời hạn đọc được trên giấy tờ' },
+                nameMatchStatus: {
+                  type: Type.STRING,
+                  description: 'MATCH | PARTIAL | MISMATCH | UNREADABLE',
+                },
+                comparisonNote: { type: Type.STRING, description: 'Ghi chú đối chiếu tên bằng tiếng Việt' },
+                confidence: { type: Type.STRING, description: 'HIGH | MEDIUM | LOW' },
+                summary: { type: Type.STRING, description: 'Tóm tắt ngắn gọn kết quả đọc chứng chỉ' },
+              },
+            },
+          },
+        });
+
+        const parsed = JSON.parse((response.text || '{}').trim()) as Record<string, any>;
+        const extractedHolderName = String(parsed.holderName || '').trim();
+        const extractedCertNumber = String(parsed.certNumber || '').trim();
+        const extractedIssueDate = normalizeExtractedIsoDate(parsed.issueDate);
+        const extractedExpireDate = normalizeExtractedIsoDate(parsed.expireDate);
+        const isIndefinite = Boolean(parsed.isIndefinite);
+        const deterministicMatch = compareCrewCertificateName(extractedHolderName, expectedFullName);
+
+        const validityText =
+          String(parsed.validityText || '').trim() ||
+          (isIndefinite
+            ? 'Không thời hạn'
+            : extractedExpireDate
+            ? `Có giá trị đến ${extractedExpireDate.split('-').reverse().join('/')}`
+            : '');
+
+        const confidenceRaw = String(parsed.confidence || 'MEDIUM').toUpperCase();
+        const confidence: 'HIGH' | 'MEDIUM' | 'LOW' =
+          confidenceRaw === 'HIGH' || confidenceRaw === 'LOW' ? confidenceRaw : 'MEDIUM';
+
+        return res.json({
+          success: true,
+          verification: {
+            mode: 'CREW_CERTIFICATE',
+            checkedAt: new Date().toISOString(),
+            model: 'gemini-4-hydrogen',
+            confidence,
+            expectedName: expectedFullName,
+            extractedHolderName,
+            extractedPositionTitle: String(parsed.positionTitle || '').trim(),
+            nameMatchStatus: deterministicMatch.status,
+            comparisonNote: deterministicMatch.note,
+            extractedCertNumber,
+            extractedIssueDate,
+            extractedExpireDate,
+            isIndefinite,
+            validityText,
+            summary: String(parsed.summary || '').trim() || deterministicMatch.note,
+          },
+        });
+      }
+
+      // Chế độ đọc giấy tờ phương tiện / biên lai / bảo hiểm ở Bước 5
+      const vesselPrompt = [
+        'Bạn là chuyên gia thẩm định hồ sơ phương tiện thủy nội địa VR-SB tại Việt Nam.',
+        `Hãy đọc tệp ảnh/PDF giấy tờ phương tiện (nhóm: ${documentCategory || 'GIẤY TỜ PHƯƠNG TIỆN'}) và trích xuất chính xác thông tin thực tế in trên giấy tờ.`,
+        expectedVesselName || expectedVesselRegNumber
+          ? `Phương tiện đang khai trên hồ sơ để đối chiếu: Tên tàu "${expectedVesselName}", Số đăng ký "${expectedVesselRegNumber}".`
+          : '',
+        '',
+        'Yêu cầu bắt buộc:',
+        '1. Đọc tên loại giấy tờ (documentTitle), tên phương tiện (vesselName), số đăng ký phương tiện (vesselRegNumber, VD: QNg-0237).',
+        '2. Đọc số giấy chứng nhận / số sổ đăng kiểm / số hợp đồng bảo hiểm / mã giao dịch biên lai (certNumber).',
+        '3. Đọc ngày cấp (issueDate) và ngày hết hạn / có giá trị đến / thời hạn hiệu lực (expireDate) theo định dạng YYYY-MM-DD. Nếu hiệu lực lâu dài / không thời hạn thì đặt isIndefinite = true và expireDate = "".',
+        '4. Ghi chuỗi mô tả thời hạn hiệu lực đọc được (validityText).',
+        '5. Không tự suy đoán hay bịa số nếu trên giấy không ghi rõ.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: { parts: [inlinePart, { text: vesselPrompt }] },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              documentTitle: { type: Type.STRING, description: 'Tên loại giấy tờ in trên văn bản' },
+              vesselName: { type: Type.STRING, description: 'Tên phương tiện in trên giấy tờ' },
+              vesselRegNumber: { type: Type.STRING, description: 'Số đăng ký phương tiện' },
+              certNumber: { type: Type.STRING, description: 'Số giấy chứng nhận / số sổ / số biên lai' },
+              issueDate: { type: Type.STRING, description: 'Ngày cấp YYYY-MM-DD hoặc chuỗi rỗng' },
+              expireDate: { type: Type.STRING, description: 'Ngày hết hạn YYYY-MM-DD hoặc chuỗi rỗng' },
+              isIndefinite: { type: Type.BOOLEAN, description: 'True nếu hiệu lực lâu dài / không thời hạn' },
+              validityText: { type: Type.STRING, description: 'Mô tả thời hạn hiệu lực đọc được' },
+              confidence: { type: Type.STRING, description: 'HIGH | MEDIUM | LOW' },
+              summary: { type: Type.STRING, description: 'Tóm tắt ngắn gọn kết quả bóc tách' },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text || '{}').trim()) as Record<string, any>;
+      const extractedVesselName = String(parsed.vesselName || '').trim();
+      const extractedVesselRegNumber = String(parsed.vesselRegNumber || '').trim();
+      const extractedCertNumber = String(parsed.certNumber || '').trim();
+      const extractedIssueDate = normalizeExtractedIsoDate(parsed.issueDate);
+      const extractedExpireDate = normalizeExtractedIsoDate(parsed.expireDate);
+      const isIndefinite = Boolean(parsed.isIndefinite);
+      const vesselMatch = compareVesselDocumentIdentity({
+        extractedVesselName,
+        extractedVesselRegNumber,
+        expectedVesselName,
+        expectedVesselRegNumber,
+      });
+
+      const validityText =
+        String(parsed.validityText || '').trim() ||
+        (isIndefinite
+          ? 'Hiệu lực lâu dài'
+          : extractedExpireDate
+          ? `Có giá trị đến ${extractedExpireDate.split('-').reverse().join('/')}`
+          : '');
+
+      const confidenceRaw = String(parsed.confidence || 'MEDIUM').toUpperCase();
+      const confidence: 'HIGH' | 'MEDIUM' | 'LOW' =
+        confidenceRaw === 'HIGH' || confidenceRaw === 'LOW' ? confidenceRaw : 'MEDIUM';
+
+      return res.json({
+        success: true,
+        verification: {
+          mode: 'VESSEL_DOCUMENT',
+          checkedAt: new Date().toISOString(),
+          model: 'gemini-4-hydrogen',
+          confidence,
+          expectedName: [expectedVesselName, expectedVesselRegNumber].filter(Boolean).join(' — '),
+          extractedDocumentTitle: String(parsed.documentTitle || '').trim(),
+          extractedVesselName,
+          extractedVesselRegNumber,
+          nameMatchStatus: vesselMatch.status,
+          comparisonNote: vesselMatch.note,
+          extractedCertNumber,
+          extractedIssueDate,
+          extractedExpireDate,
+          isIndefinite,
+          validityText,
+          summary: String(parsed.summary || '').trim() || vesselMatch.note,
+        },
+      });
+    } catch (err: any) {
+      const rawMsg = String(err?.message || err || '');
+      console.error('Lỗi AI phân tích giấy chứng nhận (/api/ai/analyze-certificate):', rawMsg);
+      const isKeyErr = /API_KEY_INVALID|PERMISSION_DENIED|403/i.test(rawMsg);
+      const isQuotaErr = /RESOURCE_EXHAUSTED|429/i.test(rawMsg);
+      const friendlyMsg = isKeyErr
+        ? 'Khóa GEMINI_API_KEY trên máy chủ không hợp lệ hoặc bị từ chối quyền truy cập. Vui lòng kiểm tra trong Settings > Secrets.'
+        : isQuotaErr
+        ? 'Hệ thống AI tạm thời đạt giới hạn lượt gọi (429). Vui lòng thử lại sau ít phút.'
+        : 'AI chưa thể phân tích tệp giấy chứng nhận này. Vui lòng kiểm tra chất lượng ảnh/PDF và thử lại.';
+      return res.status(isQuotaErr ? 429 : 500).json({
+        success: false,
+        error: 'AI_ANALYSIS_FAILED',
+        message: friendlyMsg,
+      });
     }
   });
 
