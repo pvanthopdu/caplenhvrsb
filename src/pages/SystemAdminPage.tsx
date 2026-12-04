@@ -198,7 +198,7 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
       void firestoreSyncService.forcePushAllWritableBuckets();
       setIsResetting(false);
       refreshStorageMetrics();
-      setResetSuccessMessage('Đã xóa toàn bộ dữ liệu mẫu/vận hành và đồng bộ trạng thái trống lên hệ thống để tự nhập dữ liệu mới.');
+      setResetSuccessMessage('Đã xóa toàn bộ dữ liệu hồ sơ chuyến và khôi phục/đồng bộ danh mục phương tiện, thuyền trưởng, máy trưởng, thủy thủ.');
       setTimeout(() => setResetSuccessMessage(''), 8000);
     }, 350);
   };
@@ -1903,10 +1903,10 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
                       <span>Làm sạch dữ liệu &amp; Đưa vào vận hành</span>
                     </div>
                     <h2 className="text-lg sm:text-xl font-black text-white tracking-tight">
-                      Xóa toàn bộ dữ liệu vận hành &amp; Đồng bộ trạng thái trống
+                      Xóa dữ liệu hồ sơ chuyến &amp; Khôi phục danh mục tàu/thuyền viên
                     </h2>
                     <p className="text-xs text-blue-50 leading-relaxed">
-                      Xóa toàn bộ hồ sơ chuyến, sổ hồ sơ đến, danh sách phương tiện, thuyền viên, ca trực và nhật ký vận hành để bắt đầu nhập liệu thực tế. Chỉ giữ lại <strong>2 tài khoản Quản trị gốc</strong>, danh mục cảng/tuyến và cấu hình quy tắc hệ thống.
+                      Xóa toàn bộ hồ sơ chuyến, sổ hồ sơ đến, nhật ký và ca trực để bắt đầu nhập liệu hồ sơ mới. <strong>Giữ nguyên/khôi phục</strong> danh mục 11 phương tiện VR-SB, thuyền trưởng, máy trưởng, thủy thủ, 2 tài khoản Quản trị gốc và cấu hình hệ thống.
                     </p>
                   </div>
 
@@ -1916,7 +1916,7 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
                     className="shrink-0 px-5 py-3.5 bg-[#f4cf47] hover:bg-[#eab308] active:bg-[#ca8a04] disabled:opacity-50 text-[#072b61] font-black text-xs sm:text-sm rounded-full transition flex items-center justify-center gap-2 shadow-md cursor-pointer"
                   >
                     <RotateCcw className={`w-4 h-4 ${isResetting ? 'animate-spin' : ''}`} />
-                    <span>{isResetting ? 'Đang làm sạch...' : 'XÓA DỮ LIỆU & LÀM SẠCH HỆ THỐNG'}</span>
+                    <span>{isResetting ? 'Đang làm sạch...' : 'XÓA HỒ SƠ & KHÔI PHỤC DANH MỤC'}</span>
                   </button>
                 </div>
 
@@ -2191,10 +2191,10 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 text-xs">
             <div className="flex items-center gap-2.5 text-amber-700 font-extrabold text-sm">
               <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
-              <span>Xác nhận xóa toàn bộ dữ liệu vận hành?</span>
+              <span>Xác nhận xóa toàn bộ dữ liệu hồ sơ?</span>
             </div>
             <p className="text-slate-600 leading-relaxed">
-              Thao tác này sẽ xóa toàn bộ hồ sơ chuyến, phương tiện, thuyền viên, lịch ca trực và dữ liệu nghiệp vụ hiện có để đưa hệ thống về trạng thái trống (chỉ giữ lại 2 tài khoản Quản trị gốc và cấu hình hệ thống).
+              Thao tác này sẽ xóa toàn bộ hồ sơ chuyến, sổ hồ sơ đến, nhật ký và lịch ca trực hiện có, đồng thời giữ nguyên/khôi phục danh mục phương tiện VR-SB, thuyền trưởng, máy trưởng, thủy thủ và 2 tài khoản Quản trị gốc.
             </p>
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
@@ -2209,7 +2209,7 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
                 onClick={executeResetSystemData}
                 className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold cursor-pointer"
               >
-                Đồng ý xóa sạch
+                Đồng ý xóa hồ sơ
               </button>
             </div>
           </div>

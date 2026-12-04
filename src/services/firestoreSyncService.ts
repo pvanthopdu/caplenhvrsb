@@ -102,7 +102,7 @@ SHARED_BUCKETS.forEach((b) => {
   });
 });
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const WRITE_DEBOUNCE_MS = 220;
 const MAX_INLINE_DATA_URL_CHARS = 80_000;
 const MAX_QR_IMAGE_CHARS = 240_000;
@@ -401,7 +401,7 @@ class FirestoreSyncService {
             this.bucketRevisionMap.set(bucket.id, remoteRev);
           }
 
-          // Ignore stale schemaVersion < SCHEMA_VERSION sample data and upgrade Firestore to clean slate
+          // Upgrade schemaVersion < SCHEMA_VERSION: preserve config & non-empty catalog, push restored catalog, clear dossier buckets
           if (remoteSchemaVersion < SCHEMA_VERSION) {
             if (bucket.id === 'config' && payload?.data && typeof payload.data === 'object') {
               const cfgData = { ...(payload.data as Record<string, unknown>) };
@@ -416,6 +416,13 @@ class FirestoreSyncService {
                 };
               }
               this.applyBucketSnapshot(bucket.id, cfgData);
+            } else if (bucket.id === 'catalog' && payload?.data && typeof payload.data === 'object') {
+              const remoteCatalog = payload.data as Record<string, unknown>;
+              const remoteVessels = Array.isArray(remoteCatalog.vessels) ? remoteCatalog.vessels : [];
+              const remoteCrew = Array.isArray(remoteCatalog.crew) ? remoteCatalog.crew : [];
+              if (remoteVessels.length > 0 && remoteCrew.length > 0) {
+                this.applyBucketSnapshot(bucket.id, remoteCatalog);
+              }
             }
             if (this.canWriteBucket(bucket.id)) {
               void this.pushBucketToFirestore(bucket.id);

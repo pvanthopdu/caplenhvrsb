@@ -45,6 +45,7 @@ import {
   DEFAULT_ADMIN_OPERATIONAL_CONFIG,
   DEFAULT_BP_ACCOUNTS,
   DEFAULT_BP_SYSTEM_CONFIG,
+  DEFAULT_CREW,
   DEFAULT_CURRENT_WEATHER,
   DEFAULT_DEPT_HEAD_EMAILS,
   DEFAULT_OPERATIONAL_ACCOUNTS,
@@ -59,6 +60,7 @@ import {
   DEFAULT_PORTS,
   DEFAULT_ROUTES,
   DEFAULT_RULES_CONFIG,
+  DEFAULT_VESSELS,
   ROOT_ADMIN_ACCOUNTS,
   createDefaultPhases,
 } from '../config/systemDefaults';
@@ -84,8 +86,8 @@ import { dossierArchiveService } from './dossierArchiveService';
 import { RulesEngine } from './rulesEngine';
 import { roundMetric1, roundOverdueMinutes } from '../utils/formatters';
 
-const CURRENT_DATA_VERSION = 'vrsb_2026_deploy_v10_clean';
-const CLEAN_SLATE_VERSION = 'vrsb_clean_slate_empty_2026_12_v1';
+const CURRENT_DATA_VERSION = 'vrsb_2026_deploy_v11_catalog_restored';
+const CLEAN_SLATE_VERSION = 'vrsb_restore_catalog_clear_trips_2026_12_v2';
 
 const LEGACY_SAMPLE_USER_IDS = new Set([
   'USR-02',
@@ -315,8 +317,8 @@ class Repository {
 
       this.setItem(STORAGE_KEYS.PORTS, DEFAULT_PORTS);
       this.setItem(STORAGE_KEYS.ROUTES, DEFAULT_ROUTES);
-      this.setItem(STORAGE_KEYS.VESSELS, []);
-      this.setItem(STORAGE_KEYS.CREW, []);
+      this.setItem(STORAGE_KEYS.VESSELS, DEFAULT_VESSELS);
+      this.setItem(STORAGE_KEYS.CREW, DEFAULT_CREW);
       this.setItem(STORAGE_KEYS.WEATHER, DEFAULT_CURRENT_WEATHER);
       this.setItem(STORAGE_KEYS.RULES, DEFAULT_RULES_CONFIG);
       this.setItem(STORAGE_KEYS.SHIFTS, []);
@@ -347,10 +349,28 @@ class Repository {
       return;
     }
 
-    // Xóa toàn bộ dữ liệu mẫu cũ (chạy 1 lần) để người dùng tự nhập liệu thực tế
+    // Khôi phục danh mục phương tiện & thuyền viên (thuyền trưởng, máy trưởng, thủy thủ); chỉ xóa dữ liệu hồ sơ
     if (savedCleanSlateVersion !== CLEAN_SLATE_VERSION) {
-      this.setItem(STORAGE_KEYS.VESSELS, []);
-      this.setItem(STORAGE_KEYS.CREW, []);
+      const existingVessels = this.getItem<Vessel[]>(STORAGE_KEYS.VESSELS, []);
+      if (existingVessels.length === 0) {
+        this.setItem(STORAGE_KEYS.VESSELS, DEFAULT_VESSELS);
+      } else {
+        const vesselMap = new Map<string, Vessel>();
+        DEFAULT_VESSELS.forEach((v) => vesselMap.set(v.id, v));
+        existingVessels.forEach((v) => vesselMap.set(v.id, v));
+        this.setItem(STORAGE_KEYS.VESSELS, Array.from(vesselMap.values()));
+      }
+
+      const existingCrew = this.getItem<CrewMember[]>(STORAGE_KEYS.CREW, []);
+      if (existingCrew.length === 0) {
+        this.setItem(STORAGE_KEYS.CREW, DEFAULT_CREW);
+      } else {
+        const crewMap = new Map<string, CrewMember>();
+        DEFAULT_CREW.forEach((c) => crewMap.set(c.id, c));
+        existingCrew.forEach((c) => crewMap.set(c.id, c));
+        this.setItem(STORAGE_KEYS.CREW, Array.from(crewMap.values()));
+      }
+
       this.setItem(STORAGE_KEYS.TRIPS, []);
       this.setItem(STORAGE_KEYS.SHIFTS, []);
       this.setItem(STORAGE_KEYS.INCOMING_DOSSIERS, []);
@@ -363,7 +383,6 @@ class Repository {
       this.setItem(STORAGE_KEYS.KPI_EXCLUSIONS, []);
       this.setItem(STORAGE_KEYS.KPI_WARNINGS, []);
       this.setItem(STORAGE_KEYS.KPI_AUDIT_LOGS, []);
-      this.setItem(STORAGE_KEYS.USERS_LIST, rootAdmins);
       this.setItem(STORAGE_KEYS.ORDER_CONFIG, {
         prefixYear: String(new Date().getFullYear()),
         defaultSuffix: 'LS-AB',
@@ -455,9 +474,9 @@ class Repository {
       userId: currentLoggedUser?.id || 'SYSTEM',
       userName: currentLoggedUser?.fullName || 'Quản trị viên',
       userRole: currentLoggedUser?.role || 'ADMIN',
-      action: 'XÓA_TRẮNG_DỮ_LIỆU_HỆ_THỐNG',
+      action: 'XÓA_DỮ_LIỆU_HỒ_SƠ_KHÔI_PHỤC_DANH_MỤC',
       targetType: 'SYSTEM',
-      details: 'Đã xóa toàn bộ dữ liệu mẫu và đặt lại hệ thống về trạng thái trống để tự nhập liệu.',
+      details: 'Đã xóa toàn bộ dữ liệu hồ sơ chuyến và khôi phục danh mục phương tiện, thuyền trưởng, máy trưởng, thủy thủ.',
     });
     this.notifyListeners();
   }
