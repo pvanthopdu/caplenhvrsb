@@ -519,6 +519,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       todayIso
     );
     const reusableCrewDocs = buildReusableCrewDocEntries(crewChecks);
+    if (!curVessel) {
+      return [...reusableCrewDocs];
+    }
 
     return [
       {
@@ -557,7 +560,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     if (existingTrip?.uploadedDocuments && existingTrip.uploadedDocuments.length > 0) {
       return existingTrip.uploadedDocuments;
     }
-    const initVessel = vessels[0];
+    const initVessel = vessels.find((v) => v.id === selectedVesselId) || vessels[0];
     const initCrewChecks = evaluateAllCrewCertificates(
       crewMembers,
       crewCatalog,
@@ -567,6 +570,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       todayIso
     );
     const initCrewDocs = buildReusableCrewDocEntries(initCrewChecks);
+    if (!initVessel) {
+      return [...initCrewDocs];
+    }
     return [
       {
         id: `DOC-REG-${initVessel.id}`,
@@ -597,18 +603,6 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         note: `Đăng kiểm VR-SB cấp cho ${initVessel.name} (${initVessel.regNumber}), có hiệu lực đến ngày ${formatDate(initVessel.registryExpireDate)}`,
       },
       ...initCrewDocs,
-      {
-        id: 'DOC-FEE-01',
-        category: 'FEE_RECEIPT',
-        categoryName: 'Giấy tờ / Biên lai nộp phí, lệ phí cảng vụ',
-        fileName: 'BienLai_PhiBen_LySon_Chuyen01_2026.pdf',
-        fileType: 'PDF',
-        fileSize: '620 KB',
-        uploadedAt: `${new Date().toLocaleDateString('vi-VN')} 08:15`,
-        isRequired: true,
-        isReusable: false,
-        note: 'Biên lai điện tử số BL-2026-0982 nộp phí bến thủy',
-      },
     ];
   });
 
@@ -2258,7 +2252,23 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           <p className="text-[11px] text-slate-500 mt-0.5">Tàu thực hiện chuyến đi</p>
                         </td>
                         <td className="py-3.5 px-3 align-top">
-                          {currentUser.role === 'CAPTAIN' && selectableVessels.length <= 1 ? (
+                          {selectableVessels.length === 0 ? (
+                            <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl space-y-2">
+                              <p className="text-xs font-bold text-amber-900">
+                                Chưa có phương tiện nào trong danh mục.
+                              </p>
+                              <p className="text-[11px] text-amber-800">
+                                Vui lòng thêm phương tiện (tàu) trong Danh mục Phương tiện trước khi kê khai hồ sơ chuyến.
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => onNavigate('vessels')}
+                                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg transition cursor-pointer"
+                              >
+                                Mở Danh mục Phương tiện
+                              </button>
+                            </div>
+                          ) : currentUser.role === 'CAPTAIN' && selectableVessels.length <= 1 ? (
                             <div className="flex items-center justify-between gap-2 px-3 py-2 bg-white border border-blue-300 rounded-xl">
                               <div>
                                 <p className="text-sm font-black text-slate-900">
@@ -4474,15 +4484,15 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-2.5 p-4 bg-white text-[11px] text-slate-700 tabular-nums">
               <div>
                 <span className="text-slate-500">Phương tiện: </span>
-                <strong className="text-slate-900">{selectedVessel.name}</strong>
+                <strong className="text-slate-900">{selectedVessel?.name || 'Chưa chọn tàu'}</strong>
               </div>
               <div>
                 <span className="text-slate-500">Hành khách: </span>
-                <strong className="text-slate-900">{passengers.length}/{selectedVessel.maxPassengers} người</strong>
+                <strong className="text-slate-900">{passengers.length}/{selectedVessel?.maxPassengers ?? 0} người</strong>
               </div>
               <div>
                 <span className="text-slate-500">Hàng hóa: </span>
-                <strong className="text-slate-900">{cargoTons}/{selectedVessel.maxCargoTons} tấn</strong>
+                <strong className="text-slate-900">{cargoTons}/{selectedVessel?.maxCargoTons ?? 0} tấn</strong>
               </div>
               <div>
                 <span className="text-slate-500">Thuyền viên: </span>
