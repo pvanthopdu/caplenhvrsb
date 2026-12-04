@@ -1,0 +1,554 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import nodemailer from 'nodemailer';
+
+export interface ServerEmailNotificationConfig {
+  enabled: boolean;
+  portDirectorEmails: string;
+  deptHeadEmails: string;
+  nextStageExtraEmails: string;
+  updatedAt?: string | null;
+  updatedByEmail?: string;
+}
+
+export type DossierEmailStage =
+  | 'NEW_DOSSIER_TO_PORT'
+  | 'PORT_APPROVED_TO_DEPT'
+  | 'RESUBMITTED_TO_DEPT'
+  | 'PORT_RETURNED_TO_CAPTAIN'
+  | 'PORT_REJECTED_TO_CAPTAIN';
+
+export interface EmailDispatchLogEntry {
+  id: string;
+  timestamp: string;
+  tripNumber: string;
+  stage: DossierEmailStage | 'TEST';
+  subject: string;
+  recipients: string[];
+  status: 'SENT' | 'PENDING_SMTP_CONFIG' | 'SKIPPED_DISABLED' | 'NO_RECIPIENTS' | 'FAILED';
+  messageId?: string;
+  error?: string;
+  triggeredByEmail?: string;
+}
+
+export interface DossierEmailNotificationPayload {
+  tripNumber: string;
+  vesselName: string;
+  vesselRegNumber: string;
+  routeName: string;
+  departurePortName: string;
+  arrivalPortName: string;
+  scheduledDepartureTime: string;
+  passengerCount: number;
+  cargoTons: number;
+  captainName: string;
+  declarantName: string;
+  stage: DossierEmailStage;
+  isResubmission?: boolean;
+  noticeNumber?: string;
+  returnReason?: string;
+  returnScopeLabel?: string;
+  inspectorName?: string;
+  extraRecipients?: string[];
+  triggeredByEmail?: string;
+  appUrl?: string;
+}
+
+const STRICT_EMAIL_REGEX = /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/;
+const MAX_LOG_ENTRIES = 200;
+
+export const DEFAULT_SERVER_EMAIL_CONFIG: ServerEmailNotificationConfig = {
+  enabled: true,
+  portDirectorEmails: '',
+  deptHeadEmails: 'hanh.atgtqn@gmail.com',
+  nextStageExtraEmails: '',
+  updatedAt: null,
+};
+
+function sanitizeSingleLine(value: unknown, maxLen: number): string {
+  return String(value ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function parseValidEmailList(raw: unknown): string[] {
+  if (!raw) return [];
+  const items = Array.isArray(raw)
+    ? raw.map((item) => String(item ?? ''))
+    : String(raw).split(/[,;\s]+/);
+
+  const unique = new Set<string>();
+  for (const item of items) {
+    const cleaned = item.replace(/[\r\n]/g, '').trim().toLowerCase();
+    if (cleaned.length >= 5 && cleaned.length <= 160 && STRICT_EMAIL_REGEX.test(cleaned)) {
+      unique.add(cleaned);
+    }
+  }
+  return Array.from(unique);
+}
+
+const DEFAULT_GMAIL_SMTP_HOST = 'smtp.gmail.com';
+const DEFAULT_GMAIL_SMTP_PORT = 465;
+const DEFAULT_GMAIL_SENDER_EMAIL = 'hanh.atgtqn@gmail.com';
+
+export class EmailNotificationService {
+  private readonly configDir: string;
+  private readonly configFilePath: string;
+  private readonly logFilePath: string;
+
+  constructor(systemConfigDir: string) {
+    this.configDir = systemConfigDir;
+    this.configFilePath = path.join(systemConfigDir, 'email-notification-config.json');
+    this.logFilePath = path.join(systemConfigDir, 'email-dispatch-log.json');
+  }
+
+  public getSmtpSettings() {
+    const host = (process.env.SMTP_HOST || DEFAULT_GMAIL_SMTP_HOST).trim();
+    const port = Number(process.env.SMTP_PORT) || DEFAULT_GMAIL_SMTP_PORT;
+    const secure =
+      process.env.SMTP_SECURE !== undefined && process.env.SMTP_SECURE.trim() !== ''
+        ? String(process.env.SMTP_SECURE).trim().toLowerCase() === 'true'
+        : port === 465;
+    const user = (
+      process.env.SMTP_USER ||
+      process.env.GMAIL_USER ||
+      DEFAULT_GMAIL_SENDER_EMAIL
+    ).trim();
+    const pass = (process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || '')
+      .replace(/\s+/g, '')
+      .trim();
+    const from =
+      (process.env.SMTP_FROM || '').trim() ||
+      `"Hệ thống Cấp lệnh VR-SB Quảng Ngãi" <${user}>`;
+    const configured = Boolean(host && user && pass);
+    return { configured, host, port, secure, user, pass, from };
+  }
+
+  public readConfig(): ServerEmailNotificationConfig {
+    try {
+      if (fs.existsSync(this.configFilePath)) {
+        const raw = fs.readFileSync(this.configFilePath, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<ServerEmailNotificationConfig>;
+        return {
+          enabled: parsed.enabled !== false,
+          portDirectorEmails: parseValidEmailList(parsed.portDirectorEmails).join(', '),
+          deptHeadEmails: parseValidEmailList(
+            parsed.deptHeadEmails !== undefined
+              ? parsed.deptHeadEmails
+              : DEFAULT_SERVER_EMAIL_CONFIG.deptHeadEmails
+          ).join(', '),
+          nextStageExtraEmails: parseValidEmailList(parsed.nextStageExtraEmails).join(', '),
+          updatedAt: parsed.updatedAt ?? null,
+          updatedByEmail: parsed.updatedByEmail,
+        };
+      }
+    } catch {
+      // fallback default
+    }
+    return { ...DEFAULT_SERVER_EMAIL_CONFIG };
+  }
+
+  public saveConfig(
+    input: {
+      enabled?: boolean;
+      portDirectorEmails?: string;
+      deptHeadEmails?: string;
+      nextStageExtraEmails?: string;
+    },
+    updatedByEmail: string
+  ): ServerEmailNotificationConfig {
+    const validateField = (raw: string | undefined, label: string): string => {
+      const trimmed = (raw || '').trim();
+      if (!trimmed) return '';
+      const tokens = trimmed
+        .split(/[,;]+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const invalid = tokens.filter((t) => !STRICT_EMAIL_REGEX.test(t));
+      if (invalid.length > 0) {
+        throw new Error(`${label} chứa địa chỉ không hợp lệ: ${invalid.join(', ')}`);
+      }
+      return Array.from(new Set(tokens.map((t) => t.toLowerCase()))).join(', ');
+    };
+
+    const payload: ServerEmailNotificationConfig = {
+      enabled: input.enabled !== false,
+      portDirectorEmails: validateField(input.portDirectorEmails, 'Email Giám đốc Ban Quản lý cảng'),
+      deptHeadEmails: validateField(input.deptHeadEmails, 'Email Trưởng phòng An toàn giao thông'),
+      nextStageExtraEmails: validateField(
+        input.nextStageExtraEmails,
+        'Email bổ sung nhóm xử lý tiếp theo'
+      ),
+      updatedAt: new Date().toISOString(),
+      updatedByEmail: sanitizeSingleLine(updatedByEmail, 160).toLowerCase(),
+    };
+
+    fs.mkdirSync(this.configDir, { recursive: true });
+    fs.writeFileSync(this.configFilePath, JSON.stringify(payload, null, 2), 'utf8');
+    return payload;
+  }
+
+  public readRecentLogs(limit = 30): EmailDispatchLogEntry[] {
+    try {
+      if (fs.existsSync(this.logFilePath)) {
+        const raw = fs.readFileSync(this.logFilePath, 'utf8');
+        const parsed = JSON.parse(raw) as { logs?: EmailDispatchLogEntry[] } | EmailDispatchLogEntry[];
+        const list = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.logs)
+          ? parsed.logs
+          : [];
+        return list.slice(0, Math.max(1, Math.min(200, limit)));
+      }
+    } catch {
+      // ignore malformed log file
+    }
+    return [];
+  }
+
+  private appendLog(entry: EmailDispatchLogEntry): void {
+    try {
+      const existing = this.readRecentLogs(MAX_LOG_ENTRIES);
+      const next = [entry, ...existing].slice(0, MAX_LOG_ENTRIES);
+      fs.mkdirSync(this.configDir, { recursive: true });
+      fs.writeFileSync(
+        this.logFilePath,
+        JSON.stringify({ updatedAt: new Date().toISOString(), logs: next }, null, 2),
+        'utf8'
+      );
+    } catch (err) {
+      console.warn('[EmailNotification] Không thể ghi nhật ký gửi email:', err);
+    }
+  }
+
+  public getStatusAndConfig() {
+    const smtp = this.getSmtpSettings();
+    return {
+      config: this.readConfig(),
+      smtpConfigured: smtp.configured,
+      smtpHost: smtp.host,
+      smtpFrom: smtp.from,
+      recentLogs: this.readRecentLogs(25),
+    };
+  }
+
+  private async dispatchViaSmtp(params: {
+    recipients: string[];
+    subject: string;
+    text: string;
+    html: string;
+  }): Promise<{
+    status: EmailDispatchLogEntry['status'];
+    messageId?: string;
+    error?: string;
+  }> {
+    const smtp = this.getSmtpSettings();
+    if (!smtp.configured) {
+      return {
+        status: 'PENDING_SMTP_CONFIG',
+        error: `Máy chủ chưa cấu hình Mật khẩu ứng dụng Gmail (SMTP_PASS / GMAIL_APP_PASSWORD) cho tài khoản ${smtp.user}. Đã ghi nhận hàng đợi thông báo.`,
+      };
+    }
+
+    try {
+      const transporter = nodemailer.createTransport({
+        host: smtp.host,
+        port: smtp.port,
+        secure: smtp.secure,
+        auth: {
+          user: smtp.user,
+          pass: smtp.pass,
+        },
+        connectionTimeout: 10_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 15_000,
+      });
+
+      const info = await transporter.sendMail({
+        from: smtp.from,
+        to: params.recipients.join(', '),
+        subject: params.subject,
+        text: params.text,
+        html: params.html,
+      });
+
+      return {
+        status: 'SENT',
+        messageId: info.messageId,
+      };
+    } catch (err: any) {
+      console.error('[EmailNotification] SMTP send failed:', err?.message || err);
+      return {
+        status: 'FAILED',
+        error: sanitizeSingleLine(err?.message || 'Lỗi kết nối máy chủ gửi mail SMTP.', 260),
+      };
+    }
+  }
+
+  public async sendDossierNotification(
+    payload: DossierEmailNotificationPayload
+  ): Promise<EmailDispatchLogEntry> {
+    const config = this.readConfig();
+    const tripNumber = sanitizeSingleLine(payload.tripNumber, 80) || 'HỒ SƠ MỚI';
+    const vesselName = sanitizeSingleLine(payload.vesselName, 140) || 'Phương tiện VR-SB';
+    const vesselRegNumber = sanitizeSingleLine(payload.vesselRegNumber, 60);
+    const routeName = sanitizeSingleLine(payload.routeName, 160);
+    const departurePortName = sanitizeSingleLine(payload.departurePortName, 140);
+    const arrivalPortName = sanitizeSingleLine(payload.arrivalPortName, 140);
+    const scheduledDepartureTime = sanitizeSingleLine(payload.scheduledDepartureTime, 60);
+    const captainName = sanitizeSingleLine(payload.captainName, 140);
+    const declarantName = sanitizeSingleLine(payload.declarantName, 140);
+    const noticeNumber = sanitizeSingleLine(payload.noticeNumber, 80);
+    const returnReason = sanitizeSingleLine(payload.returnReason, 600);
+    const returnScopeLabel = sanitizeSingleLine(payload.returnScopeLabel, 180);
+    const inspectorName = sanitizeSingleLine(payload.inspectorName, 140);
+    const passengerCount = Math.max(0, Math.floor(Number(payload.passengerCount) || 0));
+    const cargoTons = Math.max(0, Number(payload.cargoTons) || 0);
+    const appUrl = sanitizeSingleLine(payload.appUrl || process.env.APP_URL || '', 260);
+    const isReturnToCaptain =
+      payload.stage === 'PORT_RETURNED_TO_CAPTAIN' || payload.stage === 'PORT_REJECTED_TO_CAPTAIN';
+
+    const stageLabel =
+      payload.stage === 'PORT_RETURNED_TO_CAPTAIN'
+        ? 'Ban Quản lý cảng kiểm tra thực tế KHÔNG ĐẠT — Trả lại hồ sơ cho Chủ tàu/Thuyền trưởng khắc phục và nộp lại'
+        : payload.stage === 'PORT_REJECTED_TO_CAPTAIN'
+        ? 'Ban Quản lý cảng kết luận KHÔNG CHẤP THUẬN (Đóng hồ sơ) — Phương tiện chưa đủ điều kiện an toàn rời cảng'
+        : payload.stage === 'PORT_APPROVED_TO_DEPT'
+        ? 'Ban Quản lý cảng đã xác nhận đạt điều kiện an toàn — Chuyển Phòng An toàn giao thông (Sở Xây dựng) xử lý'
+        : payload.stage === 'RESUBMITTED_TO_DEPT'
+        ? 'Chủ tàu nộp lại hồ sơ — Chuyển Chuyên viên Phòng An toàn giao thông tiếp tục xử lý'
+        : payload.isResubmission
+        ? 'Chủ tàu bổ sung và nộp lại hồ sơ — Chờ Ban Quản lý cảng kiểm tra tại bến'
+        : 'Hồ sơ đề nghị cấp phép rời cảng mới — Chờ Ban Quản lý cảng kiểm tra & Trưởng phòng ATGT theo dõi';
+
+    const subject =
+      payload.stage === 'PORT_RETURNED_TO_CAPTAIN'
+        ? `[VR-SB Lý Sơn] Trả lại hồ sơ ${tripNumber} — Tàu ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''} cần khắc phục`
+        : payload.stage === 'PORT_REJECTED_TO_CAPTAIN'
+        ? `[VR-SB Lý Sơn] Không chấp thuận hồ sơ ${tripNumber} — Tàu ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''}`
+        : payload.stage === 'PORT_APPROVED_TO_DEPT'
+        ? `[VR-SB Lý Sơn] Chuyển Sở xử lý hồ sơ ${tripNumber} — Tàu ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''}`
+        : `[VR-SB Lý Sơn] Hồ sơ mới ${tripNumber} — Tàu ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''} chờ xử lý`;
+
+    // Khi trả hồ sơ về Chủ tàu: gửi trực tiếp cho Chủ tàu/Thuyền trưởng (và đồng gửi Giám đốc BQL cảng nếu có cấu hình).
+    // Khi có hồ sơ mới / chuyển Sở: hợp nhất Giám đốc BQL cảng + Trưởng phòng ATGT + nhóm xử lý tiếp theo.
+    const recipients = isReturnToCaptain
+      ? parseValidEmailList([
+          ...(payload.extraRecipients || []),
+          ...parseValidEmailList(config.portDirectorEmails),
+        ])
+      : parseValidEmailList([
+          ...parseValidEmailList(config.portDirectorEmails),
+          ...parseValidEmailList(config.deptHeadEmails),
+          ...parseValidEmailList(config.nextStageExtraEmails),
+          ...(payload.extraRecipients || []),
+        ]);
+
+    const nowIso = new Date().toISOString();
+    const baseLog: Omit<EmailDispatchLogEntry, 'status'> = {
+      id: `MAIL-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      timestamp: nowIso,
+      tripNumber,
+      stage: payload.stage,
+      subject,
+      recipients,
+      triggeredByEmail: sanitizeSingleLine(payload.triggeredByEmail, 160).toLowerCase(),
+    };
+
+    if (!config.enabled) {
+      const entry: EmailDispatchLogEntry = {
+        ...baseLog,
+        status: 'SKIPPED_DISABLED',
+      };
+      this.appendLog(entry);
+      return entry;
+    }
+
+    if (recipients.length === 0) {
+      const entry: EmailDispatchLogEntry = {
+        ...baseLog,
+        status: 'NO_RECIPIENTS',
+        error: isReturnToCaptain
+          ? 'Tài khoản Chủ tàu chưa có địa chỉ email. Vui lòng nhập email Chủ tàu hoặc cập nhật trong Quản trị tài khoản.'
+          : 'Chưa có địa chỉ email người nhận nào (hãy cấu hình Email Giám đốc BQL cảng / Trưởng phòng ATGT trong Quản trị hệ thống).',
+      };
+      this.appendLog(entry);
+      return entry;
+    }
+
+    const textLines = [
+      'HỆ THỐNG QUẢN LÝ CẤP LỆNH VÀO/RA CẢNG BẾN TNĐ (VR-SB) — SỞ XÂY DỰNG TỈNH QUẢNG NGÃI',
+      '------------------------------------------------------------------',
+      `Thông báo: ${stageLabel}`,
+      `Mã hồ sơ: ${tripNumber}`,
+      noticeNumber ? `Số Thông báo chấp thuận BQL: ${noticeNumber}` : '',
+      isReturnToCaptain && returnScopeLabel ? `Phạm vi cần khắc phục: ${returnScopeLabel}` : '',
+      isReturnToCaptain && returnReason ? `Lý do trả lại / Nội dung không đạt: ${returnReason}` : '',
+      isReturnToCaptain && inspectorName ? `Nhân viên BQL Cảng kiểm tra: ${inspectorName}` : '',
+      `Phương tiện: ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''}`,
+      `Tuyến hành trình: ${routeName || `${departurePortName} -> ${arrivalPortName}`}`,
+      `Bến rời / Bến đến: ${departurePortName} -> ${arrivalPortName}`,
+      `Giờ dự kiến xuất bến: ${scheduledDepartureTime}`,
+      `Thuyền trưởng: ${captainName || '—'} | Người nộp hồ sơ: ${declarantName || '—'}`,
+      `Hành khách / Hàng hóa: ${passengerCount} hành khách · ${cargoTons} tấn hàng`,
+      appUrl
+        ? isReturnToCaptain
+          ? `Vui lòng đăng nhập hệ thống để chỉnh sửa và nộp lại hồ sơ: ${appUrl}`
+          : `Truy cập hệ thống để xử lý: ${appUrl}`
+        : '',
+      '------------------------------------------------------------------',
+      isReturnToCaptain
+        ? 'Email này được gửi tự động từ Ban Quản lý cảng khi hồ sơ kiểm tra thực tế tại bến chưa đạt điều kiện an toàn.'
+        : 'Email này được gửi tự động đến Giám đốc Ban Quản lý cảng, Trưởng phòng An toàn giao thông và nhóm tài khoản xử lý tiếp theo.',
+    ].filter(Boolean);
+
+    const safeHref = /^https?:\/\//i.test(appUrl) ? appUrl : '';
+    const headerBg = isReturnToCaptain ? '#b45309' : '#072b61';
+    const headerTitle =
+      payload.stage === 'PORT_RETURNED_TO_CAPTAIN'
+        ? `Thông báo trả lại hồ sơ cần khắc phục: ${escapeHtml(tripNumber)}`
+        : payload.stage === 'PORT_REJECTED_TO_CAPTAIN'
+        ? `Thông báo không chấp thuận hồ sơ: ${escapeHtml(tripNumber)}`
+        : `Thông báo hồ sơ mới chờ xử lý: ${escapeHtml(tripNumber)}`;
+    const bannerStyle = isReturnToCaptain
+      ? 'margin: 0 0 12px; padding: 10px 12px; background: #fffbeb; border-left: 4px solid #d97706; color: #92400e; font-weight: 600;'
+      : 'margin: 0 0 12px; padding: 10px 12px; background: #eff6ff; border-left: 4px solid #1d4ed8; color: #1e3a8a; font-weight: 600;';
+    const buttonText = isReturnToCaptain
+      ? 'Mở hệ thống để chỉnh sửa & nộp lại hồ sơ'
+      : 'Mở hệ thống kiểm tra & xử lý hồ sơ';
+
+    const html = `
+      <div style="font-family: Arial, Helvetica, sans-serif; color: #0f172a; max-width: 640px; margin: 0 auto; border: 1px solid #cbd5e1; border-radius: 12px; overflow: hidden;">
+        <div style="background: ${headerBg}; color: #ffffff; padding: 16px 20px;">
+          <div style="font-size: 11px; letter-spacing: 0.6px; text-transform: uppercase; opacity: 0.9;">Sở Xây dựng tỉnh Quảng Ngãi • Hệ thống cấp phép VR-SB</div>
+          <div style="font-size: 17px; font-weight: 700; margin-top: 4px;">${headerTitle}</div>
+        </div>
+        <div style="padding: 20px; background: #ffffff; font-size: 13px; line-height: 1.6;">
+          <p style="${bannerStyle}">
+            ${escapeHtml(stageLabel)}
+          </p>
+          ${
+            isReturnToCaptain && returnReason
+              ? `<div style="margin: 0 0 14px; padding: 12px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; color: #991b1b;">
+                  <div style="font-weight: 700; margin-bottom: 4px;">Nội dung không đạt &amp; Yêu cầu khắc phục:</div>
+                  <div>${escapeHtml(returnReason)}</div>
+                  ${returnScopeLabel ? `<div style="margin-top: 6px; font-size: 12px; color: #7f1d1d;"><strong>Phạm vi:</strong> ${escapeHtml(returnScopeLabel)}</div>` : ''}
+                </div>`
+              : ''
+          }
+          <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+            <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0; width: 38%;">Mã hồ sơ</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(tripNumber)}</td></tr>
+            ${noticeNumber ? `<tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Số TB chấp thuận BQL</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(noticeNumber)}</td></tr>` : ''}
+            ${isReturnToCaptain && inspectorName ? `<tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Nhân viên BQL Cảng KT</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(inspectorName)}</td></tr>` : ''}
+            <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Phương tiện</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(vesselName)}${vesselRegNumber ? ` (${escapeHtml(vesselRegNumber)})` : ''}</td></tr>
+            <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Tuyến / Bến cảng</td><td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0;">${escapeHtml(departurePortName)} &rarr; ${escapeHtml(arrivalPortName)}</td></tr>
+            <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Dự kiến xuất bến</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(scheduledDepartureTime)}</td></tr>
+            <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Thuyền trưởng / Người nộp</td><td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0;">${escapeHtml(captainName || '—')} / ${escapeHtml(declarantName || '—')}</td></tr>
+            <tr><td style="padding: 6px 8px; color: #475569;">Hành khách / Hàng hóa</td><td style="padding: 6px 8px;">${passengerCount} hành khách &middot; ${cargoTons} tấn hàng</td></tr>
+          </table>
+          ${
+            safeHref
+              ? `<div style="margin-top: 16px;"><a href="${escapeHtml(safeHref)}" style="display: inline-block; padding: 10px 18px; background: ${isReturnToCaptain ? '#d97706' : '#0d62e8'}; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: 700;">${buttonText}</a></div>`
+              : ''
+          }
+          <p style="margin: 16px 0 0; font-size: 11px; color: #64748b;">
+            ${
+              isReturnToCaptain
+                ? 'Email tự động từ Ban Quản lý cảng thông báo kết quả kiểm tra thực tế tại bến đến Chủ tàu/Thuyền trưởng.'
+                : 'Email tự động gửi đến Giám đốc Ban Quản lý cảng, Trưởng phòng An toàn giao thông và nhóm cán bộ xử lý bước tiếp theo.'
+            }
+          </p>
+        </div>
+      </div>
+    `;
+
+    const dispatchResult = await this.dispatchViaSmtp({
+      recipients,
+      subject,
+      text: textLines.join('\n'),
+      html,
+    });
+
+    const entry: EmailDispatchLogEntry = {
+      ...baseLog,
+      status: dispatchResult.status,
+      messageId: dispatchResult.messageId,
+      error: dispatchResult.error,
+    };
+    this.appendLog(entry);
+    return entry;
+  }
+
+  public async sendTestEmail(
+    targetEmails: string[],
+    actorEmail: string
+  ): Promise<EmailDispatchLogEntry> {
+    const config = this.readConfig();
+    const recipients = parseValidEmailList(
+      targetEmails.length > 0
+        ? targetEmails
+        : [
+            ...parseValidEmailList(config.portDirectorEmails),
+            ...parseValidEmailList(config.deptHeadEmails),
+            ...parseValidEmailList(config.nextStageExtraEmails),
+            actorEmail,
+          ]
+    );
+
+    const subject = '[VR-SB Lý Sơn] Email kiểm tra cấu hình thông báo hồ sơ mới';
+    const baseLog: Omit<EmailDispatchLogEntry, 'status'> = {
+      id: `MAIL-TEST-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      tripNumber: 'TEST-SMTP',
+      stage: 'TEST',
+      subject,
+      recipients,
+      triggeredByEmail: sanitizeSingleLine(actorEmail, 160).toLowerCase(),
+    };
+
+    if (recipients.length === 0) {
+      const entry: EmailDispatchLogEntry = {
+        ...baseLog,
+        status: 'NO_RECIPIENTS',
+        error: 'Chưa nhập địa chỉ email nhận thông báo để kiểm tra.',
+      };
+      this.appendLog(entry);
+      return entry;
+    }
+
+    const result = await this.dispatchViaSmtp({
+      recipients,
+      subject,
+      text: `Đây là email kiểm tra từ Hệ thống Quản lý Cấp lệnh VR-SB tỉnh Quảng Ngãi (gửi bởi ${actorEmail} lúc ${new Date().toLocaleString('vi-VN')}).`,
+      html: `<div style="font-family: Arial, sans-serif; padding: 16px; border: 1px solid #cbd5e1; border-radius: 10px;">
+        <h3 style="margin: 0 0 8px; color: #072b61;">Kiểm tra gửi Email tự động thành công</h3>
+        <p style="margin: 0; font-size: 13px; color: #334155;">Hệ thống Cấp phép rời cảng VR-SB Quảng Ngãi đã kết nối thành công với máy chủ gửi mail SMTP.</p>
+        <p style="margin: 8px 0 0; font-size: 12px; color: #64748b;">Thực hiện bởi: ${escapeHtml(actorEmail)} &middot; Thời gian: ${escapeHtml(new Date().toLocaleString('vi-VN'))}</p>
+      </div>`,
+    });
+
+    const entry: EmailDispatchLogEntry = {
+      ...baseLog,
+      status: result.status,
+      messageId: result.messageId,
+      error: result.error,
+    };
+    this.appendLog(entry);
+    return entry;
+  }
+}

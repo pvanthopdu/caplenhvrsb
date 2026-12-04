@@ -225,22 +225,6 @@ export const BpQrVerifyPage: React.FC<BpQrVerifyPageProps> = ({ currentUser }) =
               Kiểm tra Giấy phép
             </button>
           </div>
-          <div className="flex flex-wrap gap-2 text-xs">
-            <span className="text-slate-500 py-1">Mã thử nhanh:</span>
-            {['001/2026/LS-AB', '002/2026/LS-AB', 'HS-2026-0003', 'KHONG-TON-TAI'].map((sample) => (
-              <button
-                key={sample}
-                type="button"
-                onClick={() => {
-                  setManualInput(sample);
-                  setSearchedQuery(sample);
-                }}
-                className="px-2.5 py-1 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 font-mono text-slate-700 cursor-pointer"
-              >
-                {sample}
-              </button>
-            ))}
-          </div>
         </form>
       </div>
 

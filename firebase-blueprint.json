@@ -2,7 +2,7 @@
   "entities": {
     "UserAccountProfile": {
       "title": "UserAccountProfile",
-      "description": "Tài khoản người dùng đăng nhập qua Gmail và thông tin phân quyền bởi quản trị viên hanh.atgt@gmail.com, pvantho@gmail.com",
+      "description": "Tài khoản người dùng đăng nhập qua Gmail và thông tin phân quyền bởi quản trị viên hanh.atgtqn@gmail.com, pvantho@gmail.com",
       "type": "object",
       "properties": {
         "uid": {
@@ -311,7 +311,7 @@
       "schema": {
         "$ref": "#/entities/UserAccountProfile"
       },
-      "description": "Hồ sơ tài khoản Gmail và vai trò phân quyền RBAC do quản trị viên hanh.atgt@gmail.com và pvantho@gmail.com quản lý"
+      "description": "Hồ sơ tài khoản Gmail và vai trò phân quyền RBAC do quản trị viên hanh.atgtqn@gmail.com và pvantho@gmail.com quản lý"
     },
     "/gmail_invites/{inviteId}": {
       "schema": {

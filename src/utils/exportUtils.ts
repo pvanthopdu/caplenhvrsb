@@ -78,12 +78,11 @@ export function exportPassengersToExcel(trip: TripRecord): void {
         STT: idx + 1,
         'Phân loại': 'Hành khách',
         'Họ và tên': p.fullName,
-        'Năm sinh / Chức danh': p.birthYear,
-        'Giới tính': p.gender === 'NAM' ? 'Nam' : p.gender === 'NU' ? 'Nữ' : 'Khác',
-        'Số CCCD / Hộ chiếu': p.idNumber,
+        'Năm sinh': p.birthDate || (p.birthYear > 0 ? p.birthYear : ''),
+        'Địa chỉ': p.address,
+        'Quốc Tịch': p.nationality || 'Việt Nam',
+        'CCCD/Hộ chiếu': p.idNumber,
         'Số điện thoại': p.phone,
-        'Quốc tịch': p.nationality || 'Việt Nam',
-        'Địa chỉ cư trú': p.address,
         'Đã lên tàu': p.isBoarded ? 'Đã lên tàu' : 'Chưa',
       }));
 

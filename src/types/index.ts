@@ -187,6 +187,7 @@ export interface Passenger {
   id: string;
   fullName: string;
   birthYear: number;
+  birthDate?: string;        // Ngày/tháng/năm sinh (VD: 10/10/1980 hoặc 1980)
   gender: 'NAM' | 'NU' | 'KHAC';
   phone: string;
   idNumber: string;          // Số CCCD hoặc Hộ chiếu
@@ -970,6 +971,16 @@ export interface AdminOperationalConfig {
   adminContactEmail?: string;         // Email quản trị hệ thống hiển thị trong thông tin liên hệ (hỗ trợ nhiều email ngăn cách dấu phẩy)
   adminContactName?: string;          // Tên đầu mối / đơn vị quản trị hệ thống
   adminContactPhone?: string;         // Số điện thoại liên hệ quản trị hệ thống (tùy chọn)
+  // Cấu hình gửi Email tự động khi có hồ sơ mới đến nhóm xử lý tiếp theo
+  emailNotificationsEnabled?: boolean; // Bật/tắt gửi mail tự động khi có hồ sơ mới
+  portDirectorEmails?: string;         // Email Giám đốc Ban Quản lý cảng (nhiều email ngăn cách dấu phẩy)
+  deptHeadEmails?: string;             // Email Trưởng phòng An toàn giao thông (nhiều email ngăn cách dấu phẩy)
+  nextStageExtraEmails?: string;       // Email bổ sung nhóm cán bộ xử lý tiếp theo (BQL cảng / Chuyên viên ATGT)
+  // Cấu hình đánh số Giấy phép tự động & tùy chỉnh
+  permitAutoIncrement?: boolean;       // Tự động tăng số thứ tự Giấy phép cho lần cấp tiếp theo
+  permitNextSequence?: number;         // Số thứ tự kế tiếp sẽ gợi ý khi phát hành Giấy phép
+  permitSeqPadding?: number;           // Độ dài đệm chữ số 0 (VD: 3 -> 001, 106)
+  permitNumberPattern?: string;        // Mẫu số Giấy phép (VD: {seq}/{year}/{route} hoặc {seq}/{year}/GP-SXD)
   approvalNoticeTemplate: string;
   permitDraftTemplate: string;
   bqlProcessingSlaMinutes: number;    // Mặc định 60 phút

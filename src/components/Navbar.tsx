@@ -189,12 +189,14 @@ export const Navbar: React.FC<NavbarProps> = ({
             <span className="font-bold">LỆNH TẠM DỪNG TUYẾN:</span>
             <span className="truncate">{weather.suspensionReason || 'Thời tiết nguy hiểm trên biển Lý Sơn'}</span>
           </div>
-          <button
-            onClick={() => onNavigate('weather')}
-            className="shrink-0 underline hover:text-red-100 font-bold cursor-pointer text-xs self-end sm:self-auto"
-          >
-            Chi tiết thời tiết →
-          </button>
+          {currentUser.role !== 'PORT_STAFF' && (
+            <button
+              onClick={() => onNavigate('weather')}
+              className="shrink-0 underline hover:text-red-100 font-bold cursor-pointer text-xs self-end sm:self-auto"
+            >
+              Chi tiết thời tiết →
+            </button>
+          )}
         </div>
       )}
 

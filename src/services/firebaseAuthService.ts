@@ -12,6 +12,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -31,12 +32,13 @@ import {
 import { UserAccount, UserRole } from '../types';
 import { sessionManager } from './sessionManager';
 
-export const SUPER_ADMIN_EMAIL = 'hanh.atgt@gmail.com';
-export const SUPER_ADMIN_EMAILS = ['hanh.atgt@gmail.com', 'pvantho@gmail.com'] as const;
+export const SUPER_ADMIN_EMAIL = 'hanh.atgtqn@gmail.com';
+export const SUPER_ADMIN_EMAILS = ['hanh.atgtqn@gmail.com', 'pvantho@gmail.com'] as const;
+export const RETIRED_SUPER_ADMIN_EMAILS = ['hanh.atgt@gmail.com'] as const;
 export const SUPER_ADMIN_DEFAULT_DEPARTMENT = 'Sở Xây dựng tỉnh Quảng Ngãi • Quản trị hệ thống VR-SB';
 
 export const SUPER_ADMIN_DEFAULTS: Record<string, { fullName: string; phone: string }> = {
-  'hanh.atgt@gmail.com': {
+  'hanh.atgtqn@gmail.com': {
     fullName: 'Nguyễn Thị Mỹ Hạnh',
     phone: '0914000003',
   },
@@ -49,6 +51,11 @@ export const SUPER_ADMIN_DEFAULTS: Record<string, { fullName: string; phone: str
 export function isSuperAdminEmail(email: string | undefined | null): boolean {
   const normalized = (email || '').trim().toLowerCase();
   return (SUPER_ADMIN_EMAILS as readonly string[]).includes(normalized);
+}
+
+export function isRetiredSuperAdminEmail(email: string | undefined | null): boolean {
+  const normalized = (email || '').trim().toLowerCase();
+  return (RETIRED_SUPER_ADMIN_EMAILS as readonly string[]).includes(normalized);
 }
 
 const VALID_ROLES: UserRole[] = [
@@ -313,8 +320,11 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
     }
 
     // If a pre-assigned invite existed for a bootstrap super admin, clean it up so no duplicate row remains
-    if (isSuperAdmin && isValidGmailInviteEmail(email)) {
-      await deleteDoc(doc(db, 'gmail_invites', emailToInviteId(email))).catch(() => {});
+    if (isSuperAdmin) {
+      if (isValidGmailInviteEmail(email)) {
+        await deleteDoc(doc(db, 'gmail_invites', emailToInviteId(email))).catch(() => {});
+      }
+      void reconcileSuperAdminsOnBootstrapSignIn(email, uid);
     }
 
     return mapFirestoreDocToUserAccount(uid, {
@@ -402,6 +412,11 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
     await deleteDoc(doc(db, 'gmail_invites', consumedInviteId)).catch((err) => {
       console.warn('Could not clean up consumed Gmail invite:', err);
     });
+  }
+
+  if (isSuperAdmin) {
+    // Tự động dọn dẹp tài khoản quản trị cũ đã thu hồi và đảm bảo tài khoản quản trị gốc mới được cấp sẵn trên Firestore
+    void reconcileSuperAdminsOnBootstrapSignIn(email, uid);
   }
 
   return mapFirestoreDocToUserAccount(uid, {
@@ -728,8 +743,74 @@ export async function updateOwnUserProfile(
 }
 
 /**
- * Tự động đồng nhất hồ sơ 2 tài khoản Quản trị gốc (hanh.atgt@gmail.com và pvantho@gmail.com)
- * trên Firestore: đảm bảo cả 2 cùng role ADMIN, status ACTIVE, không vướng gán bến/tàu cũ,
+ * Khi một Quản trị gốc (pvantho@gmail.com hoặc hanh.atgtqn@gmail.com) đăng nhập,
+ * tự động xóa tài khoản cũ đã thu hồi (hanh.atgt@gmail.com) khỏi Firestore (`users` và `gmail_invites`)
+ * và đồng bộ cấp sẵn tài khoản quản trị gốc còn lại nếu chưa đăng nhập lần đầu.
+ */
+async function reconcileSuperAdminsOnBootstrapSignIn(
+  actorEmail: string,
+  actorUid: string
+): Promise<void> {
+  if (!isSuperAdminEmail(actorEmail)) return;
+  try {
+    // 1. Xóa các tài khoản quản trị cũ đã bị thu hồi khỏi Firestore
+    for (const retiredEmail of RETIRED_SUPER_ADMIN_EMAILS) {
+      const normalizedRetired = retiredEmail.toLowerCase();
+      try {
+        const retiredUsersSnap = await getDocs(
+          query(collection(db, 'users'), where('email', '==', normalizedRetired))
+        );
+        for (const docSnap of retiredUsersSnap.docs) {
+          if (docSnap.id !== actorUid) {
+            await deleteDoc(doc(db, 'users', docSnap.id)).catch(() => {});
+          }
+        }
+      } catch {
+        // ignore if already removed
+      }
+      if (isValidGmailInviteEmail(normalizedRetired)) {
+        await deleteDoc(doc(db, 'gmail_invites', emailToInviteId(normalizedRetired))).catch(() => {});
+      }
+    }
+
+    // 2. Đảm bảo tất cả tài khoản Quản trị gốc hiện hành đều có hồ sơ hoặc lời mời ADMIN trên Firestore
+    for (const superEmail of SUPER_ADMIN_EMAILS) {
+      const normalizedSuper = superEmail.toLowerCase();
+      if (normalizedSuper === actorEmail.trim().toLowerCase()) continue;
+      const existingSnap = await getDocs(
+        query(collection(db, 'users'), where('email', '==', normalizedSuper))
+      );
+      if (existingSnap.empty) {
+        const inviteId = emailToInviteId(normalizedSuper);
+        const invSnap = await getDoc(doc(db, 'gmail_invites', inviteId));
+        if (!invSnap.exists() || invSnap.data()?.role !== 'ADMIN' || invSnap.data()?.status !== 'ACTIVE') {
+          const defaults = SUPER_ADMIN_DEFAULTS[normalizedSuper];
+          await upsertGmailInvite(
+            {
+              email: normalizedSuper,
+              role: 'ADMIN',
+              fullName: defaults?.fullName || normalizedSuper,
+              department: SUPER_ADMIN_DEFAULT_DEPARTMENT,
+              phone: defaults?.phone || '',
+              assignedVesselIds: [],
+              assignedPortId: '',
+              notes: 'Tài khoản Quản trị hệ thống gốc đồng nhất toàn hệ thống',
+              status: 'ACTIVE',
+            },
+            actorEmail
+          );
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Background super admin reconciliation warning:', err);
+  }
+}
+
+/**
+ * Tự động đồng nhất hồ sơ 2 tài khoản Quản trị gốc (hanh.atgtqn@gmail.com và pvantho@gmail.com)
+ * trên Firestore và tự động xóa tài khoản quản trị cũ đã thu hồi (hanh.atgt@gmail.com):
+ * đảm bảo cả 2 cùng role ADMIN, status ACTIVE, không vướng gán bến/tàu cũ,
  * xóa bản ghi invite trùng nếu đã đăng nhập, hoặc cấp sẵn invite ADMIN chuẩn nếu chưa đăng nhập lần đầu.
  */
 export async function syncSuperAdminAccountsInFirestore(
@@ -739,6 +820,31 @@ export async function syncSuperAdminAccountsInFirestore(
 ): Promise<number> {
   if (!isSuperAdminEmail(actorEmail)) return 0;
   let syncedCount = 0;
+
+  // Xóa triệt để tài khoản quản trị cũ đã thu hồi khỏi Firestore
+  for (const retiredEmail of RETIRED_SUPER_ADMIN_EMAILS) {
+    const normalizedRetired = retiredEmail.toLowerCase();
+    const retiredUsers = signedInUsers.filter(
+      (u) => (u.email || '').trim().toLowerCase() === normalizedRetired
+    );
+    for (const retiredUser of retiredUsers) {
+      const targetUid = retiredUser.uid || retiredUser.id;
+      if (targetUid) {
+        await deleteDoc(doc(db, 'users', targetUid)).catch((err) => {
+          console.warn(`Could not delete retired account ${normalizedRetired}:`, err);
+        });
+        syncedCount += 1;
+      }
+    }
+    const retiredInvites = preAssignedInvites.filter(
+      (inv) => (inv.email || '').trim().toLowerCase() === normalizedRetired
+    );
+    for (const retiredInvite of retiredInvites) {
+      const targetInviteId = retiredInvite.id || emailToInviteId(normalizedRetired);
+      await deleteDoc(doc(db, 'gmail_invites', targetInviteId)).catch(() => {});
+      syncedCount += 1;
+    }
+  }
 
   for (const superEmail of SUPER_ADMIN_EMAILS) {
     const normalizedEmail = superEmail.toLowerCase();

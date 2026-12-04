@@ -11,6 +11,7 @@ import {
   AdminOperationalConfig,
 } from '../types';
 import { repository } from '../services/repository';
+import { firestoreSyncService } from '../services/firestoreSyncService';
 import { fileStorageService } from '../services/fileStorageService';
 import { formatDateTime } from '../utils/formatters';
 
@@ -41,6 +42,9 @@ import {
   FileSignature,
   Mail,
   Phone,
+  BellRing,
+  Send,
+  Hash,
 } from 'lucide-react';
 import {
   DEFAULT_ORDER_SIGNER_AUTHORITY,
@@ -50,10 +54,22 @@ import {
   DEFAULT_ADMIN_CONTACT_EMAIL,
   DEFAULT_ADMIN_CONTACT_NAME,
   DEFAULT_ADMIN_CONTACT_PHONE,
+  DEFAULT_DEPT_HEAD_EMAILS,
+  DEFAULT_PORT_DIRECTOR_EMAILS,
+  DEFAULT_PERMIT_NEXT_SEQUENCE,
+  DEFAULT_PERMIT_NUMBER_PATTERN,
+  DEFAULT_PERMIT_SEQ_PADDING,
 } from '../config/systemDefaults';
 import { CoastalPageHero } from '../components/CoastalPageHero';
 import { PaginationBar, usePagination } from '../components/PaginationBar';
 import { dossierArchiveService, ServerDossiersOverview } from '../services/dossierArchiveService';
+import {
+  EmailNotificationServerStatus,
+  fetchServerEmailNotificationStatus,
+  saveServerEmailNotificationConfig,
+  sendTestNotificationEmail,
+  parseEmailAddresses,
+} from '../services/emailNotificationService';
 import { sessionManager } from '../services/sessionManager';
 
 interface SystemAdminPageProps {
@@ -98,6 +114,9 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
   const backupFileInputRef = useRef<HTMLInputElement>(null);
   const [serverOverview, setServerOverview] = useState<ServerDossiersOverview | null>(null);
   const [isSyncingAllToServer, setIsSyncingAllToServer] = useState(false);
+  const [emailServerStatus, setEmailServerStatus] = useState<EmailNotificationServerStatus | null>(null);
+  const [isSendingTestEmail, setIsSendingTestEmail] = useState(false);
+  const [testEmailResult, setTestEmailResult] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const refreshStorageMetrics = async () => {
     setStorageDiag(repository.getStorageDiagnostics());
@@ -149,6 +168,22 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
     repository.syncAdminContactFromServer().then(() => {
       setAdminConfig(repository.getAdminConfig());
     });
+    fetchServerEmailNotificationStatus().then((status) => {
+      if (!status) return;
+      setEmailServerStatus(status);
+      if (status.config) {
+        setAdminConfig((prev) => ({
+          ...prev,
+          emailNotificationsEnabled: status.config.enabled,
+          portDirectorEmails:
+            status.config.portDirectorEmails || prev.portDirectorEmails || DEFAULT_PORT_DIRECTOR_EMAILS,
+          deptHeadEmails:
+            status.config.deptHeadEmails || prev.deptHeadEmails || DEFAULT_DEPT_HEAD_EMAILS,
+          nextStageExtraEmails:
+            status.config.nextStageExtraEmails || prev.nextStageExtraEmails || '',
+        }));
+      }
+    });
     const unsub = repository.subscribe(() => {
       setStorageDiag(repository.getStorageDiagnostics());
     });
@@ -160,9 +195,10 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
     setIsResetting(true);
     setTimeout(() => {
       repository.resetAllSystemData();
+      void firestoreSyncService.forcePushAllWritableBuckets();
       setIsResetting(false);
       refreshStorageMetrics();
-      setResetSuccessMessage('Đã khôi phục và đồng bộ toàn bộ dữ liệu mẫu hệ thống thành công theo quy trình chuẩn 18 trạng thái (Chủ tàu → BQL Cảng → Sở & Office → Biên phòng).');
+      setResetSuccessMessage('Đã xóa toàn bộ dữ liệu mẫu/vận hành và đồng bộ trạng thái trống lên hệ thống để tự nhập dữ liệu mới.');
       setTimeout(() => setResetSuccessMessage(''), 8000);
     }, 350);
   };
@@ -320,6 +356,50 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
       (adminConfig.permitSignerTitle || '').trim() || DEFAULT_ORDER_SIGNER_TITLE;
     const permitSignLocation =
       (adminConfig.permitSignLocation || '').trim() || DEFAULT_ORDER_SIGN_LOCATION;
+    const validateOptionalEmailList = (raw: string | undefined, label: string): string | null => {
+      const trimmed = (raw || '').trim();
+      if (!trimmed) return '';
+      const list = trimmed
+        .split(/[,;]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      const invalid = list.filter((addr) => !EMAIL_REGEX.test(addr));
+      if (invalid.length > 0) {
+        setAdminConfigErrorMsg(`${label} có địa chỉ không hợp lệ: ${invalid.join(', ')}`);
+        return null;
+      }
+      return Array.from(new Set(list.map((addr) => addr.toLowerCase()))).join(', ');
+    };
+
+    const portDirectorEmails = validateOptionalEmailList(
+      adminConfig.portDirectorEmails,
+      'Email Giám đốc Ban Quản lý cảng'
+    );
+    if (portDirectorEmails === null) return;
+
+    const deptHeadEmails = validateOptionalEmailList(
+      adminConfig.deptHeadEmails,
+      'Email Trưởng phòng An toàn giao thông'
+    );
+    if (deptHeadEmails === null) return;
+
+    const nextStageExtraEmails = validateOptionalEmailList(
+      adminConfig.nextStageExtraEmails,
+      'Email bổ sung nhóm xử lý tiếp theo'
+    );
+    if (nextStageExtraEmails === null) return;
+
+    const permitNextSequence = Math.max(
+      1,
+      Math.floor(Number(adminConfig.permitNextSequence) || DEFAULT_PERMIT_NEXT_SEQUENCE)
+    );
+    const permitSeqPadding = Math.min(
+      6,
+      Math.max(1, Math.floor(Number(adminConfig.permitSeqPadding) || DEFAULT_PERMIT_SEQ_PADDING))
+    );
+    const permitNumberPattern =
+      (adminConfig.permitNumberPattern || '').trim() || DEFAULT_PERMIT_NUMBER_PATTERN;
+
     const normalized: AdminOperationalConfig = {
       ...adminConfig,
       permitSignerName,
@@ -329,6 +409,14 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
       adminContactEmail,
       adminContactName,
       adminContactPhone,
+      emailNotificationsEnabled: adminConfig.emailNotificationsEnabled !== false,
+      portDirectorEmails,
+      deptHeadEmails,
+      nextStageExtraEmails,
+      permitAutoIncrement: adminConfig.permitAutoIncrement !== false,
+      permitNextSequence,
+      permitSeqPadding,
+      permitNumberPattern,
       bqlProcessingSlaMinutes: Math.max(5, Number(adminConfig.bqlProcessingSlaMinutes) || 60),
       deptProcessingSlaMinutes: Math.max(5, Number(adminConfig.deptProcessingSlaMinutes) || 60),
       officeUploadSlaMinutes: Math.max(1, Number(adminConfig.officeUploadSlaMinutes) || 10),
@@ -362,14 +450,63 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
       // Ngoại tuyến: vẫn đã lưu cấu hình cục bộ thành công
     }
 
+    const emailSaveRes = await saveServerEmailNotificationConfig({
+      enabled: normalized.emailNotificationsEnabled !== false,
+      portDirectorEmails,
+      deptHeadEmails,
+      nextStageExtraEmails,
+    });
+    if (emailSaveRes.success) {
+      const refreshed = await fetchServerEmailNotificationStatus();
+      if (refreshed) setEmailServerStatus(refreshed);
+    }
+
     setAdminConfigSavedMsg(
-      `Đã lưu cấu hình vận hành! Email quản trị: ${adminContactEmail}${
-        syncedToServer ? ' (đã đồng bộ toàn hệ thống)' : ''
-      }; Người ký GP: ${permitSignerName} (${[permitSignerAuthority, permitSignerTitle]
-        .filter(Boolean)
-        .join(' / ')}), phân trang ${normalizedPageSize} bản ghi/trang.`
+      `Đã lưu cấu hình vận hành! Email thông báo hồ sơ mới: ${
+        normalized.emailNotificationsEnabled ? 'BẬT' : 'TẮT'
+      }${syncedToServer || emailSaveRes.success ? ' (đã đồng bộ máy chủ)' : ''}; Số Giấy phép tự động: ${
+        normalized.permitAutoIncrement ? 'BẬT' : 'TẮT'
+      } (kế tiếp: ${repository.formatPermitNumber(permitNextSequence, 'PORT-01', {
+        seqPadding: permitSeqPadding,
+        pattern: permitNumberPattern,
+      })}); Phân trang ${normalizedPageSize} bản ghi/trang.`
     );
-    setTimeout(() => setAdminConfigSavedMsg(''), 6000);
+    setTimeout(() => setAdminConfigSavedMsg(''), 7000);
+  };
+
+  const handleSendTestEmail = async () => {
+    setIsSendingTestEmail(true);
+    setTestEmailResult(null);
+    try {
+      const targets = parseEmailAddresses(
+        [
+          adminConfig.portDirectorEmails || '',
+          adminConfig.deptHeadEmails || '',
+          adminConfig.nextStageExtraEmails || '',
+        ].join(', ')
+      );
+      const res = await sendTestNotificationEmail(targets);
+      const refreshed = await fetchServerEmailNotificationStatus();
+      if (refreshed) setEmailServerStatus(refreshed);
+      if (res.success) {
+        setTestEmailResult({
+          type: 'success',
+          text: `Đã gửi email kiểm tra thành công tới: ${
+            res.log?.recipients?.join(', ') || targets.join(', ')
+          }.`,
+        });
+      } else {
+        setTestEmailResult({
+          type: 'error',
+          text:
+            res.error ||
+            res.log?.error ||
+            'Chưa gửi được email kiểm tra. Vui lòng kiểm tra cấu hình SMTP trên máy chủ.',
+        });
+      }
+    } finally {
+      setIsSendingTestEmail(false);
+    }
   };
 
   // Ma trận phân quyền chuẩn 7 nhóm vai trò (không duyệt trên app với TP/LĐ; BP kiểm soát cuối cùng)
@@ -863,6 +1000,373 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
                         <span>{(adminConfig.adminContactPhone ?? '').trim()}</span>
                       </p>
                     )}
+                  </div>
+                </div>
+              </div>
+
+              {/* 3B. Cấu hình Email thông báo tự động khi có hồ sơ mới */}
+              <div className="p-4 rounded-2xl bg-white border border-emerald-200 shadow-2xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-extrabold text-[#07244d] uppercase text-[11px] flex items-center gap-1.5">
+                    <BellRing className="w-4 h-4 text-emerald-600" />
+                    3B. Gửi Email thông báo tự động khi có hồ sơ mới (nhóm xử lý tiếp theo)
+                  </h4>
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={adminConfig.emailNotificationsEnabled !== false}
+                      onChange={(e) =>
+                        setAdminConfig({
+                          ...adminConfig,
+                          emailNotificationsEnabled: e.target.checked,
+                        })
+                      }
+                      className="w-4 h-4 accent-emerald-600 cursor-pointer"
+                    />
+                    <span>Bật tự động gửi email khi nộp / chuyển hồ sơ</span>
+                  </label>
+                </div>
+
+                <p className="text-[11px] text-slate-600">
+                  Khi Chủ tàu nộp hồ sơ mới hoặc Ban Quản lý cảng chuyển hồ sơ lên Sở Xây dựng, hệ thống tự động gửi email thông báo đến{' '}
+                  <strong>Giám đốc Ban Quản lý cảng</strong>,{' '}
+                  <strong>Trưởng phòng An toàn giao thông</strong> và các tài khoản đang phụ trách bước xử lý tiếp theo.
+                </p>
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
+                  <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Email Giám đốc Ban Quản lý cảng
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="vd: giamdoc.bqlcang@quangngai.gov.vn"
+                        value={adminConfig.portDirectorEmails ?? DEFAULT_PORT_DIRECTOR_EMAILS}
+                        onChange={(e) => {
+                          setAdminConfigErrorMsg('');
+                          setAdminConfig({ ...adminConfig, portDirectorEmails: e.target.value });
+                        }}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white font-mono font-semibold text-slate-900"
+                      />
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Có thể nhập nhiều email, ngăn cách bởi dấu phẩy (,).
+                      </p>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Email Trưởng phòng An toàn giao thông
+                      </label>
+                      <input
+                        type="text"
+                        placeholder={DEFAULT_DEPT_HEAD_EMAILS}
+                        value={adminConfig.deptHeadEmails ?? DEFAULT_DEPT_HEAD_EMAILS}
+                        onChange={(e) => {
+                          setAdminConfigErrorMsg('');
+                          setAdminConfig({ ...adminConfig, deptHeadEmails: e.target.value });
+                        }}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white font-mono font-semibold text-slate-900"
+                      />
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Ngoài các email nhập tại đây, hệ thống tự động gộp thêm các tài khoản vai trò Trưởng phòng ATGT đang hoạt động.
+                      </p>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Email bổ sung nhóm xử lý tiếp theo (tùy chọn)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="vd: chuyenvien.atgt@quangngai.gov.vn, trucban.cang@quangngai.gov.vn"
+                        value={adminConfig.nextStageExtraEmails ?? ''}
+                        onChange={(e) => {
+                          setAdminConfigErrorMsg('');
+                          setAdminConfig({ ...adminConfig, nextStageExtraEmails: e.target.value });
+                        }}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white font-mono font-semibold text-slate-900"
+                      />
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Cán bộ Ban Quản lý cảng phụ trách bến và Chuyên viên Phòng ATGT có email trong Danh bạ tài khoản sẽ tự động được nhận thông báo theo từng bước.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Trạng thái SMTP Gmail & Nút gửi email kiểm tra */}
+                  <div className="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200 text-xs flex flex-col justify-between gap-2.5">
+                    <div className="space-y-1.5">
+                      <p className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-900 border-b border-emerald-200 pb-1">
+                        Máy chủ gửi Mail Gmail (SMTP)
+                      </p>
+                      <div className="flex items-center gap-1.5 font-bold">
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            emailServerStatus?.smtpConfigured ? 'bg-emerald-600' : 'bg-amber-500'
+                          }`}
+                        />
+                        <span
+                          className={
+                            emailServerStatus?.smtpConfigured ? 'text-emerald-900' : 'text-amber-900'
+                          }
+                        >
+                          {emailServerStatus?.smtpConfigured
+                            ? `Đã sẵn sàng (${emailServerStatus.smtpHost || 'smtp.gmail.com'})`
+                            : 'Chờ nhập Mật khẩu ứng dụng Gmail'}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-700 leading-relaxed">
+                        Email gửi đi (From):{' '}
+                        <strong className="font-mono text-slate-900 break-all">
+                          {emailServerStatus?.smtpFrom || 'Hệ thống Cấp lệnh VR-SB Quảng Ngãi <hanh.atgtqn@gmail.com>'}
+                        </strong>
+                      </p>
+                      {!emailServerStatus?.smtpConfigured && (
+                        <p className="text-[10px] text-amber-900 leading-relaxed">
+                          Hệ thống đã cấu hình sẵn Gmail (<span className="font-mono font-bold">smtp.gmail.com</span>). Chỉ cần khai báo <span className="font-mono font-bold">SMTP_PASS</span> (Mật khẩu ứng dụng 16 ký tự của tài khoản <span className="font-mono font-bold">hanh.atgtqn@gmail.com</span>) trong biến môi trường/Secrets của máy chủ để kích hoạt gửi mail.
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        disabled={isSendingTestEmail}
+                        onClick={handleSendTestEmail}
+                        className="w-full py-2 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        {isSendingTestEmail ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Send className="w-3.5 h-3.5" />
+                        )}
+                        <span>Gửi email kiểm tra</span>
+                      </button>
+                      {testEmailResult && (
+                        <p
+                          className={`text-[10px] font-semibold leading-snug ${
+                            testEmailResult.type === 'success' ? 'text-emerald-800' : 'text-rose-700'
+                          }`}
+                        >
+                          {testEmailResult.text}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {emailServerStatus && emailServerStatus.recentLogs.length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                    <p className="text-[10px] font-extrabold uppercase text-slate-500">
+                      Nhật ký gửi email gần đây ({Math.min(5, emailServerStatus.recentLogs.length)} lượt mới nhất)
+                    </p>
+                    <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                      <table className="w-full min-w-[620px] text-left text-[11px]">
+                        <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                          <tr>
+                            <th className="py-1.5 px-2.5">Thời gian</th>
+                            <th className="py-1.5 px-2.5">Hồ sơ</th>
+                            <th className="py-1.5 px-2.5">Người nhận</th>
+                            <th className="py-1.5 px-2.5">Trạng thái</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {emailServerStatus.recentLogs.slice(0, 5).map((item) => (
+                            <tr key={item.id}>
+                              <td className="py-1.5 px-2.5 font-mono text-slate-500 whitespace-nowrap">
+                                {formatDateTime(item.timestamp)}
+                              </td>
+                              <td className="py-1.5 px-2.5 font-mono font-bold text-slate-800">
+                                {item.tripNumber}
+                              </td>
+                              <td className="py-1.5 px-2.5 font-mono text-slate-700">
+                                {item.recipients.join(', ') || '—'}
+                              </td>
+                              <td className="py-1.5 px-2.5">
+                                <span
+                                  className={`font-bold ${
+                                    item.status === 'SENT'
+                                      ? 'text-emerald-700'
+                                      : item.status === 'PENDING_SMTP_CONFIG'
+                                      ? 'text-amber-700'
+                                      : 'text-rose-700'
+                                  }`}
+                                >
+                                  {item.status === 'SENT'
+                                    ? 'Đã gửi'
+                                    : item.status === 'PENDING_SMTP_CONFIG'
+                                    ? 'Chờ cấu hình SMTP'
+                                    : item.status === 'NO_RECIPIENTS'
+                                    ? 'Chưa có người nhận'
+                                    : item.status === 'SKIPPED_DISABLED'
+                                    ? 'Đang tắt'
+                                    : 'Lỗi gửi'}
+                                </span>
+                                {item.error && (
+                                  <p className="text-[10px] text-slate-500">{item.error}</p>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 3C. Cấu hình Đánh số Giấy phép tự động */}
+              <div className="p-4 rounded-2xl bg-white border border-indigo-200 shadow-2xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-extrabold text-[#07244d] uppercase text-[11px] flex items-center gap-1.5">
+                    <Hash className="w-4 h-4 text-indigo-600" />
+                    3C. Cấu hình Đánh số Giấy phép tự động (cho phép chỉnh sửa &amp; tự động tăng)
+                  </h4>
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={adminConfig.permitAutoIncrement !== false}
+                      onChange={(e) =>
+                        setAdminConfig({
+                          ...adminConfig,
+                          permitAutoIncrement: e.target.checked,
+                        })
+                      }
+                      className="w-4 h-4 accent-indigo-600 cursor-pointer"
+                    />
+                    <span>Tự động tăng số Giấy phép cho lần cấp tiếp theo</span>
+                  </label>
+                </div>
+
+                <p className="text-[11px] text-slate-600">
+                  Khi Chuyên viên phát hành Giấy phép, hệ thống tự động điền số Giấy phép theo bộ đếm bên dưới, đồng thời vẫn cho phép sửa trực tiếp theo yêu cầu. Khi bật tự động tăng, số thứ tự lần sau sẽ tự động cộng thêm 1 dựa trên số vừa phát hành.
+                </p>
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
+                  <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Số thứ tự kế tiếp (*)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={adminConfig.permitNextSequence ?? DEFAULT_PERMIT_NEXT_SEQUENCE}
+                        onChange={(e) =>
+                          setAdminConfig({
+                            ...adminConfig,
+                            permitNextSequence: Math.max(1, Number(e.target.value) || 1),
+                          })
+                        }
+                        className="w-full px-3 py-2 border border-indigo-300 bg-indigo-50/30 rounded-xl font-mono font-bold text-[#07244d]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Số chữ số đệm (1–6)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={6}
+                        value={adminConfig.permitSeqPadding ?? DEFAULT_PERMIT_SEQ_PADDING}
+                        onChange={(e) =>
+                          setAdminConfig({
+                            ...adminConfig,
+                            permitSeqPadding: Math.min(6, Math.max(1, Number(e.target.value) || 3)),
+                          })
+                        }
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono font-bold bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        Mẫu định dạng số GP
+                      </label>
+                      <input
+                        type="text"
+                        placeholder={DEFAULT_PERMIT_NUMBER_PATTERN}
+                        value={adminConfig.permitNumberPattern ?? DEFAULT_PERMIT_NUMBER_PATTERN}
+                        onChange={(e) =>
+                          setAdminConfig({
+                            ...adminConfig,
+                            permitNumberPattern: e.target.value,
+                          })
+                        }
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono font-bold bg-white"
+                      />
+                    </div>
+                    <div className="sm:col-span-3 flex flex-wrap items-center gap-2 text-[10px] text-slate-600">
+                      <span>Mẫu nhanh:</span>
+                      {[
+                        '{seq}/{year}/{route}',
+                        '{seq}/{year}/GP-SXD',
+                        'GP-{seq}/{year}/{route}',
+                      ].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() =>
+                            setAdminConfig({ ...adminConfig, permitNumberPattern: preset })
+                          }
+                          className="px-2 py-0.5 font-mono font-bold bg-slate-100 hover:bg-indigo-100 text-slate-700 hover:text-indigo-900 rounded border border-slate-200 cursor-pointer"
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                      <span className="text-slate-500">
+                        (Biến hỗ trợ: <code className="font-mono">{'{seq}'}</code>,{' '}
+                        <code className="font-mono">{'{year}'}</code>,{' '}
+                        <code className="font-mono">{'{route}'}</code>)
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Xem trước số Giấy phép sẽ cấp */}
+                  <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200 text-xs flex flex-col justify-between space-y-2">
+                    <p className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-900 border-b border-indigo-200 pb-1">
+                      Xem trước Số Giấy phép tự động
+                    </p>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-600">Đảo Lớn → Đảo Bé:</span>
+                        <span className="font-mono font-extrabold text-indigo-950 bg-white px-2 py-0.5 rounded border border-indigo-200">
+                          {repository.formatPermitNumber(
+                            adminConfig.permitNextSequence ?? DEFAULT_PERMIT_NEXT_SEQUENCE,
+                            'PORT-01',
+                            {
+                              seqPadding: adminConfig.permitSeqPadding ?? DEFAULT_PERMIT_SEQ_PADDING,
+                              pattern: adminConfig.permitNumberPattern ?? DEFAULT_PERMIT_NUMBER_PATTERN,
+                            }
+                          )}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-600">Đảo Bé → Đảo Lớn:</span>
+                        <span className="font-mono font-extrabold text-indigo-950 bg-white px-2 py-0.5 rounded border border-indigo-200">
+                          {repository.formatPermitNumber(
+                            adminConfig.permitNextSequence ?? DEFAULT_PERMIT_NEXT_SEQUENCE,
+                            'PORT-02',
+                            {
+                              seqPadding: adminConfig.permitSeqPadding ?? DEFAULT_PERMIT_SEQ_PADDING,
+                              pattern: adminConfig.permitNumberPattern ?? DEFAULT_PERMIT_NUMBER_PATTERN,
+                            }
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-[10px] text-indigo-900 border-t border-indigo-200/80 pt-1">
+                      Lần kế tiếp sau đó:{' '}
+                      <strong className="font-mono">
+                        {repository.formatPermitNumber(
+                          (adminConfig.permitNextSequence ?? DEFAULT_PERMIT_NEXT_SEQUENCE) +
+                            (adminConfig.permitAutoIncrement !== false ? 1 : 0),
+                          'PORT-01',
+                          {
+                            seqPadding: adminConfig.permitSeqPadding ?? DEFAULT_PERMIT_SEQ_PADDING,
+                            pattern: adminConfig.permitNumberPattern ?? DEFAULT_PERMIT_NUMBER_PATTERN,
+                          }
+                        )}
+                      </strong>
+                    </p>
                   </div>
                 </div>
               </div>
@@ -1390,19 +1894,19 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
                 </div>
               )}
 
-              {/* KHỐI TÁC VỤ RESET DỮ LIỆU MẪU */}
+              {/* KHỐI TÁC VỤ LÀM SẠCH DỮ LIỆU VẬN HÀNH */}
               <div className="p-5 sm:p-6 bg-gradient-to-r from-[#065fd4] via-[#0c74e8] to-[#1a8df5] rounded-[22px] text-white shadow-[0_14px_34px_-10px_rgba(10,92,212,0.34)] border border-white/25">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
                   <div className="space-y-2 max-w-2xl">
                     <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#f4cf47] text-[#072b61] rounded-full text-xs font-extrabold shadow-xs">
                       <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Đồng bộ hóa &amp; Đưa vào vận hành</span>
+                      <span>Làm sạch dữ liệu &amp; Đưa vào vận hành</span>
                     </div>
                     <h2 className="text-lg sm:text-xl font-black text-white tracking-tight">
-                      Khôi phục toàn bộ Dữ liệu mẫu &amp; Đồng bộ Lệnh trên hệ thống
+                      Xóa toàn bộ dữ liệu vận hành &amp; Đồng bộ trạng thái trống
                     </h2>
                     <p className="text-xs text-blue-50 leading-relaxed">
-                      Thiết lập lại toàn bộ dữ liệu mẫu về trạng thái chuẩn, đồng bộ liên thông giữa <strong>Chủ tàu nộp hồ sơ + biên lai phí</strong>, <strong>Ban Quản lý cảng kiểm tra 8 nhóm (≤ 60p)</strong>, <strong>Sở Xây dựng &amp; Office cấp Giấy phép (≤ 60p / tải GP ≤ 10p)</strong> và <strong>Biên phòng kiểm soát cuối cùng tại bến</strong>.
+                      Xóa toàn bộ hồ sơ chuyến, sổ hồ sơ đến, danh sách phương tiện, thuyền viên, ca trực và nhật ký vận hành để bắt đầu nhập liệu thực tế. Chỉ giữ lại <strong>2 tài khoản Quản trị gốc</strong>, danh mục cảng/tuyến và cấu hình quy tắc hệ thống.
                     </p>
                   </div>
 
@@ -1412,7 +1916,7 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
                     className="shrink-0 px-5 py-3.5 bg-[#f4cf47] hover:bg-[#eab308] active:bg-[#ca8a04] disabled:opacity-50 text-[#072b61] font-black text-xs sm:text-sm rounded-full transition flex items-center justify-center gap-2 shadow-md cursor-pointer"
                   >
                     <RotateCcw className={`w-4 h-4 ${isResetting ? 'animate-spin' : ''}`} />
-                    <span>{isResetting ? 'Đang thiết lập lại...' : 'RESET DỮ LIỆU & ĐỒNG BỘ TOÀN BỘ'}</span>
+                    <span>{isResetting ? 'Đang làm sạch...' : 'XÓA DỮ LIỆU & LÀM SẠCH HỆ THỐNG'}</span>
                   </button>
                 </div>
 
@@ -1681,16 +2185,16 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
         </div>
       </div>
 
-      {/* MODAL XÁC NHẬN KHÔI PHỤC DỮ LIỆU MẪU */}
+      {/* MODAL XÁC NHẬN LÀM SẠCH DỮ LIỆU */}
       {showResetConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 text-xs">
             <div className="flex items-center gap-2.5 text-amber-700 font-extrabold text-sm">
               <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
-              <span>Xác nhận khôi phục dữ liệu mẫu?</span>
+              <span>Xác nhận xóa toàn bộ dữ liệu vận hành?</span>
             </div>
             <p className="text-slate-600 leading-relaxed">
-              Thao tác này sẽ đưa toàn bộ hồ sơ chuyến, lịch ca trực, cấu hình vận hành và danh mục mẫu trên trình duyệt hiện tại về trạng thái chuẩn ban đầu.
+              Thao tác này sẽ xóa toàn bộ hồ sơ chuyến, phương tiện, thuyền viên, lịch ca trực và dữ liệu nghiệp vụ hiện có để đưa hệ thống về trạng thái trống (chỉ giữ lại 2 tài khoản Quản trị gốc và cấu hình hệ thống).
             </p>
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
@@ -1705,7 +2209,7 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
                 onClick={executeResetSystemData}
                 className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold cursor-pointer"
               >
-                Đồng ý khôi phục
+                Đồng ý xóa sạch
               </button>
             </div>
           </div>

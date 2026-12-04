@@ -1127,16 +1127,16 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
                           {canSeeFullPassengerPii ? p.fullName : maskFullNameInitials(p.fullName)}
                         </td>
                         <td className="py-2.5 px-3">
-                          {p.birthYear} ({p.gender === 'NAM' ? 'Nam' : 'Nữ'})
+                          {p.birthDate || (p.birthYear > 0 ? p.birthYear : '—')}
                         </td>
                         <td className="py-2.5 px-3 font-mono">
-                          {canSeeFullPassengerPii ? p.idNumber : maskIdNumber(p.idNumber)}
+                          {p.idNumber ? (canSeeFullPassengerPii ? p.idNumber : maskIdNumber(p.idNumber)) : '—'}
                         </td>
                         <td className="py-2.5 px-3">
-                          {canSeeFullPassengerPii ? p.phone : maskPhone(p.phone)}
+                          {p.phone ? (canSeeFullPassengerPii ? p.phone : maskPhone(p.phone)) : '—'}
                         </td>
                         <td className="py-2.5 px-3 text-slate-600">
-                          {canSeeFullPassengerPii ? p.address : 'Đã ẩn theo NĐ 356/2025/NĐ-CP'}
+                          {canSeeFullPassengerPii ? (p.address || '—') : 'Đã ẩn theo NĐ 356/2025/NĐ-CP'}
                         </td>
                         <td className="py-2.5 px-3">
                           {p.isForeigner ? (

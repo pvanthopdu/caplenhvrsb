@@ -56,6 +56,10 @@ import {
   Wind,
   Waves,
   Compass,
+  SlidersHorizontal,
+  Pencil,
+  Sparkles,
+  Check,
 } from 'lucide-react';
 import { OfficialFormsModal, OfficialFormTab } from '../components/OfficialFormsModal';
 import { SearchableSelect } from '../components/SearchableSelect';
@@ -254,6 +258,22 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
   const [permitServerPath, setPermitServerPath] = useState<string>('');
   const [pendingPermitFile, setPendingPermitFile] = useState<File | null>(null);
   const [isUploadingPdf, setIsUploadingPdf] = useState<boolean>(false);
+  const [autoIncrementPermitNext, setAutoIncrementPermitNext] = useState<boolean>(
+    () => repository.getPermitNumberingConfig().autoIncrement
+  );
+  const [showPermitNumberConfig, setShowPermitNumberConfig] = useState<boolean>(false);
+  const [cfgNextSeq, setCfgNextSeq] = useState<number>(
+    () => repository.getPermitNumberingConfig().nextSequence
+  );
+  const [cfgSeqPadding, setCfgSeqPadding] = useState<number>(
+    () => repository.getPermitNumberingConfig().seqPadding
+  );
+  const [cfgPattern, setCfgPattern] = useState<string>(
+    () => repository.getPermitNumberingConfig().pattern
+  );
+  const [editingIssuedPermitNo, setEditingIssuedPermitNo] = useState<boolean>(false);
+  const [editedIssuedPermitInput, setEditedIssuedPermitInput] = useState<string>('');
+  const [syncCounterOnIssuedEdit, setSyncCounterOnIssuedEdit] = useState<boolean>(true);
 
   // Revoke modal
   const [showRevokeModal, setShowRevokeModal] = useState<boolean>(false);
@@ -319,11 +339,17 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
     if (!trip) return;
 
     setOfficeDocRef(trip.officeSubmissionRecord?.officeDocumentRef || '');
-    const seqSuffix = trip.departurePortId === 'PORT-02' ? 'AB-LS' : 'LS-AB';
+    const numberingCfg = repository.getPermitNumberingConfig();
     const nextSuggested =
-      trip.orderNumber ||
-      `${String(106 + Math.floor(Math.random() * 50)).padStart(3, '0')}/2026/${seqSuffix}`;
+      trip.orderNumber || repository.getSuggestedNextPermitNumber(trip.departurePortId);
     setPermitOrderNumber(nextSuggested);
+    setAutoIncrementPermitNext(numberingCfg.autoIncrement);
+    setCfgNextSeq(numberingCfg.nextSequence);
+    setCfgSeqPadding(numberingCfg.seqPadding);
+    setCfgPattern(numberingCfg.pattern);
+    setShowPermitNumberConfig(false);
+    setEditingIssuedPermitNo(false);
+    setEditedIssuedPermitInput(trip.orderNumber || '');
     setPermitIssuedAtLocal(toDatetimeLocalValue(trip.issuedAt));
     const configuredSigner = repository.getPermitSignerConfig().name;
     setPermitSignerName(
@@ -957,11 +983,14 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
         pdfName: defaultPdfFileName,
         serverPath: permitServerPath || undefined,
         signerName: permitSignerName,
+        autoIncrementNext: autoIncrementPermitNext,
       });
       if (!res.success || !res.trip) {
         setActionErrorMsg(res.error || 'Không thể phát hành Giấy phép.');
         return;
       }
+      const latestNumCfg = repository.getPermitNumberingConfig();
+      setCfgNextSeq(latestNumCfg.nextSequence);
 
       // Tự động lưu trọn bộ hồ sơ & Giấy phép (PDF + Word + JSON + giấy tờ đính kèm) vào Server theo quy định lưu trữ 5 năm
       const linkedIncoming = repository
@@ -1729,17 +1758,194 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
               )}
             </div>
 
-            <div className="space-y-2">
-              <div>
-                <label className="block font-bold text-slate-700 mb-1">Số Giấy phép (*):</label>
-                <input
-                  type="text"
-                  value={permitOrderNumber}
-                  onChange={(e) => setPermitOrderNumber(e.target.value)}
-                  placeholder="106/2026/LS-AB"
-                  className="w-full p-2 border border-slate-300 rounded-xl font-mono font-bold"
-                />
-              </div>
+            <div className="space-y-2.5">
+              {(() => {
+                const duplicatePermitTrip = repository.findDuplicatePermitTrip(
+                  permitOrderNumber,
+                  trip.id
+                );
+                const nextPermitPreview = repository.previewNextPermitNumberAfter(
+                  permitOrderNumber,
+                  trip.departurePortId,
+                  autoIncrementPermitNext
+                );
+                return (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <label className="block font-bold text-slate-700">
+                        Số Giấy phép (*):
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextNum = repository.getSuggestedNextPermitNumber(
+                              trip.departurePortId
+                            );
+                            setPermitOrderNumber(nextNum);
+                            setActionErrorMsg(null);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer"
+                          title="Lấy lại số Giấy phép tự động theo bộ đếm hiện tại"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          Lấy số tự động
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const latest = repository.getPermitNumberingConfig();
+                            setCfgNextSeq(latest.nextSequence);
+                            setCfgSeqPadding(latest.seqPadding);
+                            setCfgPattern(latest.pattern);
+                            setShowPermitNumberConfig((prev) => !prev);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md cursor-pointer"
+                        >
+                          <SlidersHorizontal className="w-3 h-3" />
+                          {showPermitNumberConfig ? 'Đóng cấu hình' : 'Tùy chỉnh số'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={permitOrderNumber}
+                      onChange={(e) => setPermitOrderNumber(e.target.value)}
+                      placeholder={repository.getSuggestedNextPermitNumber(trip.departurePortId)}
+                      className="w-full p-2 border border-slate-300 rounded-xl font-mono font-bold text-slate-900"
+                    />
+
+                    {duplicatePermitTrip && (
+                      <div className="p-2 bg-amber-50 border border-amber-300 rounded-lg text-[11px] text-amber-900 flex items-start gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                        <span>
+                          Số Giấy phép <strong>{permitOrderNumber.trim()}</strong> đã được sử dụng cho hồ sơ{' '}
+                          <strong>{duplicatePermitTrip.tripNumber}</strong> (Tàu {duplicatePermitTrip.vesselName}).
+                          Bạn nên chỉnh lại số hoặc bấm <strong>Lấy số tự động</strong>.
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+                      <label className="flex items-start gap-2 cursor-pointer text-[11px] text-slate-800">
+                        <input
+                          type="checkbox"
+                          checked={autoIncrementPermitNext}
+                          onChange={(e) => {
+                            const nextChecked = e.target.checked;
+                            setAutoIncrementPermitNext(nextChecked);
+                            repository.savePermitNumberingConfig({ autoIncrement: nextChecked });
+                          }}
+                          className="mt-0.5 w-3.5 h-3.5 accent-blue-600 cursor-pointer"
+                        />
+                        <span>
+                          <strong>Tự động tăng số Giấy phép cho lần cấp tiếp theo</strong> (có thể sửa trực tiếp số ở ô trên theo yêu cầu; lần sau sẽ tự tăng theo số bạn vừa cấp).
+                        </span>
+                      </label>
+                      <p className="text-[10px] text-slate-600 pl-5">
+                        Lần cấp tiếp theo dự kiến:{' '}
+                        <span className="font-mono font-extrabold text-blue-800 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">
+                          {nextPermitPreview.nextFormatted}
+                        </span>
+                        {!autoIncrementPermitNext && (
+                          <span className="ml-1.5 text-amber-700 font-semibold">
+                            (đang tắt tự động tăng — giữ nguyên bộ đếm)
+                          </span>
+                        )}
+                      </p>
+                    </div>
+
+                    {showPermitNumberConfig && (
+                      <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-xl space-y-2.5 text-[11px]">
+                        <p className="font-extrabold text-blue-950 uppercase text-[10px]">
+                          Thiết lập bộ đếm &amp; mẫu đánh số Giấy phép tự động
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block font-bold text-slate-700 mb-0.5">
+                              Số thứ tự kế tiếp
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={cfgNextSeq}
+                              onChange={(e) => setCfgNextSeq(Math.max(1, Number(e.target.value) || 1))}
+                              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono font-bold"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-bold text-slate-700 mb-0.5">
+                              Số chữ số đệm
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={6}
+                              value={cfgSeqPadding}
+                              onChange={(e) =>
+                                setCfgSeqPadding(Math.min(6, Math.max(1, Number(e.target.value) || 3)))
+                              }
+                              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono font-bold"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-0.5">
+                            Mẫu số (hỗ trợ <code className="font-mono">{'{seq}'}</code>,{' '}
+                            <code className="font-mono">{'{year}'}</code>,{' '}
+                            <code className="font-mono">{'{route}'}</code>)
+                          </label>
+                          <input
+                            type="text"
+                            value={cfgPattern}
+                            onChange={(e) => setCfgPattern(e.target.value)}
+                            placeholder="{seq}/{year}/{route}"
+                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono font-bold"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                          <span className="text-[10px] text-blue-900">
+                            Xem trước:{' '}
+                            <strong className="font-mono">
+                              {repository.formatPermitNumber(cfgNextSeq, trip.departurePortId, {
+                                seqPadding: cfgSeqPadding,
+                                pattern: cfgPattern,
+                              })}
+                            </strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const savedCfg = repository.savePermitNumberingConfig(
+                                {
+                                  autoIncrement: autoIncrementPermitNext,
+                                  nextSequence: cfgNextSeq,
+                                  seqPadding: cfgSeqPadding,
+                                  pattern: cfgPattern,
+                                },
+                                currentUser
+                              );
+                              const freshSuggested = repository.formatPermitNumber(
+                                savedCfg.nextSequence,
+                                trip.departurePortId
+                              );
+                              setPermitOrderNumber(freshSuggested);
+                              setShowPermitNumberConfig(false);
+                              setActionSuccessMsg(
+                                `Đã cập nhật bộ đếm số Giấy phép tự động. Số đề xuất hiện tại: ${freshSuggested}.`
+                              );
+                            }}
+                            className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold cursor-pointer"
+                          >
+                            Áp dụng ngay
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Ngày giờ ký phát hành trên Office (*):</label>
                 <input
@@ -1814,9 +2020,90 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                     </p>
                   </div>
                 ) : (
-                  <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] text-emerald-950">
-                    <p className="font-bold">✓ Đã phát hành Giấy phép số {trip.orderNumber}</p>
-                    <p>Hiệu lực 24h đến: {trip.orderValidUntil ? formatDateTime(trip.orderValidUntil) : '--'}</p>
+                  <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] text-emerald-950 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-bold">✓ Đã phát hành Giấy phép số {trip.orderNumber}</p>
+                        <p>Hiệu lực 24h đến: {trip.orderValidUntil ? formatDateTime(trip.orderValidUntil) : '--'}</p>
+                      </div>
+                      {canEditDept && !editingIssuedPermitNo && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditedIssuedPermitInput(trip.orderNumber || '');
+                            setSyncCounterOnIssuedEdit(autoIncrementPermitNext);
+                            setEditingIssuedPermitNo(true);
+                            setActionErrorMsg(null);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-bold text-emerald-900 bg-white hover:bg-emerald-100 border border-emerald-300 rounded-lg cursor-pointer shrink-0"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Sửa số GP
+                        </button>
+                      )}
+                    </div>
+                    {canEditDept && editingIssuedPermitNo && (
+                      <div className="p-2.5 bg-white border border-emerald-300 rounded-lg space-y-2">
+                        <label className="block font-bold text-slate-700 text-[10px]">
+                          Điều chỉnh Số Giấy phép đã cấp:
+                        </label>
+                        <input
+                          type="text"
+                          value={editedIssuedPermitInput}
+                          onChange={(e) => setEditedIssuedPermitInput(e.target.value)}
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900"
+                        />
+                        <label className="flex items-center gap-1.5 text-[10px] text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={syncCounterOnIssuedEdit}
+                            onChange={(e) => setSyncCounterOnIssuedEdit(e.target.checked)}
+                            className="w-3.5 h-3.5 accent-emerald-600"
+                          />
+                          <span>Cập nhật bộ đếm tự động tăng theo số vừa sửa cho lần cấp sau</span>
+                        </label>
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingIssuedPermitNo(false)}
+                            className="px-2.5 py-1 text-[10px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActionErrorMsg(null);
+                              const updateRes = repository.updateIssuedPermitOrderNumber(
+                                trip.id,
+                                currentUser,
+                                editedIssuedPermitInput,
+                                syncCounterOnIssuedEdit
+                              );
+                              if (!updateRes.success || !updateRes.trip) {
+                                setActionErrorMsg(updateRes.error || 'Không thể cập nhật số Giấy phép.');
+                                return;
+                              }
+                              setPermitOrderNumber(updateRes.trip.orderNumber || editedIssuedPermitInput.trim());
+                              setEditingIssuedPermitNo(false);
+                              setActionSuccessMsg(
+                                `Đã cập nhật Số Giấy phép thành ${updateRes.trip.orderNumber}${
+                                  syncCounterOnIssuedEdit
+                                    ? ` (lần cấp sau tự động tăng: ${repository.getSuggestedNextPermitNumber(
+                                        trip.departurePortId
+                                      )}).`
+                                    : '.'
+                                }`
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md cursor-pointer"
+                          >
+                            <Check className="w-3 h-3" />
+                            Lưu số GP
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
                 <button

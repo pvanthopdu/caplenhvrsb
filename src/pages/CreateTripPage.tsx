@@ -17,6 +17,7 @@ import {
 import { repository } from '../services/repository';
 import { fileStorageService } from '../services/fileStorageService';
 import { dossierArchiveService } from '../services/dossierArchiveService';
+import { dispatchNewDossierEmailNotification } from '../services/emailNotificationService';
 import {
   evaluateAllCrewCertificates,
   buildReusableCrewDocuments as buildReusableCrewDocEntries,
@@ -37,36 +38,11 @@ import {
   getRejectedOriginLabel,
   getReturnScopeLabel,
 } from '../utils/formatters';
-import * as XLSX from 'xlsx';
-
-function buildScenarioSamplePassengers(count: number): Passenger[] {
-  const sampleNames = [
-    'Nguyễn Văn Minh',
-    'Trần Thị Thu Hà',
-    'Lê Quốc Khánh',
-    'Phạm Thị Lan Anh',
-    'Hoàng Đức Long',
-    'Võ Thị Kim Chi',
-    'Đặng Minh Tuấn',
-    'Bùi Thị Ngọc Mai',
-    'Đỗ Quang Huy',
-    'Huỳnh Thị Thảo Vy',
-    'Ngô Văn Thành',
-    'Dương Thị Hồng Nhung',
-    'Phan Anh Khoa',
-    'Trịnh Thị Bảo Trâm',
-  ];
-  return Array.from({ length: count }, (_, idx) => ({
-    id: `PAX-TEST-${Date.now()}-${idx + 1}`,
-    fullName: sampleNames[idx % sampleNames.length],
-    birthYear: 1982 + (idx % 20),
-    gender: idx % 2 === 0 ? 'NAM' : 'NU',
-    phone: `0914${String(100000 + idx * 137).slice(0, 6)}`,
-    idNumber: `0510${String(80000000 + idx * 12345).slice(0, 8)}`,
-    isForeigner: false,
-    address: 'Đặc khu Lý Sơn, Quảng Ngãi',
-  }));
-}
+import {
+  downloadPassengerExcelTemplate,
+  parsePassengerExcelBuffer,
+  parseBirthValue,
+} from '../utils/passengerExcel';
 import {
   FileText,
   Ship,
@@ -195,7 +171,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     if (currentUser.role === 'CAPTAIN' && selectableVessels.length > 0) {
       return selectableVessels[0].id;
     }
-    return selectableVessels[0]?.id || vessels[0]?.id || 'VES-01';
+    return selectableVessels[0]?.id || vessels[0]?.id || '';
   });
 
   useEffect(() => {
@@ -302,13 +278,13 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     existingTrip?.actualDeclarantName || currentUser.fullName
   );
   const [declarantPhone, setDeclarantPhone] = useState<string>(
-    existingTrip?.declarantPhone || currentUser.phone || '0988123456'
+    existingTrip?.declarantPhone || currentUser.phone || ''
   );
   const [staffReason, setStaffReason] = useState<string>(
-    existingTrip?.staffDeclarationReason || 'Thuyền trưởng đang neo đậu trực ca, ủy quyền BQL cảng hỗ trợ kê khai'
+    existingTrip?.staffDeclarationReason || ''
   );
   const [berthLocation, setBerthLocation] = useState<string>(
-    existingTrip?.berthLocation || 'Cầu cập Đảo Lớn (Bến Đình)'
+    existingTrip?.berthLocation || ''
   );
 
   // Thông số mớn nước (tự điền từ tàu, cho sửa)
@@ -474,12 +450,13 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
   // Form thêm khách lẻ
   const [newPaxName, setNewPaxName] = useState<string>('');
-  const [newPaxBirthYear, setNewPaxBirthYear] = useState<number>(1990);
+  const [newPaxBirthDate, setNewPaxBirthDate] = useState<string>('');
   const [newPaxGender, setNewPaxGender] = useState<'NAM' | 'NU' | 'KHAC'>('NAM');
   const [newPaxPhone, setNewPaxPhone] = useState<string>('');
   const [newPaxIdNumber, setNewPaxIdNumber] = useState<string>('');
   const [newPaxIsForeigner, setNewPaxIsForeigner] = useState<boolean>(false);
-  const [newPaxAddress, setNewPaxAddress] = useState<string>('Thôn Tây, Lý Sơn, Quảng Ngãi');
+  const [newPaxNationality, setNewPaxNationality] = useState<string>('');
+  const [newPaxAddress, setNewPaxAddress] = useState<string>('');
   const [newPaxNotes, setNewPaxNotes] = useState<string>('');
   const [showAddPaxForm, setShowAddPaxForm] = useState<boolean>(false);
   const [paxFormError, setPaxFormError] = useState<string>('');
@@ -490,16 +467,16 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   // ==========================================
   // BƯỚC 4: HÀNG HÓA VÀ GHI CHÚ
   // ==========================================
-  const [cargoTons, setCargoTons] = useState<number>(existingTrip?.cargoTons ?? 0.5);
+  const [cargoTons, setCargoTons] = useState<number>(existingTrip?.cargoTons ?? 0);
   const [cargoDescription, setCargoDescription] = useState<string>(
-    existingTrip?.cargoDescription || 'Nhu yếu phẩm, rau củ quả tươi, hành tỏi Lý Sơn'
+    existingTrip?.cargoDescription || ''
   );
   const [hasTransitCargo, setHasTransitCargo] = useState<boolean>(existingTrip?.hasTransitCargo || false);
   const [transitCargoDescription, setTransitCargoDescription] = useState<string>(
     existingTrip?.transitCargoDescription || ''
   );
   const [actualLifeJackets, setActualLifeJackets] = useState<number>(
-    existingTrip?.actualLifeJacketsReported ?? 15
+    existingTrip?.actualLifeJacketsReported ?? 0
   );
 
   // ==========================================
@@ -1310,28 +1287,37 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       newPaxNameInputRef.current?.focus();
       return;
     }
-    const parsedYear = Number(newPaxBirthYear);
-    if (!Number.isFinite(parsedYear) || parsedYear < 1900 || parsedYear > 2026) {
-      setPaxFormError('Năm sinh không hợp lệ (từ 1900 đến 2026).');
+    const parsedBirth = parseBirthValue(newPaxBirthDate.trim(), newPaxBirthDate.trim());
+    if (newPaxBirthDate.trim() && (parsedBirth.birthYear < 1900 || parsedBirth.birthYear > 2026)) {
+      setPaxFormError('Năm sinh / ngày sinh không hợp lệ (VD: 10/10/1980 hoặc 1980).');
       return;
     }
+    const natValue = newPaxIsForeigner
+      ? newPaxNationality.trim() || 'Nước ngoài'
+      : newPaxNationality.trim() || 'Việt Nam';
+    const trimmedId = newPaxIdNumber.trim();
     const newPax: Passenger = {
       id: `PAX-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       fullName: newPaxName.trim(),
-      birthYear: parsedYear,
+      birthYear: parsedBirth.birthYear || 0,
+      birthDate: parsedBirth.birthDate || undefined,
       gender: newPaxGender,
-      phone: newPaxPhone.trim() || '0988000111',
-      idNumber: newPaxIdNumber.trim() || `0510${Math.floor(10000000 + Math.random() * 90000000)}`,
+      phone: newPaxPhone.trim(),
+      idNumber: trimmedId,
       isForeigner: newPaxIsForeigner,
-      nationality: newPaxIsForeigner ? 'Nước ngoài' : 'Việt Nam',
-      address: newPaxAddress.trim() || 'Lý Sơn, Quảng Ngãi',
-      notes: newPaxNotes.trim(),
+      passportNumber: newPaxIsForeigner && trimmedId ? trimmedId : undefined,
+      nationality: natValue,
+      address: newPaxAddress.trim(),
+      notes: newPaxNotes.trim() || undefined,
     };
 
     setPassengers((prev) => [...prev, newPax]);
     setNewPaxName('');
+    setNewPaxBirthDate('');
     setNewPaxPhone('');
     setNewPaxIdNumber('');
+    setNewPaxAddress('');
+    setNewPaxNationality('');
     setNewPaxNotes('');
     setPaxFormError('');
 
@@ -1369,43 +1355,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   };
 
   const handleDownloadExcelTemplate = () => {
-    const sampleRows = [
-      {
-        'Họ và tên': 'Nguyễn Văn An',
-        'Năm sinh': 1985,
-        'Giới tính (Nam/Nữ)': 'Nam',
-        'Quốc tịch': 'Việt Nam',
-        'Địa chỉ': 'Thôn Tây, Lý Sơn',
-        'Số điện thoại': '0988123456',
-        'Số CCCD / Hộ chiếu': '051085001234',
-        'Ghi chú': 'Khách du lịch',
-      },
-      {
-        'Họ và tên': 'Trần Thị Bích',
-        'Năm sinh': 1992,
-        'Giới tính (Nam/Nữ)': 'Nữ',
-        'Quốc tịch': 'Việt Nam',
-        'Địa chỉ': 'TP Quảng Ngãi',
-        'Số điện thoại': '0912345678',
-        'Số CCCD / Hộ chiếu': '051092005678',
-        'Ghi chú': '',
-      },
-      {
-        'Họ và tên': 'John Smith',
-        'Năm sinh': 1988,
-        'Giới tính (Nam/Nữ)': 'Nam',
-        'Quốc tịch': 'Anh',
-        'Địa chỉ': 'Khách sạn Central Lý Sơn',
-        'Số điện thoại': '0905999888',
-        'Số CCCD / Hộ chiếu': 'P987654321',
-        'Ghi chú': 'Khách nước ngoài',
-      },
-    ];
-
-    const worksheet = XLSX.utils.json_to_sheet(sampleRows);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'DS_Hanh_Khach_Mau');
-    XLSX.writeFile(workbook, 'Mau_Danh_Sach_Hanh_Khach_VRSB.xlsx');
+    downloadPassengerExcelTemplate();
   };
 
   const handleImportExcel = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1415,49 +1365,32 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
-        const wsname = wb.SheetNames[0];
-        const ws = wb.Sheets[wsname];
-        const data = XLSX.utils.sheet_to_json<any>(ws);
+        const buffer = evt.target?.result;
+        if (!(buffer instanceof ArrayBuffer)) {
+          showToast('error', 'Không thể đọc dữ liệu tệp Excel. Vui lòng thử lại.');
+          return;
+        }
+        const { passengers: imported, skippedRows } = parsePassengerExcelBuffer(buffer);
 
-        if (data.length === 0) {
-          showToast('error', 'Tệp Excel không có dòng dữ liệu nào.');
+        if (imported.length === 0) {
+          showToast(
+            'error',
+            'Không tìm thấy dòng hành khách hợp lệ. Vui lòng dùng đúng mẫu: TT | HỌ VÀ TÊN | Năm sinh | Địa chỉ | Quốc Tịch | CCCD/Hộ chiếu.'
+          );
           return;
         }
 
-        const imported: Passenger[] = data.map((row, idx) => {
-          const name = row['Họ và tên'] || row['Họ tên'] || row['Ho va ten'] || `Hành khách ${idx + 1}`;
-          const year = parseInt(row['Năm sinh'] || row['Nam sinh'] || '1990', 10);
-          const genderRaw = String(row['Giới tính (Nam/Nữ)'] || row['Giới tính'] || 'Nam').toLowerCase();
-          const gender: 'NAM' | 'NU' | 'KHAC' = genderRaw.includes('nữ') || genderRaw === 'nu' ? 'NU' : 'NAM';
-          const nat = row['Quốc tịch'] || 'Việt Nam';
-          const isForeign = nat.toLowerCase() !== 'việt nam' && nat.toLowerCase() !== 'viet nam';
-          const phone = String(row['Số điện thoại'] || row['SĐT'] || '0988111222');
-          const idNum = String(row['Số CCCD / Hộ chiếu'] || row['CCCD'] || `0510${Math.floor(10000000 + Math.random() * 90000000)}`);
-          const addr = row['Địa chỉ'] || 'Lý Sơn, Quảng Ngãi';
-
-          return {
-            id: `PAX-EXCEL-${Date.now()}-${idx}`,
-            fullName: name,
-            birthYear: isNaN(year) ? 1990 : year,
-            gender: gender,
-            phone: phone,
-            idNumber: idNum,
-            isForeigner: isForeign,
-            nationality: nat,
-            address: addr,
-            notes: row['Ghi chú'] || '',
-          };
-        });
-
         setPassengers(imported);
-        showToast('success', `Đã nhập thành công ${imported.length} hành khách từ tệp Excel!`);
-      } catch (err) {
-        showToast('error', 'Lỗi đọc tệp Excel. Vui lòng tải file mẫu để kiểm tra định dạng cột.');
+        const skipNote = skippedRows > 0 ? ` (bỏ qua ${skippedRows} dòng không phải hành khách)` : '';
+        showToast('success', `Đã nhập thành công ${imported.length} hành khách từ tệp Excel${skipNote}!`);
+      } catch {
+        showToast(
+          'error',
+          'Lỗi đọc tệp Excel. Vui lòng tải file mẫu DANH SÁCH KHÁCH HÀNG để kiểm tra định dạng cột.'
+        );
       }
     };
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
     if (e.target) e.target.value = '';
   };
 
@@ -1831,125 +1764,6 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     showToast('success', 'Đã nạp nguyên đội ngũ thuyền viên của chuyến gần nhất!');
   };
 
-  // Nạp 4 kịch bản kiểm thử nhanh
-  const loadScenario = (type: 'SCENARIO_EMPTY_CREW' | 'SCENARIO_OVERLOAD' | 'SCENARIO_INVALID_TIME' | 'SCENARIO_VALID') => {
-    if (type === 'SCENARIO_VALID') {
-      setSelectedVesselId('VES-01');
-      const validTarget = new Date(Date.now() + 45 * 60 * 1000);
-      const vYear = validTarget.getFullYear();
-      const vMonth = String(validTarget.getMonth() + 1).padStart(2, '0');
-      const vDay = String(validTarget.getDate()).padStart(2, '0');
-      const vHour = String(validTarget.getHours()).padStart(2, '0');
-      const vMins = Math.ceil(validTarget.getMinutes() / 5) * 5;
-      const vMin = String(vMins >= 60 ? 0 : vMins).padStart(2, '0');
-
-      setDepartureDate(`${vYear}-${vMonth}-${vDay}`);
-      setDepartureHour(vHour);
-      setDepartureMinute(vMin);
-      setPassengers(buildScenarioSamplePassengers(10));
-      setCargoTons(0.5);
-      setCrewMembers([
-        {
-          crewId: userCaptainCrew?.id || 'CREW-CAP-VES-01',
-          fullName:
-            currentUser.role === 'CAPTAIN'
-              ? currentUser.fullName
-              : selectedVessel?.captainName || userCaptainCrew?.fullName || 'Lê Tấn Lý',
-          positionTitle: 'Thuyền trưởng',
-          certNumber: userCaptainCrew?.certNumber || 'TT-VRSB-QNG0322',
-          certExpireDate: userCaptainCrew?.certExpireDate || '2028-12-31',
-          nationality: 'Việt Nam',
-          birthDate: '1980',
-          birthPlace: 'Lý Sơn',
-          passportNumber: userCaptainCrew?.citizenId || '051080001122',
-        },
-        {
-          crewId: 'CREW-02',
-          fullName: 'Trần Đình Trọng',
-          positionTitle: 'Máy trưởng',
-          certNumber: 'MT-VRSB-00512',
-          certExpireDate: '2027-09-15',
-          nationality: 'Việt Nam',
-          birthDate: '1985',
-          birthPlace: 'Lý Sơn',
-          passportNumber: '051085002233',
-        },
-        {
-          crewId: 'CREW-04',
-          fullName: 'Võ Minh Quang',
-          positionTitle: 'Thủy thủ',
-          certNumber: 'TT-CC-00911',
-          certExpireDate: '2027-11-20',
-          nationality: 'Việt Nam',
-          birthDate: '1992',
-          birthPlace: 'Quảng Ngãi',
-          passportNumber: '051092003344',
-        },
-      ]);
-      setActualLifeJackets(16);
-      setCurrentStep(6);
-    } else if (type === 'SCENARIO_EMPTY_CREW') {
-      setSelectedVesselId('VES-01');
-      setCrewMembers([
-        {
-          crewId: userCaptainCrew?.id || 'CREW-CAP-VES-01',
-          fullName:
-            currentUser.role === 'CAPTAIN'
-              ? currentUser.fullName
-              : selectedVessel?.captainName || userCaptainCrew?.fullName || 'Lê Tấn Lý',
-          positionTitle: 'Thuyền trưởng',
-          certNumber: userCaptainCrew?.certNumber || 'TT-VRSB-QNG0322',
-          certExpireDate: userCaptainCrew?.certExpireDate || '2028-12-31',
-          nationality: 'Việt Nam',
-          birthDate: '1980',
-          birthPlace: 'Lý Sơn',
-          passportNumber: userCaptainCrew?.citizenId || '051080001122',
-        },
-        {
-          crewId: 'CREW-02',
-          fullName: '', // CỐ Ý ĐỂ TRỐNG TÊN THỢ MÁY
-          positionTitle: 'Thợ máy / Máy trưởng',
-          certNumber: 'MT-VRSB-00512',
-          certExpireDate: '2027-09-15',
-          nationality: 'Việt Nam',
-          birthDate: '1985',
-          birthPlace: 'Lý Sơn',
-          passportNumber: '051085002233',
-        },
-        {
-          crewId: 'CREW-04',
-          fullName: 'Võ Minh Quang',
-          positionTitle: 'Thủy thủ',
-          certNumber: 'TT-CC-00911',
-          certExpireDate: '2027-11-20',
-          nationality: 'Việt Nam',
-          birthDate: '1992',
-          birthPlace: 'Quảng Ngãi',
-          passportNumber: '051092003344',
-        },
-      ]);
-      setCurrentStep(6);
-    } else if (type === 'SCENARIO_OVERLOAD') {
-      setSelectedVesselId('VES-01');
-      setPassengers(buildScenarioSamplePassengers(14));
-      setCargoTons(5.0);
-      setCurrentStep(6);
-    } else if (type === 'SCENARIO_INVALID_TIME') {
-      // Giờ rời bến nhỏ hơn hiện tại + 30 phút (ví dụ chỉ cách hiện tại 10 phút)
-      const invalidTarget = new Date(Date.now() + 10 * 60 * 1000);
-      const invYear = invalidTarget.getFullYear();
-      const invMonth = String(invalidTarget.getMonth() + 1).padStart(2, '0');
-      const invDay = String(invalidTarget.getDate()).padStart(2, '0');
-      const invHour = String(invalidTarget.getHours()).padStart(2, '0');
-      const invMin = String(invalidTarget.getMinutes()).padStart(2, '0');
-
-      setDepartureDate(`${invYear}-${invMonth}-${invDay}`);
-      setDepartureHour(invHour);
-      setDepartureMinute(invMin);
-      setCurrentStep(6);
-    }
-  };
-
   // Tự động lưu nháp khi đổi bước
   const handleStepChange = (newStep: number) => {
     if (currentStep === 1 && newStep > 1 && departureValidation.isTooSoon) {
@@ -2068,10 +1882,21 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       })
       .catch(() => {});
 
+    const emailStage =
+      normalizeStatus(submittedTrip.status) === 'CHO_SO_XU_LY'
+        ? 'RESUBMITTED_TO_DEPT'
+        : 'NEW_DOSSIER_TO_PORT';
+    void dispatchNewDossierEmailNotification({
+      trip: submittedTrip,
+      actor: currentUser,
+      stage: emailStage,
+      isResubmission: existingTrip ? normalizeStatus(existingTrip.status) === 'TRA_CHU_TAU' : false,
+    }).catch(() => {});
+
     const destinationText =
       normalizeStatus(submittedTrip.status) === 'CHO_SO_XU_LY'
-        ? 'Hồ sơ đã chuyển thẳng về Chuyên viên Phòng ATGT (Sở Xây dựng) tiếp tục xử lý.'
-        : `Hồ sơ đã chuyển về Ban Quản lý Cảng (${submittedTrip.departurePortName}) kiểm tra tại bến.`;
+        ? 'Hồ sơ đã chuyển thẳng về Chuyên viên Phòng ATGT (Sở Xây dựng) và gửi email thông báo nhóm xử lý tiếp theo (Giám đốc BQL Cảng, Trưởng phòng ATGT).'
+        : `Hồ sơ đã chuyển về Ban Quản lý Cảng (${submittedTrip.departurePortName}) và gửi email thông báo nhóm xử lý tiếp theo (Giám đốc BQL Cảng, Trưởng phòng ATGT).`;
     showToast(
       'success',
       `Nộp hồ sơ ${submittedTrip.tripNumber} thành công! ${destinationText}`
@@ -3261,43 +3086,48 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             </div>
           </div>
 
-          {/* Công cụ Excel */}
-          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between flex-wrap gap-2 text-xs">
-            <div className="flex items-center gap-2">
-              <input
-                type="file"
-                ref={fileInputRef}
-                onChange={handleImportExcel}
-                accept=".xlsx, .xls, .csv"
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="px-3 py-1.5 text-xs font-bold bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs"
-              >
-                <Upload className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Nhập từ file Excel</span>
-              </button>
+          {/* Công cụ Excel theo mẫu DANH SÁCH KHÁCH HÀNG */}
+          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2 text-xs">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2">
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  onChange={handleImportExcel}
+                  accept=".xlsx, .xls, .csv"
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-3 py-1.5 text-xs font-bold bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                >
+                  <Upload className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Nhập từ file Excel</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadExcelTemplate}
+                  className="px-2.5 py-1.5 text-xs text-blue-700 hover:underline flex items-center gap-1 cursor-pointer font-semibold"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Tải mẫu Excel chuẩn</span>
+                </button>
+              </div>
 
               <button
                 type="button"
-                onClick={handleDownloadExcelTemplate}
-                className="px-2.5 py-1.5 text-xs text-blue-700 hover:underline flex items-center gap-1 cursor-pointer"
+                onClick={() => setShowFullIdInList(!showFullIdInList)}
+                className="text-slate-600 hover:text-slate-900 flex items-center gap-1 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Tải mẫu Excel</span>
+                {showFullIdInList ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5 text-blue-600" />}
+                <span>{showFullIdInList ? 'Che bớt CCCD' : 'Hiện CCCD'}</span>
               </button>
             </div>
-
-            <button
-              type="button"
-              onClick={() => setShowFullIdInList(!showFullIdInList)}
-              className="text-slate-600 hover:text-slate-900 flex items-center gap-1 cursor-pointer"
-            >
-              {showFullIdInList ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5 text-blue-600" />}
-              <span>{showFullIdInList ? 'Che bớt CCCD' : 'Hiện CCCD'}</span>
-            </button>
+            <p className="text-[11px] text-slate-500">
+              Cấu trúc cột mẫu <strong>DANH SÁCH KHÁCH HÀNG</strong>: <span className="font-mono text-slate-700">TT | HỌ VÀ TÊN | Năm sinh (dd/mm/yyyy hoặc yyyy) | Địa chỉ | Quốc Tịch | CCCD/Hộ chiếu</span> (để trống Quốc Tịch mặc định là Việt Nam).
+            </p>
           </div>
 
           {/* Bảng hành khách */}
@@ -3305,21 +3135,20 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-100 text-slate-700 font-bold border-b text-[11px]">
                 <tr>
-                  <th className="p-2.5 text-center w-8">#</th>
-                  <th className="p-2.5">Họ và tên</th>
+                  <th className="p-2.5 text-center w-10">TT</th>
+                  <th className="p-2.5">HỌ VÀ TÊN</th>
                   <th className="p-2.5 text-center">Năm sinh</th>
-                  <th className="p-2.5 text-center">Giới tính</th>
-                  <th className="p-2.5">Số điện thoại</th>
-                  <th className="p-2.5">Số CCCD / Hộ chiếu</th>
                   <th className="p-2.5">Địa chỉ</th>
+                  <th className="p-2.5 text-center">Quốc Tịch</th>
+                  <th className="p-2.5">CCCD/Hộ chiếu</th>
                   <th className="p-2.5 text-center w-10">Xóa</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {passengers.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="p-6 text-center text-slate-400 italic">
-                      Chưa có hành khách nào trong danh sách. Bạn có thể bấm &quot;Thêm hành khách&quot; hoặc nhập nhanh từ tệp Excel.
+                    <td colSpan={7} className="p-6 text-center text-slate-400 italic">
+                      Chưa có hành khách nào trong danh sách. Bạn có thể bấm &quot;Thêm hành khách&quot; hoặc tải lên tệp Excel theo mẫu DANH SÁCH KHÁCH HÀNG.
                     </td>
                   </tr>
                 ) : (
@@ -3338,25 +3167,24 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             </span>
                           )}
                         </div>
-                        {p.notes && (
-                          <p className="text-[11px] font-normal text-slate-500 truncate max-w-[200px]">
-                            {p.notes}
+                        {(p.phone || p.notes) && (
+                          <p className="text-[11px] font-normal text-slate-500 truncate max-w-[220px]">
+                            {p.phone ? `SĐT: ${showFullIdInList ? p.phone : maskPhone(p.phone)}` : ''}
+                            {p.phone && p.notes ? ' · ' : ''}
+                            {p.notes || ''}
                           </p>
                         )}
                       </td>
-                      <td className="p-2.5 text-center text-slate-700 tabular-nums">
-                        {p.birthYear} ({2026 - p.birthYear}t)
+                      <td className="p-2.5 text-center text-slate-700 tabular-nums whitespace-nowrap">
+                        {p.birthDate || (p.birthYear > 0 ? p.birthYear : '—')}
                       </td>
-                      <td className="p-2.5 text-center text-slate-600">
-                        {p.gender === 'NAM' ? 'Nam' : p.gender === 'NU' ? 'Nữ' : 'Khác'}
+                      <td className="p-2.5 text-slate-700 max-w-[180px] truncate">{p.address || '—'}</td>
+                      <td className="p-2.5 text-center text-slate-700 whitespace-nowrap">
+                        {p.nationality || 'Việt Nam'}
                       </td>
-                      <td className="p-2.5 font-mono tabular-nums text-slate-700">
-                        {showFullIdInList ? p.phone : maskPhone(p.phone)}
+                      <td className="p-2.5 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
+                        {p.idNumber ? (showFullIdInList ? p.idNumber : maskIdNumber(p.idNumber)) : '—'}
                       </td>
-                      <td className="p-2.5 font-mono tabular-nums font-semibold text-slate-800">
-                        {showFullIdInList ? p.idNumber : maskIdNumber(p.idNumber)}
-                      </td>
-                      <td className="p-2.5 text-slate-600 truncate max-w-[150px]">{p.address}</td>
                       <td className="p-2.5 text-center">
                         <button
                           type="button"
@@ -5043,25 +4871,19 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
                     <div className="sm:col-span-4">
                       <div className="flex items-center justify-between mb-1.5">
-                        <label htmlFor="pax-birth-year" className="font-semibold text-slate-700">
-                          Năm sinh <span className="text-rose-600">*</span>
+                        <label htmlFor="pax-birth-date" className="font-semibold text-slate-700">
+                          Ngày / Năm sinh
                         </label>
-                        {Number.isFinite(newPaxBirthYear) && newPaxBirthYear >= 1900 && newPaxBirthYear <= 2026 && (
-                          <span className="text-[11px] text-slate-500 tabular-nums">
-                            {2026 - newPaxBirthYear} tuổi
-                          </span>
-                        )}
                       </div>
                       <input
-                        id="pax-birth-year"
-                        type="number"
-                        min={1900}
-                        max={2026}
-                        value={newPaxBirthYear}
+                        id="pax-birth-date"
+                        type="text"
+                        value={newPaxBirthDate}
                         onChange={(e) => {
-                          setNewPaxBirthYear(parseInt(e.target.value, 10) || 1990);
+                          setNewPaxBirthDate(e.target.value);
                           if (paxFormError) setPaxFormError('');
                         }}
+                        placeholder="VD: 10/10/1980 hoặc 1980"
                         className="w-full px-3.5 py-2.5 text-sm font-semibold tabular-nums text-slate-900 border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition"
                       />
                     </div>
@@ -5097,7 +4919,10 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200">
                         <button
                           type="button"
-                          onClick={() => setNewPaxIsForeigner(false)}
+                          onClick={() => {
+                            setNewPaxIsForeigner(false);
+                            setNewPaxNationality('');
+                          }}
                           className={`py-2 px-2 text-xs font-bold rounded-lg transition cursor-pointer whitespace-nowrap ${
                             !newPaxIsForeigner
                               ? 'bg-white text-[#07244d] shadow-2xs ring-1 ring-slate-200'
@@ -5118,6 +4943,15 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           Nước ngoài
                         </button>
                       </div>
+                      {newPaxIsForeigner && (
+                        <input
+                          type="text"
+                          value={newPaxNationality}
+                          onChange={(e) => setNewPaxNationality(e.target.value)}
+                          placeholder="Nhập quốc tịch (VD: Hàn Quốc, Nhật Bản...)"
+                          className="mt-2 w-full px-3 py-2 text-xs text-slate-900 border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition"
+                        />
+                      )}
                     </div>
                   </div>
                 </div>
@@ -5219,7 +5053,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           <div className="min-w-0 truncate">
                             <span className="font-bold text-slate-900">{added.fullName}</span>
                             <span className="text-slate-500 ml-2 tabular-nums">
-                              · {added.birthYear} · {added.gender === 'NAM' ? 'Nam' : added.gender === 'NU' ? 'Nữ' : 'Khác'} · {added.idNumber}
+                              · {added.birthDate || (added.birthYear > 0 ? added.birthYear : '—')} · {added.nationality || 'Việt Nam'}{added.idNumber ? ` · ${added.idNumber}` : ''}
                             </span>
                           </div>
                           <button

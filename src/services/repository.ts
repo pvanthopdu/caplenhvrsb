@@ -46,17 +46,20 @@ import {
   DEFAULT_BP_ACCOUNTS,
   DEFAULT_BP_SYSTEM_CONFIG,
   DEFAULT_CURRENT_WEATHER,
+  DEFAULT_DEPT_HEAD_EMAILS,
   DEFAULT_OPERATIONAL_ACCOUNTS,
   DEFAULT_ORDER_SIGNER_AUTHORITY,
   DEFAULT_ORDER_SIGNER_NAME,
   DEFAULT_ORDER_SIGNER_TITLE,
   DEFAULT_ORDER_SIGN_LOCATION,
+  DEFAULT_PERMIT_NEXT_SEQUENCE,
+  DEFAULT_PERMIT_NUMBER_PATTERN,
+  DEFAULT_PERMIT_SEQ_PADDING,
+  DEFAULT_PORT_DIRECTOR_EMAILS,
   DEFAULT_PORTS,
   DEFAULT_ROUTES,
   DEFAULT_RULES_CONFIG,
-  DEFAULT_VESSELS,
-  OFFICIAL_VRSB_CAPTAINS,
-  buildCaptainsFromVessels,
+  ROOT_ADMIN_ACCOUNTS,
   createDefaultPhases,
 } from '../config/systemDefaults';
 import {
@@ -79,16 +82,27 @@ import {
 } from '../utils/userPermissions';
 import { dossierArchiveService } from './dossierArchiveService';
 import { RulesEngine } from './rulesEngine';
-import { buildFourCanonicalTrips } from '../config/canonicalTrips';
 import { roundMetric1, roundOverdueMinutes } from '../utils/formatters';
 
-const CURRENT_DATA_VERSION = 'vrsb_2026_deploy_v9_spec';
-const VESSEL_CATALOG_VERSION = 'vrsb_vessels_lyson_11_2026_11';
-const CAPTAIN_CATALOG_VERSION = 'vrsb_captains_official_11_2026_11_v2';
-const TRIPS_CLEANUP_VERSION = 'vrsb_4_canonical_trips_clean_2026_11_v1';
+const CURRENT_DATA_VERSION = 'vrsb_2026_deploy_v10_clean';
+const CLEAN_SLATE_VERSION = 'vrsb_clean_slate_empty_2026_12_v1';
+
+const LEGACY_SAMPLE_USER_IDS = new Set([
+  'USR-02',
+  'USR-03',
+  'USR-04',
+  'USR-05',
+  'USR-06',
+  'USR-07',
+  'USR-BP-TRUC-01',
+  'USR-BP-TRUC-02',
+  'USR-BP-CHIHUY-01',
+  'USR-BP-CHIHUY-02',
+]);
 
 export const REPOSITORY_STORAGE_KEYS = {
   DATA_VERSION: 'vrsb_data_version',
+  CLEAN_SLATE_VERSION: 'vrsb_clean_slate_version',
   VESSEL_CATALOG_VERSION: 'vrsb_vessel_catalog_version',
   CAPTAIN_CATALOG_VERSION: 'vrsb_captain_catalog_version',
   TRIPS_CLEANUP_VERSION: 'vrsb_trips_cleanup_version',
@@ -282,114 +296,33 @@ class Repository {
     this.notifyListeners();
   }
 
-  private buildDefaultTodayShifts(refDate = new Date()): DutyShift[] {
-    const todayStr = refDate.toISOString().slice(0, 10);
-    return [
-      {
-        id: `SHIFT-BQL-P1-${todayStr}`,
-        shiftName: 'Ca trực BQL Cảng Đảo Lớn (00:00–23:59)',
-        date: todayStr,
-        dutyDate: todayStr,
-        shiftType: 'MORNING',
-        status: 'ACTIVE',
-        startTime: '00:00',
-        endTime: '23:59',
-        roleGroup: 'BQL_CANG',
-        portId: 'PORT-01',
-        portStaffId: 'USR-05',
-        portStaffName: 'Hoàng Văn Thắng',
-        assigneeIds: ['USR-05'],
-        assigneeNames: ['Hoàng Văn Thắng'],
-      },
-      {
-        id: `SHIFT-BQL-P2-${todayStr}`,
-        shiftName: 'Ca trực BQL Cảng Đảo Bé (00:00–23:59)',
-        date: todayStr,
-        dutyDate: todayStr,
-        shiftType: 'MORNING',
-        status: 'ACTIVE',
-        startTime: '00:00',
-        endTime: '23:59',
-        roleGroup: 'BQL_CANG',
-        portId: 'PORT-02',
-        portStaffId: 'USR-06',
-        portStaffName: 'Trần Văn Nam',
-        assigneeIds: ['USR-06'],
-        assigneeNames: ['Trần Văn Nam'],
-      },
-      {
-        id: `SHIFT-SO-${todayStr}`,
-        shiftName: 'Ca trực Chuyên viên Sở XD (00:00–23:59)',
-        date: todayStr,
-        dutyDate: todayStr,
-        shiftType: 'MORNING',
-        status: 'ACTIVE',
-        startTime: '00:00',
-        endTime: '23:59',
-        roleGroup: 'CHUYEN_VIEN',
-        officerId: 'USR-04',
-        officerName: 'Nguyễn Phùng Nguyễn',
-        assigneeIds: ['USR-04'],
-        assigneeNames: ['Nguyễn Phùng Nguyễn'],
-      },
-      {
-        id: `SHIFT-BP-P1-${todayStr}`,
-        shiftName: 'Ca trực Biên phòng Đảo Lớn (00:00–23:59)',
-        date: todayStr,
-        dutyDate: todayStr,
-        shiftType: 'MORNING',
-        status: 'ACTIVE',
-        startTime: '00:00',
-        endTime: '23:59',
-        roleGroup: 'BIEN_PHONG',
-        portId: 'PORT-01',
-        assigneeIds: ['USR-BP-TRUC-01', 'USR-BP-CHIHUY-01'],
-        assigneeNames: ['Đại úy Lê Minh Tuấn', 'Trung tá Nguyễn Văn Hải'],
-      },
-      {
-        id: `SHIFT-BP-P2-${todayStr}`,
-        shiftName: 'Ca trực Biên phòng Đảo Bé (00:00–23:59)',
-        date: todayStr,
-        dutyDate: todayStr,
-        shiftType: 'MORNING',
-        status: 'ACTIVE',
-        startTime: '00:00',
-        endTime: '23:59',
-        roleGroup: 'BIEN_PHONG',
-        portId: 'PORT-02',
-        assigneeIds: ['USR-BP-TRUC-02', 'USR-BP-CHIHUY-02'],
-        assigneeNames: ['Thượng úy Phạm Quốc Bảo', 'Thiếu tá Trần Đức Anh'],
-      },
-    ];
-  }
-
   public initializeStorage(forceReset = false): void {
     let savedVersion: string | null = null;
+    let savedCleanSlateVersion: string | null = null;
     try {
       savedVersion = localStorage.getItem(STORAGE_KEYS.DATA_VERSION);
+      savedCleanSlateVersion = localStorage.getItem(STORAGE_KEYS.CLEAN_SLATE_VERSION);
     } catch {}
 
-    const allSeedAccounts = [...DEFAULT_OPERATIONAL_ACCOUNTS, ...DEFAULT_BP_ACCOUNTS];
+    const rootAdmins = [...ROOT_ADMIN_ACCOUNTS];
     const shouldFullInit = forceReset || !localStorage.getItem(STORAGE_KEYS.TRIPS);
 
     if (shouldFullInit) {
       try {
         localStorage.setItem(STORAGE_KEYS.DATA_VERSION, CURRENT_DATA_VERSION);
-        localStorage.setItem(STORAGE_KEYS.VESSEL_CATALOG_VERSION, VESSEL_CATALOG_VERSION);
-        localStorage.setItem(STORAGE_KEYS.CAPTAIN_CATALOG_VERSION, CAPTAIN_CATALOG_VERSION);
-        localStorage.setItem(STORAGE_KEYS.TRIPS_CLEANUP_VERSION, TRIPS_CLEANUP_VERSION);
+        localStorage.setItem(STORAGE_KEYS.CLEAN_SLATE_VERSION, CLEAN_SLATE_VERSION);
       } catch {}
 
       this.setItem(STORAGE_KEYS.PORTS, DEFAULT_PORTS);
       this.setItem(STORAGE_KEYS.ROUTES, DEFAULT_ROUTES);
-      this.setItem(STORAGE_KEYS.VESSELS, DEFAULT_VESSELS.map((v) => ({ ...v })));
-      this.setItem(STORAGE_KEYS.CREW, buildCaptainsFromVessels(DEFAULT_VESSELS));
+      this.setItem(STORAGE_KEYS.VESSELS, []);
+      this.setItem(STORAGE_KEYS.CREW, []);
       this.setItem(STORAGE_KEYS.WEATHER, DEFAULT_CURRENT_WEATHER);
       this.setItem(STORAGE_KEYS.RULES, DEFAULT_RULES_CONFIG);
-      this.setItem(STORAGE_KEYS.SHIFTS, this.buildDefaultTodayShifts());
-      this.setItem(STORAGE_KEYS.USERS_LIST, allSeedAccounts);
+      this.setItem(STORAGE_KEYS.SHIFTS, []);
+      this.setItem(STORAGE_KEYS.USERS_LIST, rootAdmins);
       this.setItem(STORAGE_KEYS.ADMIN_CONFIG, DEFAULT_ADMIN_OPERATIONAL_CONFIG);
-      this.setItem(STORAGE_KEYS.TRIPS, buildFourCanonicalTrips(this.getPermitSignerConfig()));
+      this.setItem(STORAGE_KEYS.TRIPS, []);
       this.setItem(STORAGE_KEYS.BP_CONFIG, DEFAULT_BP_SYSTEM_CONFIG);
       this.setItem(STORAGE_KEYS.BP_DE_NGHI_DUNG, []);
       this.setItem(STORAGE_KEYS.BP_KIEM_SOAT, []);
@@ -399,10 +332,11 @@ class Repository {
       this.setItem(STORAGE_KEYS.KPI_EVENTS, []);
       this.setItem(STORAGE_KEYS.KPI_EXCLUSIONS, []);
       this.setItem(STORAGE_KEYS.KPI_WARNINGS, []);
+      this.setItem(STORAGE_KEYS.KPI_AUDIT_LOGS, []);
       this.setItem(STORAGE_KEYS.ORDER_CONFIG, {
         prefixYear: String(new Date().getFullYear()),
         defaultSuffix: 'LS-AB',
-        currentSequence: 2,
+        currentSequence: 0,
       });
       this.setItem(STORAGE_KEYS.INCOMING_CONFIG, {
         prefixYear: String(new Date().getFullYear()),
@@ -413,169 +347,70 @@ class Repository {
       return;
     }
 
-    // Nâng cấp không xóa dữ liệu đã có khi đổi version
-    if (savedVersion !== CURRENT_DATA_VERSION) {
-      try {
-        localStorage.setItem(STORAGE_KEYS.DATA_VERSION, CURRENT_DATA_VERSION);
-      } catch {}
-
-      this.setItem(STORAGE_KEYS.RULES, DEFAULT_RULES_CONFIG);
-      this.setItem(STORAGE_KEYS.KPI_CONFIG, DEFAULT_KPI_CONFIG);
-
-      const existingTrips = this.getItem<TripRecord[]>(STORAGE_KEYS.TRIPS, []);
-      const migratedTrips = existingTrips.map((t) => ({
-        ...t,
-        status: normalizeStatus(t.status),
-      }));
-      this.setItem(STORAGE_KEYS.TRIPS, migratedTrips);
-
-      const existingDeNghi = this.getItem<DeNghiDung[]>(STORAGE_KEYS.BP_DE_NGHI_DUNG, []);
-      const filteredDeNghi = existingDeNghi.map((d) => ({
-        ...d,
-        loai: 'dinh_chi_lenh' as BpStopType,
-      }));
-      this.setItem(STORAGE_KEYS.BP_DE_NGHI_DUNG, filteredDeNghi);
-    }
-
-    // Xóa danh sách tàu cũ và đồng bộ 11 tàu VR-SB Lý Sơn chuẩn (chạy 1 lần theo phiên bản danh mục)
-    let savedVesselCatalogVersion: string | null = null;
-    try {
-      savedVesselCatalogVersion = localStorage.getItem(STORAGE_KEYS.VESSEL_CATALOG_VERSION);
-    } catch {}
-    if (savedVesselCatalogVersion !== VESSEL_CATALOG_VERSION) {
-      this.setItem(STORAGE_KEYS.VESSELS, DEFAULT_VESSELS.map((v) => ({ ...v })));
-      try {
-        localStorage.setItem(STORAGE_KEYS.VESSEL_CATALOG_VERSION, VESSEL_CATALOG_VERSION);
-      } catch {}
-    }
-
-    // Xóa toàn bộ danh sách thuyền trưởng cũ và tạo mới theo 11 thuyền trưởng VR-SB chuẩn (chạy 1 lần theo phiên bản)
-    let savedCaptainCatalogVersion: string | null = null;
-    try {
-      savedCaptainCatalogVersion = localStorage.getItem(STORAGE_KEYS.CAPTAIN_CATALOG_VERSION);
-    } catch {}
-    if (savedCaptainCatalogVersion !== CAPTAIN_CATALOG_VERSION) {
-      const currentVessels = this.getItem<Vessel[]>(STORAGE_KEYS.VESSELS, DEFAULT_VESSELS);
-      const baseVessels = currentVessels.length > 0 ? currentVessels : DEFAULT_VESSELS.map((v) => ({ ...v }));
-      // Đồng bộ lại tên & SĐT thuyền trưởng trực tiếp trên từng tàu VR-SB tương ứng
-      const syncedVessels = baseVessels.map((v) => {
-        const official = OFFICIAL_VRSB_CAPTAINS.find(
-          (entry) =>
-            entry.vesselId === v.id ||
-            entry.vesselName.trim().toUpperCase() === v.name.trim().toUpperCase()
-        );
-        if (!official) return v;
-        return {
-          ...v,
-          captainName: official.captainName,
-          captainPhone: official.captainPhone,
-        };
-      });
-      this.setItem(STORAGE_KEYS.VESSELS, syncedVessels);
-
-      const existingCrew = this.getItem<CrewMember[]>(STORAGE_KEYS.CREW, []);
-      const isCaptainEntry = (c: CrewMember) =>
-        c.position === 'CAPTAIN' ||
-        (c.positionTitle || '').toLowerCase().includes('thuyền trưởng');
-      const nonCaptainCrew = existingCrew.filter((c) => !isCaptainEntry(c));
-      const rebuiltCaptains = buildCaptainsFromVessels(syncedVessels);
-      this.setItem(STORAGE_KEYS.CREW, [...rebuiltCaptains, ...nonCaptainCrew]);
-      // Đồng bộ lại tài khoản mẫu chủ tàu USR-07 (AN BÌNH 02) nếu còn tên cũ
-      const curUsers = this.getItem<UserAccount[]>(STORAGE_KEYS.USERS_LIST, []);
-      if (curUsers.some((u) => u.id === 'USR-07' && u.fullName === 'Nguyễn Văn Hùng')) {
-        this.setItem(
-          STORAGE_KEYS.USERS_LIST,
-          curUsers.map((u) =>
-            u.id === 'USR-07' && u.fullName === 'Nguyễn Văn Hùng'
-              ? { ...u, fullName: 'Võ Minh Thạch', phone: '0339002376' }
-              : u
-          )
-        );
-      }
-      try {
-        localStorage.setItem(STORAGE_KEYS.CAPTAIN_CATALOG_VERSION, CAPTAIN_CATALOG_VERSION);
-      } catch {}
-    }
-
-    // Bảo đảm tài khoản mẫu (kể cả pvantho@gmail.com và phân công bến) luôn có
-    const existingUsers = this.getItem<UserAccount[]>(STORAGE_KEYS.USERS_LIST, []);
-    const byId = new Map<string, UserAccount>();
-    existingUsers.forEach((u) => byId.set(u.id, u));
-    let usersChanged = false;
-    allSeedAccounts.forEach((seed) => {
-      const cur = byId.get(seed.id);
-      if (!cur) {
-        byId.set(seed.id, seed);
-        usersChanged = true;
-      } else {
-        let nextUser = cur;
-        if (!cur.assignedPortId && seed.assignedPortId) {
-          nextUser = { ...nextUser, assignedPortId: seed.assignedPortId };
-        }
-        if (seed.id === 'USR-02' && cur.fullName === 'Phạm Minh Đức') {
-          nextUser = { ...nextUser, fullName: DEFAULT_ORDER_SIGNER_NAME };
-        }
-        if (nextUser !== cur) {
-          byId.set(seed.id, nextUser);
-          usersChanged = true;
-        }
-      }
-    });
-    if (usersChanged) {
-      this.setItem(STORAGE_KEYS.USERS_LIST, Array.from(byId.values()));
-    }
-
-    // Dọn sạch toàn bộ hồ sơ mẫu / hồ sơ nháp cũ, chỉ giữ đúng 4 hồ sơ chuẩn 4 chặng (chạy 1 lần)
-    let savedTripsCleanupVersion: string | null = null;
-    try {
-      savedTripsCleanupVersion = localStorage.getItem(STORAGE_KEYS.TRIPS_CLEANUP_VERSION);
-    } catch {}
-    if (savedTripsCleanupVersion !== TRIPS_CLEANUP_VERSION) {
-      this.setItem(STORAGE_KEYS.TRIPS, buildFourCanonicalTrips(this.getPermitSignerConfig()));
+    // Xóa toàn bộ dữ liệu mẫu cũ (chạy 1 lần) để người dùng tự nhập liệu thực tế
+    if (savedCleanSlateVersion !== CLEAN_SLATE_VERSION) {
+      this.setItem(STORAGE_KEYS.VESSELS, []);
+      this.setItem(STORAGE_KEYS.CREW, []);
+      this.setItem(STORAGE_KEYS.TRIPS, []);
+      this.setItem(STORAGE_KEYS.SHIFTS, []);
       this.setItem(STORAGE_KEYS.INCOMING_DOSSIERS, []);
       this.setItem(STORAGE_KEYS.BP_DE_NGHI_DUNG, []);
       this.setItem(STORAGE_KEYS.BP_KIEM_SOAT, []);
+      this.setItem(STORAGE_KEYS.BP_ACCESS_LOGS, []);
+      this.setItem(STORAGE_KEYS.AUDIT_LOGS, []);
       this.setItem(STORAGE_KEYS.NOTIFICATIONS, []);
       this.setItem(STORAGE_KEYS.KPI_EVENTS, []);
       this.setItem(STORAGE_KEYS.KPI_EXCLUSIONS, []);
       this.setItem(STORAGE_KEYS.KPI_WARNINGS, []);
+      this.setItem(STORAGE_KEYS.KPI_AUDIT_LOGS, []);
+      this.setItem(STORAGE_KEYS.USERS_LIST, rootAdmins);
       this.setItem(STORAGE_KEYS.ORDER_CONFIG, {
         prefixYear: String(new Date().getFullYear()),
         defaultSuffix: 'LS-AB',
-        currentSequence: 2,
+        currentSequence: 0,
       });
+      this.setItem(STORAGE_KEYS.INCOMING_CONFIG, {
+        prefixYear: String(new Date().getFullYear()),
+        currentSequence: 0,
+      });
+      const existingAdminCfg = this.getItem<AdminOperationalConfig>(
+        STORAGE_KEYS.ADMIN_CONFIG,
+        DEFAULT_ADMIN_OPERATIONAL_CONFIG
+      );
+      if (existingAdminCfg.permitNextSequence === 106 || !existingAdminCfg.permitNextSequence) {
+        this.setItem(STORAGE_KEYS.ADMIN_CONFIG, {
+          ...existingAdminCfg,
+          permitNextSequence: 1,
+        });
+      }
       try {
-        localStorage.setItem(STORAGE_KEYS.TRIPS_CLEANUP_VERSION, TRIPS_CLEANUP_VERSION);
+        localStorage.setItem(STORAGE_KEYS.CLEAN_SLATE_VERSION, CLEAN_SLATE_VERSION);
+        localStorage.setItem(STORAGE_KEYS.DATA_VERSION, CURRENT_DATA_VERSION);
       } catch {}
+    } else if (savedVersion !== CURRENT_DATA_VERSION) {
+      try {
+        localStorage.setItem(STORAGE_KEYS.DATA_VERSION, CURRENT_DATA_VERSION);
+      } catch {}
+      this.setItem(STORAGE_KEYS.RULES, DEFAULT_RULES_CONFIG);
+      this.setItem(STORAGE_KEYS.KPI_CONFIG, DEFAULT_KPI_CONFIG);
     }
 
-    // Đồng bộ tên người ký lệnh mặc định theo cấu hình cho các hồ sơ đã lưu trước đó
-    const defaultSignerName = this.getPermitSignerConfig().name;
-    const storedTripsForSigner = this.getItem<TripRecord[]>(STORAGE_KEYS.TRIPS, []);
-    let tripsSignerUpdated = false;
-    const syncedSignerTrips = storedTripsForSigner.map((t) => {
-      const st = normalizeStatus(t.status);
-      const isIssued = [
-        'DA_CAP_PHEP',
-        'DA_XUAT_BEN',
-        'DA_CAP_BEN',
-        'TAM_GIU_BIEN_PHONG',
-        'HET_HIEU_LUC',
-        'THU_HOI',
-      ].includes(st);
-      const needsUpdate =
-        t.approvedByName === 'Phạm Minh Đức' ||
-        t.approvedByName === 'Lãnh đạo Sở Xây dựng' ||
-        (isIssued && !t.approvedByName);
-      if (!needsUpdate) return t;
-      tripsSignerUpdated = true;
-      return {
-        ...t,
-        approvedByName: defaultSignerName,
-      };
+    // Bảo đảm 2 tài khoản quản trị gốc luôn hiện diện
+    const existingUsers = this.getItem<UserAccount[]>(STORAGE_KEYS.USERS_LIST, []);
+    const byId = new Map<string, UserAccount>();
+    existingUsers.forEach((u) => {
+      if (LEGACY_SAMPLE_USER_IDS.has(u.id) && !u.email) return;
+      byId.set(u.id, u);
     });
-    if (tripsSignerUpdated) {
-      this.setItem(STORAGE_KEYS.TRIPS, syncedSignerTrips);
+    let usersChanged = byId.size !== existingUsers.length;
+    rootAdmins.forEach((seed) => {
+      if (!byId.has(seed.id)) {
+        byId.set(seed.id, seed);
+        usersChanged = true;
+      }
+    });
+    if (usersChanged) {
+      this.setItem(STORAGE_KEYS.USERS_LIST, Array.from(byId.values()));
     }
 
     // Bảo đảm quy tắc R1..R12 đủ
@@ -593,14 +428,7 @@ class Repository {
       this.setItem(STORAGE_KEYS.BP_CONFIG, DEFAULT_BP_SYSTEM_CONFIG);
     }
     if (!localStorage.getItem(STORAGE_KEYS.SHIFTS)) {
-      this.setItem(STORAGE_KEYS.SHIFTS, this.buildDefaultTodayShifts());
-    } else {
-      const existingShifts = this.getItem<DutyShift[]>(STORAGE_KEYS.SHIFTS, []);
-      const todayStr = new Date().toISOString().slice(0, 10);
-      if (existingShifts.length > 0 && !existingShifts.some((s) => (s.date || s.dutyDate) === todayStr)) {
-        // Bổ sung ca trực mặc định cho ngày hiện tại nếu dữ liệu cũ từ hôm trước
-        this.setItem(STORAGE_KEYS.SHIFTS, [...this.buildDefaultTodayShifts(), ...existingShifts]);
-      }
+      this.setItem(STORAGE_KEYS.SHIFTS, []);
     }
     if (!localStorage.getItem(STORAGE_KEYS.INCOMING_DOSSIERS)) {
       this.setItem(STORAGE_KEYS.INCOMING_DOSSIERS, []);
@@ -627,9 +455,9 @@ class Repository {
       userId: currentLoggedUser?.id || 'SYSTEM',
       userName: currentLoggedUser?.fullName || 'Quản trị viên',
       userRole: currentLoggedUser?.role || 'ADMIN',
-      action: 'KHÔI_PHỤC_DỮ_LIỆU_GỐC',
+      action: 'XÓA_TRẮNG_DỮ_LIỆU_HỆ_THỐNG',
       targetType: 'SYSTEM',
-      details: 'Đã đặt lại bộ nhớ cục bộ hệ thống về cấu hình chuẩn quy trình mới.',
+      details: 'Đã xóa toàn bộ dữ liệu mẫu và đặt lại hệ thống về trạng thái trống để tự nhập liệu.',
     });
     this.notifyListeners();
   }
@@ -646,14 +474,19 @@ class Repository {
 
   public getAllUsers(): UserAccount[] {
     const rawUsers = this.getItem<UserAccount[]>(STORAGE_KEYS.USERS_LIST, [
-      ...DEFAULT_OPERATIONAL_ACCOUNTS,
-      ...DEFAULT_BP_ACCOUNTS,
+      ...ROOT_ADMIN_ACCOUNTS,
     ]);
-    const existingIds = new Set(rawUsers.map((u) => u.id));
-    const seedAccounts = [...DEFAULT_OPERATIONAL_ACCOUNTS, ...DEFAULT_BP_ACCOUNTS];
-    const missing = seedAccounts.filter((mu) => !existingIds.has(mu.id));
-    const mergedUsers = missing.length > 0 ? [...rawUsers, ...missing] : rawUsers;
-    let needsSave = missing.length > 0;
+    const filteredUsers = rawUsers.filter((u) => {
+      const email = (u.email || '').trim().toLowerCase();
+      if (email === 'hanh.atgt@gmail.com') return false;
+      if (LEGACY_SAMPLE_USER_IDS.has(u.id) && !email) return false;
+      return true;
+    });
+    const removedLegacy = filteredUsers.length !== rawUsers.length;
+    const existingIds = new Set(filteredUsers.map((u) => u.id));
+    const missing = ROOT_ADMIN_ACCOUNTS.filter((mu) => !existingIds.has(mu.id));
+    const mergedUsers = missing.length > 0 ? [...filteredUsers, ...missing] : filteredUsers;
+    let needsSave = removedLegacy || missing.length > 0;
 
     const normalizedUsers = mergedUsers.map((u) => {
       const sanitizedDept = u.department ? this.sanitizeDepartmentName(u.department) : u.department;
@@ -786,7 +619,7 @@ class Repository {
       this.setItem(STORAGE_KEYS.USERS_LIST, users);
     } else {
       const isBootstrapSuperAdmin =
-        cleanEmail === 'pvantho@gmail.com' || cleanEmail === 'hanh.atgt@gmail.com';
+        cleanEmail === 'pvantho@gmail.com' || cleanEmail === 'hanh.atgtqn@gmail.com';
       const newRole: UserRole = isBootstrapSuperAdmin ? 'ADMIN' : googleProfile.role || 'CAPTAIN';
       let defaultDept = 'Tài khoản Google liên kết';
       if (newRole === 'CAPTAIN') defaultDept = 'Hợp tác xã Vận tải Thủy bộ Lý Sơn';
@@ -799,7 +632,7 @@ class Repository {
         id:
           cleanEmail === 'pvantho@gmail.com'
             ? 'USR-ADMIN-PVANTHO'
-            : cleanEmail === 'hanh.atgt@gmail.com'
+            : cleanEmail === 'hanh.atgtqn@gmail.com'
             ? 'USR-ADMIN-HANH'
             : `USR-GOOGLE-${Date.now().toString().slice(-4)}`,
         username: cleanEmail.split('@')[0],
@@ -993,7 +826,7 @@ class Repository {
     if (
       (user.username === 'admin' && user.id === 'USR-01') ||
       user.id === 'USR-01B' ||
-      normalizedEmail === 'hanh.atgt@gmail.com' ||
+      normalizedEmail === 'hanh.atgtqn@gmail.com' ||
       normalizedEmail === 'pvantho@gmail.com'
     ) {
       return { success: false, error: 'Không thể xóa tài khoản Quản trị hệ thống gốc.' };
@@ -1117,7 +950,9 @@ class Repository {
       typeof saved.adminContactEmail === 'string' && saved.adminContactEmail.trim()
         ? saved.adminContactEmail.trim()
         : DEFAULT_ADMIN_CONTACT_EMAIL;
-    const adminContactEmail = rawAdminContactEmail.replace(/pvtho@pdu\.edu\.vn/gi, 'hanh.atgt@gmail.com');
+    const adminContactEmail = rawAdminContactEmail
+      .replace(/pvtho@pdu\.edu\.vn/gi, 'hanh.atgtqn@gmail.com')
+      .replace(/hanh\.atgt@gmail\.com/gi, 'hanh.atgtqn@gmail.com');
     const adminContactName =
       typeof saved.adminContactName === 'string' && saved.adminContactName.trim()
         ? saved.adminContactName.trim()
@@ -1126,6 +961,37 @@ class Repository {
       typeof saved.adminContactPhone === 'string'
         ? saved.adminContactPhone.trim()
         : DEFAULT_ADMIN_CONTACT_PHONE;
+    const emailNotificationsEnabled = saved.emailNotificationsEnabled !== false;
+    const portDirectorEmails =
+      typeof saved.portDirectorEmails === 'string'
+        ? saved.portDirectorEmails.trim()
+        : DEFAULT_PORT_DIRECTOR_EMAILS;
+    const deptHeadEmails =
+      typeof saved.deptHeadEmails === 'string'
+        ? saved.deptHeadEmails.trim()
+        : DEFAULT_DEPT_HEAD_EMAILS;
+    const nextStageExtraEmails =
+      typeof saved.nextStageExtraEmails === 'string'
+        ? saved.nextStageExtraEmails.trim()
+        : '';
+    const permitAutoIncrement = saved.permitAutoIncrement !== false;
+    const rawPermitNextSeq = Number(
+      saved.permitNextSequence ?? DEFAULT_PERMIT_NEXT_SEQUENCE
+    );
+    const permitNextSequence = Number.isFinite(rawPermitNextSeq)
+      ? Math.max(1, Math.floor(rawPermitNextSeq))
+      : DEFAULT_PERMIT_NEXT_SEQUENCE;
+    const rawPermitSeqPadding = Number(
+      saved.permitSeqPadding ?? DEFAULT_PERMIT_SEQ_PADDING
+    );
+    const permitSeqPadding = Number.isFinite(rawPermitSeqPadding)
+      ? Math.min(6, Math.max(1, Math.floor(rawPermitSeqPadding)))
+      : DEFAULT_PERMIT_SEQ_PADDING;
+    const permitNumberPattern =
+      typeof saved.permitNumberPattern === 'string' && saved.permitNumberPattern.trim()
+        ? saved.permitNumberPattern.trim()
+        : DEFAULT_PERMIT_NUMBER_PATTERN;
+
     return {
       ...DEFAULT_ADMIN_OPERATIONAL_CONFIG,
       ...saved,
@@ -1136,6 +1002,14 @@ class Repository {
       adminContactEmail,
       adminContactName,
       adminContactPhone,
+      emailNotificationsEnabled,
+      portDirectorEmails,
+      deptHeadEmails,
+      nextStageExtraEmails,
+      permitAutoIncrement,
+      permitNextSequence,
+      permitSeqPadding,
+      permitNumberPattern,
       paginationPageSize: normalizedPageSize,
       bqlChecklistConfig:
         saved.bqlChecklistConfig && saved.bqlChecklistConfig.length > 0
@@ -1220,6 +1094,151 @@ class Repository {
     return { name, authority, title, location, fullTitle };
   }
 
+  public getPermitNumberingConfig(): {
+    autoIncrement: boolean;
+    nextSequence: number;
+    seqPadding: number;
+    pattern: string;
+  } {
+    const cfg = this.getAdminConfig();
+    return {
+      autoIncrement: cfg.permitAutoIncrement !== false,
+      nextSequence: Math.max(1, Math.floor(Number(cfg.permitNextSequence) || DEFAULT_PERMIT_NEXT_SEQUENCE)),
+      seqPadding: Math.min(6, Math.max(1, Math.floor(Number(cfg.permitSeqPadding) || DEFAULT_PERMIT_SEQ_PADDING))),
+      pattern: (cfg.permitNumberPattern || DEFAULT_PERMIT_NUMBER_PATTERN).trim() || DEFAULT_PERMIT_NUMBER_PATTERN,
+    };
+  }
+
+  public extractPermitSequenceNumber(orderNumber: string): number | null {
+    const trimmed = (orderNumber || '').trim();
+    if (!trimmed) return null;
+    const match = trimmed.match(/(\d+)/);
+    if (!match) return null;
+    const parsed = parseInt(match[1], 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  }
+
+  public formatPermitNumber(
+    sequence: number,
+    departurePortId?: string,
+    override?: { seqPadding?: number; pattern?: string; year?: number }
+  ): string {
+    const cfg = this.getPermitNumberingConfig();
+    const safeSeq = Math.max(1, Math.floor(Number(sequence) || cfg.nextSequence));
+    const pad = Math.min(
+      6,
+      Math.max(1, Math.floor(Number(override?.seqPadding ?? cfg.seqPadding) || DEFAULT_PERMIT_SEQ_PADDING))
+    );
+    const pattern =
+      (override?.pattern ?? cfg.pattern).trim() || DEFAULT_PERMIT_NUMBER_PATTERN;
+    const year = override?.year ?? new Date().getFullYear();
+    const route = departurePortId === 'PORT-02' ? 'AB-LS' : 'LS-AB';
+    const seqStr = String(safeSeq).padStart(pad, '0');
+
+    if (pattern.includes('{seq}')) {
+      return pattern
+        .replace(/\{seq\}/gi, seqStr)
+        .replace(/\{year\}/gi, String(year))
+        .replace(/\{route\}/gi, route);
+    }
+    return `${seqStr}/${year}/${route}`;
+  }
+
+  public getSuggestedNextPermitNumber(departurePortId?: string): string {
+    const cfg = this.getPermitNumberingConfig();
+    return this.formatPermitNumber(cfg.nextSequence, departurePortId);
+  }
+
+  public previewNextPermitNumberAfter(
+    currentOrderNumber: string,
+    departurePortId?: string,
+    autoIncrement?: boolean
+  ): { nextSequence: number; nextFormatted: string } {
+    const cfg = this.getPermitNumberingConfig();
+    const shouldInc = autoIncrement ?? cfg.autoIncrement;
+    const extracted = this.extractPermitSequenceNumber(currentOrderNumber);
+    const nextSequence = shouldInc
+      ? extracted !== null
+        ? extracted + 1
+        : cfg.nextSequence + 1
+      : cfg.nextSequence;
+    return {
+      nextSequence,
+      nextFormatted: this.formatPermitNumber(nextSequence, departurePortId),
+    };
+  }
+
+  public findDuplicatePermitTrip(orderNumber: string, excludeTripId?: string): TripRecord | undefined {
+    const normalizedTarget = (orderNumber || '').trim().toLowerCase();
+    if (!normalizedTarget) return undefined;
+    return this.getTrips().find(
+      (t) =>
+        t.id !== excludeTripId &&
+        typeof t.orderNumber === 'string' &&
+        t.orderNumber.trim().toLowerCase() === normalizedTarget &&
+        normalizeStatus(t.status) !== 'THU_HOI'
+    );
+  }
+
+  public savePermitNumberingConfig(
+    updates: Partial<{
+      autoIncrement: boolean;
+      nextSequence: number;
+      seqPadding: number;
+      pattern: string;
+    }>,
+    actor?: UserAccount
+  ): {
+    autoIncrement: boolean;
+    nextSequence: number;
+    seqPadding: number;
+    pattern: string;
+  } {
+    const current = this.getAdminConfig();
+    const currentNum = this.getPermitNumberingConfig();
+    const nextAuto =
+      updates.autoIncrement !== undefined ? Boolean(updates.autoIncrement) : currentNum.autoIncrement;
+    const nextSeq =
+      updates.nextSequence !== undefined
+        ? Math.max(1, Math.floor(Number(updates.nextSequence) || currentNum.nextSequence))
+        : currentNum.nextSequence;
+    const nextPad =
+      updates.seqPadding !== undefined
+        ? Math.min(6, Math.max(1, Math.floor(Number(updates.seqPadding) || currentNum.seqPadding)))
+        : currentNum.seqPadding;
+    const nextPattern =
+      typeof updates.pattern === 'string' && updates.pattern.trim()
+        ? updates.pattern.trim()
+        : currentNum.pattern;
+
+    const updatedConfig: AdminOperationalConfig = {
+      ...current,
+      permitAutoIncrement: nextAuto,
+      permitNextSequence: nextSeq,
+      permitSeqPadding: nextPad,
+      permitNumberPattern: nextPattern,
+    };
+    this.setItem(STORAGE_KEYS.ADMIN_CONFIG, updatedConfig);
+
+    if (actor) {
+      this.addAuditLog({
+        userId: actor.id,
+        userName: actor.fullName,
+        userRole: actor.role,
+        action: 'CẬP_NHẬT_SỐ_GIẤY_PHÉP_TỰ_ĐỘNG',
+        targetType: 'SYSTEM',
+        details: `Cấu hình số Giấy phép: tự động tăng=${nextAuto ? 'BẬT' : 'TẮT'}, số kế tiếp=${nextSeq}, đệm=${nextPad} số, mẫu="${nextPattern}".`,
+      });
+    }
+
+    return {
+      autoIncrement: nextAuto,
+      nextSequence: nextSeq,
+      seqPadding: nextPad,
+      pattern: nextPattern,
+    };
+  }
+
   public getPaginationPageSize(): number {
     return this.getAdminConfig().paginationPageSize || 15;
   }
@@ -1242,6 +1261,17 @@ class Repository {
       config.adminContactPhone !== undefined
         ? config.adminContactPhone.trim()
         : DEFAULT_ADMIN_CONTACT_PHONE;
+    const permitNextSequence = Math.max(
+      1,
+      Math.floor(Number(config.permitNextSequence) || DEFAULT_PERMIT_NEXT_SEQUENCE)
+    );
+    const permitSeqPadding = Math.min(
+      6,
+      Math.max(1, Math.floor(Number(config.permitSeqPadding) || DEFAULT_PERMIT_SEQ_PADDING))
+    );
+    const permitNumberPattern =
+      (config.permitNumberPattern || '').trim() || DEFAULT_PERMIT_NUMBER_PATTERN;
+
     const payload: AdminOperationalConfig = {
       ...config,
       permitSignerName,
@@ -1251,6 +1281,14 @@ class Repository {
       adminContactEmail,
       adminContactName,
       adminContactPhone,
+      emailNotificationsEnabled: config.emailNotificationsEnabled !== false,
+      portDirectorEmails: (config.portDirectorEmails || '').trim(),
+      deptHeadEmails: (config.deptHeadEmails ?? DEFAULT_DEPT_HEAD_EMAILS).trim(),
+      nextStageExtraEmails: (config.nextStageExtraEmails || '').trim(),
+      permitAutoIncrement: config.permitAutoIncrement !== false,
+      permitNextSequence,
+      permitSeqPadding,
+      permitNumberPattern,
       paginationPageSize: normalizedPageSize,
     };
     this.setItem(STORAGE_KEYS.ADMIN_CONFIG, payload);
@@ -2225,6 +2263,12 @@ class Repository {
     actor: UserAccount,
     now: Date = new Date()
   ): { success: boolean; trip?: TripRecord; ruleResults?: RuleCheckResult[]; error?: string } {
+    if (!['CAPTAIN', 'ADMIN'].includes(actor.role)) {
+      return {
+        success: false,
+        error: 'Tài khoản của bạn không có quyền khai và nộp hồ sơ thay Chủ tàu/Thuyền trưởng.',
+      };
+    }
     const existing = tripInput.id ? this.getTripById(tripInput.id) : undefined;
     const mergedInput: TripRecord = {
       ...(existing || {}),
@@ -2355,6 +2399,18 @@ class Repository {
         saved.id
       );
     }
+
+    // Đồng thời gửi thông báo trên ứng dụng cho Trưởng phòng An toàn giao thông theo dõi hồ sơ mới
+    this.notifyShiftOrPortUsers(
+      'DEPT_HEAD',
+      undefined,
+      prevStatus === 'TRA_CHU_TAU'
+        ? `Hồ sơ nộp lại: ${saved.tripNumber} (${saved.vesselName})`
+        : `Hồ sơ mới: ${saved.tripNumber} (${saved.vesselName})`,
+      `Tàu ${saved.vesselName} (${saved.vesselRegNumber}) tuyến ${saved.routeName} vừa nộp hồ sơ rời ${saved.departurePortName}.`,
+      'INFO',
+      saved.id
+    );
 
     this.addAuditLog({
       userId: actor.id,
@@ -3340,6 +3396,7 @@ class Repository {
       pdfName: string;
       serverPath?: string;
       signerName?: string;
+      autoIncrementNext?: boolean;
     },
     now: Date = new Date()
   ): { success: boolean; trip?: TripRecord; error?: string } {
@@ -3410,6 +3467,21 @@ class Repository {
 
     const saved = this.saveTrip(trip);
 
+    // Tự động tăng số thứ tự Giấy phép cho lần cấp tiếp theo dựa trên số vừa phát hành
+    const numberingCfg = this.getPermitNumberingConfig();
+    const shouldAutoIncrement =
+      params.autoIncrementNext !== undefined ? params.autoIncrementNext : numberingCfg.autoIncrement;
+    if (shouldAutoIncrement) {
+      const extractedSeq = this.extractPermitSequenceNumber(orderNumber);
+      const nextSequence =
+        extractedSeq !== null ? extractedSeq + 1 : numberingCfg.nextSequence + 1;
+      const currentAdminCfg = this.getAdminConfig();
+      this.setItem(STORAGE_KEYS.ADMIN_CONFIG, {
+        ...currentAdminCfg,
+        permitNextSequence: nextSequence,
+      });
+    }
+
     this.getCaptainRecipientIdsForTrip(saved).forEach((cid) => {
       this.addNotification({
         recipientUserId: cid,
@@ -3449,6 +3521,82 @@ class Repository {
       beforeValue: st,
       afterValue: 'DA_CAP_PHEP',
       details: `Tải Giấy phép ${orderNumber} (${params.pdfName}) lên hệ thống cho hồ sơ ${saved.tripNumber}.`,
+    });
+
+    return { success: true, trip: saved };
+  }
+
+  public updateIssuedPermitOrderNumber(
+    tripId: string,
+    actor: UserAccount,
+    newOrderNumber: string,
+    syncNextSequence = true
+  ): { success: boolean; trip?: TripRecord; error?: string } {
+    const trip = this.getTripById(tripId);
+    if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
+
+    if (!['OFFICER', 'ADMIN', 'DEPT_HEAD'].includes(actor.role)) {
+      return { success: false, error: 'Bạn không có quyền chỉnh sửa Số Giấy phép.' };
+    }
+
+    const st = normalizeStatus(trip.status);
+    if (!['DA_CAP_PHEP', 'TAM_GIU_BIEN_PHONG'].includes(st)) {
+      return {
+        success: false,
+        error: 'Chỉ được điều chỉnh Số Giấy phép cho hồ sơ đã cấp phép trước khi tàu xuất bến.',
+      };
+    }
+
+    const trimmed = (newOrderNumber || '').trim();
+    if (!trimmed) {
+      return { success: false, error: 'Vui lòng nhập Số Giấy phép hợp lệ.' };
+    }
+
+    const prevOrderNumber = trip.orderNumber || '';
+    if (trimmed === prevOrderNumber) {
+      return { success: true, trip };
+    }
+
+    const nowIso = new Date().toISOString();
+    trip.orderNumber = trimmed;
+    trip.qrPayloadUrl = `/#/xac-thuc-lenh/${encodeURIComponent(trimmed)}`;
+    trip.statusLogs = [
+      ...(trip.statusLogs || []),
+      {
+        fromStatus: st,
+        toStatus: st,
+        changedAt: nowIso,
+        changedById: actor.id,
+        changedByName: actor.fullName,
+        reason: `Điều chỉnh Số Giấy phép từ "${prevOrderNumber || 'trống'}" thành "${trimmed}".`,
+      },
+    ];
+
+    const saved = this.saveTrip(trip);
+
+    if (syncNextSequence) {
+      const extracted = this.extractPermitSequenceNumber(trimmed);
+      if (extracted !== null) {
+        const currentAdminCfg = this.getAdminConfig();
+        this.setItem(STORAGE_KEYS.ADMIN_CONFIG, {
+          ...currentAdminCfg,
+          permitNextSequence: extracted + 1,
+        });
+      }
+    }
+
+    this.addAuditLog({
+      userId: actor.id,
+      userName: actor.fullName,
+      userRole: actor.role,
+      action: 'CHỈNH_SỬA_SỐ_GIẤY_PHÉP',
+      targetId: saved.id,
+      targetType: 'TRIP',
+      beforeValue: prevOrderNumber,
+      afterValue: trimmed,
+      details: `Điều chỉnh Số Giấy phép hồ sơ ${saved.tripNumber}: ${prevOrderNumber || '(trống)'} → ${trimmed}${
+        syncNextSequence ? ' (cập nhật bộ đếm tự động tăng cho lần cấp sau).' : '.'
+      }`,
     });
 
     return { success: true, trip: saved };
@@ -4286,11 +4434,31 @@ class Repository {
       (c.positionTitle || '').toLowerCase().includes('thuyền trưởng');
     const removedCount = currentCrew.filter(isCaptainEntry).length;
     const nonCaptainCrew = currentCrew.filter((c) => !isCaptainEntry(c));
-    const rebuiltCaptains = buildCaptainsFromVessels(vessels);
+
+    const seenNames = new Set<string>();
+    const rebuiltCaptains: CrewMember[] = [];
+    for (const v of vessels) {
+      const capName = (v.captainName || '').trim();
+      if (!capName) continue;
+      const key = capName.toLowerCase();
+      if (seenNames.has(key)) continue;
+      seenNames.add(key);
+      rebuiltCaptains.push({
+        id: `CREW-CAP-${v.id}`,
+        fullName: capName,
+        position: 'CAPTAIN',
+        positionTitle: 'Thuyền trưởng',
+        phone: (v.captainPhone || '').trim(),
+        citizenId: '',
+        certNumber: '',
+        certType: 'GCNKNCM Thuyền trưởng',
+        certExpireDate: '',
+        assignedVesselId: v.id,
+        status: 'ACTIVE',
+      });
+    }
+
     this.setItem(STORAGE_KEYS.CREW, [...rebuiltCaptains, ...nonCaptainCrew]);
-    try {
-      localStorage.setItem(STORAGE_KEYS.CAPTAIN_CATALOG_VERSION, CAPTAIN_CATALOG_VERSION);
-    } catch {}
     if (actor) {
       this.addAuditLog({
         userId: actor.id,
@@ -4299,7 +4467,7 @@ class Repository {
         action: 'DONG_BO_THUYEN_TRUONG_TU_DS_TAU',
         targetType: 'SYSTEM',
         targetId: 'CREW_CAPTAINS',
-        details: `${actor.fullName} đã xóa ${removedCount} thuyền trưởng cũ và cập nhật mới ${rebuiltCaptains.length} thuyền trưởng từ danh sách phương tiện VR-SB.`,
+        details: `${actor.fullName} đã đồng bộ ${rebuiltCaptains.length} thuyền trưởng từ danh sách phương tiện hiện có (thay thế ${removedCount} bản ghi cũ).`,
       });
     }
     this.emitUserMutation();

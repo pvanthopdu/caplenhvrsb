@@ -469,7 +469,12 @@ export default function App() {
     if (currentUser?.role === 'CAPTAIN' && targetPage === 'dashboard') {
       targetPage = 'trips';
     }
-    if (currentUser?.role === 'BP_TRUC') {
+    if (currentUser?.role === 'PORT_STAFF') {
+      const allowedPortStaff = ['port-inspect', 'guide', 'public-verify'];
+      if (!allowedPortStaff.includes(targetPage)) {
+        targetPage = 'port-inspect';
+      }
+    } else if (currentUser?.role === 'BP_TRUC') {
       const allowedTruc = ['bp-daily-trips', 'bp-qr-verify', 'bp-sea-monitor', 'weather', 'duty-schedule', 'guide', 'public-verify'];
       if (!allowedTruc.includes(targetPage)) targetPage = 'bp-daily-trips';
     } else if (currentUser?.role === 'BP_CHIHUY') {
@@ -731,6 +736,18 @@ export default function App() {
 
         <main className="flex-1 p-3 sm:p-5 lg:p-6 pb-24 sm:pb-24 min-w-0 w-full overflow-x-clip transition-all duration-300">
           <Suspense fallback={<PageLoadingFallback />}>
+          {activeSessionUser.role === 'PORT_STAFF' ? (
+            currentPage === 'guide' ? (
+              <HelpGuidePage />
+            ) : (
+              <PortInspectionPage
+                currentUser={activeSessionUser}
+                initialTripId={selectedTripId}
+                onNavigate={handleNavigate}
+              />
+            )
+          ) : (
+          <>
           {currentPage === 'bp-daily-trips' && (
             <BpDailyTripsPage currentUser={activeSessionUser} initialTripId={selectedTripId} />
           )}
@@ -888,6 +905,8 @@ export default function App() {
           {currentPage === 'guide' && (
             <HelpGuidePage />
           )}
+          </>
+          )}
           </Suspense>
         </main>
       </div>
@@ -1027,6 +1046,8 @@ export default function App() {
           setNotiDrawerOpen(false);
           if (activeSessionUser.role === 'BP_TRUC' || activeSessionUser.role === 'BP_CHIHUY') {
             handleNavigate('bp-daily-trips', id);
+          } else if (activeSessionUser.role === 'PORT_STAFF') {
+            handleNavigate('port-inspect', id);
           } else {
             handleNavigate('trip-detail', id);
           }

@@ -735,19 +735,19 @@ export const OfficialFormsModal: React.FC<OfficialFormsModalProps> = ({
                   </div>
                   <div>
                     <span className="text-slate-500">Tên chủ phương tiện:</span>{' '}
-                    <strong className="text-slate-900">{vessel?.ownerName || 'Hợp tác xã Vận tải Thủy bộ Lý Sơn'}</strong>
+                    <strong className="text-slate-900">{vessel?.ownerName || '---'}</strong>
                   </div>
                   <div>
                     <span className="text-slate-500">Địa chỉ chủ tàu:</span>{' '}
-                    <span className="text-slate-800">{vessel?.ownerAddress || 'Huyện Lý Sơn, tỉnh Quảng Ngãi'}</span>
+                    <span className="text-slate-800">{vessel?.ownerAddress || '---'}</span>
                   </div>
                   <div>
                     <span className="text-slate-500">Tên thuyền trưởng:</span>{' '}
-                    <strong className="text-slate-900">{trip.captainName || 'Nguyễn Văn Hùng'}</strong>
+                    <strong className="text-slate-900">{trip.captainName || '---'}</strong>
                   </div>
                   <div>
                     <span className="text-slate-500">Số GCNKNCM:</span>{' '}
-                    <strong className="text-slate-900">{trip.captainCertNo || 'TT-VRSB-00821'}</strong>
+                    <strong className="text-slate-900">{trip.captainCertNo || '---'}</strong>
                   </div>
                   <div>
                     <span className="text-slate-500">Tuyến vận tải:</span>{' '}
@@ -797,18 +797,18 @@ export const OfficialFormsModal: React.FC<OfficialFormsModalProps> = ({
                               {p.isForeigner && <span className="ml-1 text-[9px] font-semibold text-purple-700 bg-purple-100 px-1 rounded">Nước ngoài</span>}
                             </td>
                             <td className="p-1.5 border-r border-slate-800 text-center font-semibold">
-                              {p.birthYear} ({2026 - p.birthYear} tuổi)
+                              {p.birthDate || (p.birthYear > 0 ? p.birthYear : '—')}
                             </td>
                             <td className="p-1.5 border-r border-slate-800 text-center">
                               {p.gender === 'NAM' ? 'Nam' : p.gender === 'NU' ? 'Nữ' : 'Khác'}
                             </td>
                             <td className="p-1.5 border-r border-slate-800 text-center">{p.nationality || 'Việt Nam'}</td>
-                            <td className="p-1.5 border-r border-slate-800 text-[11px] truncate max-w-[120px]">{p.address}</td>
+                            <td className="p-1.5 border-r border-slate-800 text-[11px] truncate max-w-[120px]">{p.address || '—'}</td>
                             <td className="p-1.5 border-r border-slate-800 font-mono text-[11px]">
-                              {showFullId ? p.phone : maskPhone(p.phone)}
+                              {p.phone ? (showFullId ? p.phone : maskPhone(p.phone)) : '—'}
                             </td>
                             <td className="p-1.5 border-r border-slate-800 font-mono text-[11px] font-bold">
-                              {showFullId ? p.idNumber : maskIdNumber(p.idNumber)}
+                              {p.idNumber ? (showFullId ? p.idNumber : maskIdNumber(p.idNumber)) : '—'}
                             </td>
                             <td className="p-1.5 text-[11px] text-slate-600">{p.notes || '-'}</td>
                           </tr>

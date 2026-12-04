@@ -102,7 +102,7 @@ SHARED_BUCKETS.forEach((b) => {
   });
 });
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const WRITE_DEBOUNCE_MS = 220;
 const MAX_INLINE_DATA_URL_CHARS = 80_000;
 const MAX_QR_IMAGE_CHARS = 240_000;
@@ -396,8 +396,32 @@ class FirestoreSyncService {
           this.bucketExistsMap.set(bucket.id, true);
           const payload = snap.data() as Record<string, any>;
           const remoteRev = Number(payload?.revision || 0);
+          const remoteSchemaVersion = Number(payload?.schemaVersion || 1);
           if (Number.isFinite(remoteRev) && remoteRev > (this.bucketRevisionMap.get(bucket.id) || 0)) {
             this.bucketRevisionMap.set(bucket.id, remoteRev);
+          }
+
+          // Ignore stale schemaVersion < SCHEMA_VERSION sample data and upgrade Firestore to clean slate
+          if (remoteSchemaVersion < SCHEMA_VERSION) {
+            if (bucket.id === 'config' && payload?.data && typeof payload.data === 'object') {
+              const cfgData = { ...(payload.data as Record<string, unknown>) };
+              if (
+                cfgData.adminConfig &&
+                typeof cfgData.adminConfig === 'object' &&
+                (cfgData.adminConfig as Record<string, unknown>).permitNextSequence === 106
+              ) {
+                cfgData.adminConfig = {
+                  ...(cfgData.adminConfig as Record<string, unknown>),
+                  permitNextSequence: 1,
+                };
+              }
+              this.applyBucketSnapshot(bucket.id, cfgData);
+            }
+            if (this.canWriteBucket(bucket.id)) {
+              void this.pushBucketToFirestore(bucket.id);
+            }
+            this.pendingDirtyBeforeHydration.delete(bucket.id);
+            return;
           }
 
           // Ignore our own local optimistic write or echo of the exact writeId we just sent
@@ -423,6 +447,14 @@ class FirestoreSyncService {
       );
 
       this.unsubscribers.push(unsub);
+    }
+  }
+
+  public async forcePushAllWritableBuckets(): Promise<void> {
+    for (const bucket of SHARED_BUCKETS) {
+      if (this.canWriteBucket(bucket.id)) {
+        await this.pushBucketToFirestore(bucket.id);
+      }
     }
   }
 

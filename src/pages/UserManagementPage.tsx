@@ -109,7 +109,7 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
     };
   }, [currentUser.email, currentUser.uid, currentUser.id, superAdminLabel]);
 
-  // Tự động đồng nhất 2 tài khoản Quản trị gốc (hanh.atgt@gmail.com & pvantho@gmail.com) trên Firestore
+  // Tự động đồng nhất 2 tài khoản Quản trị gốc (hanh.atgtqn@gmail.com & pvantho@gmail.com) và dọn tài khoản cũ trên Firestore
   useEffect(() => {
     if (!isSuperAdmin || loadingUsers || !invitesLoaded || hasSyncedSuperAdminsRef.current) {
       return;

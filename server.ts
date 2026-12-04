@@ -20,6 +20,7 @@ import {
   verifyFirebaseIdToken,
 } from './server/sessionService.ts';
 import { DossierStorageService, resolveDossierStorageRoot } from './server/dossierStorageService.ts';
+import { EmailNotificationService } from './server/emailNotificationService.ts';
 
 dotenv.config();
 
@@ -27,7 +28,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const SUPER_ADMIN_EMAILS = new Set([
-  'hanh.atgt@gmail.com',
+  'hanh.atgtqn@gmail.com',
   'pvantho@gmail.com',
 ]);
 
@@ -148,6 +149,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     windowMs: 5 * 60 * 1000,
     maxRequests: 20,
     message: 'Quá nhiều yêu cầu cập nhật cấu hình quản trị. Vui lòng thử lại sau.',
+  });
+  const emailDispatchRateLimiter = createRateLimiter({
+    windowMs: 5 * 60 * 1000,
+    maxRequests: 30,
+    message: 'Hệ thống thông báo email đang xử lý quá nhiều yêu cầu. Vui lòng thử lại sau.',
   });
 
   // Health check endpoint (không gia hạn session)
@@ -628,7 +634,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   const adminContactFilePath = path.join(systemConfigDir, 'admin-contact.json');
   const legacyAdminContactFilePath = path.join(legacySystemConfigDir, 'admin-contact.json');
   const DEFAULT_SERVER_ADMIN_CONTACT = {
-    email: 'hanh.atgt@gmail.com, pvantho@gmail.com',
+    email: 'hanh.atgtqn@gmail.com, pvantho@gmail.com',
     name: 'Phòng An toàn giao thông — Sở Xây dựng tỉnh Quảng Ngãi',
     phone: '0914 000 001',
   };
@@ -650,8 +656,12 @@ export async function createApp(options: CreateAppOptions = {}) {
           updatedAt?: string;
         };
         if (typeof parsed.email === 'string' && parsed.email.trim()) {
+          const normalizedContactEmail = parsed.email
+            .trim()
+            .replace(/pvtho@pdu\.edu\.vn/gi, 'hanh.atgtqn@gmail.com')
+            .replace(/hanh\.atgt@gmail\.com/gi, 'hanh.atgtqn@gmail.com');
           return {
-            email: parsed.email.trim(),
+            email: normalizedContactEmail,
             name:
               typeof parsed.name === 'string' && parsed.name.trim()
                 ? parsed.name.trim()
@@ -728,6 +738,184 @@ export async function createApp(options: CreateAppOptions = {}) {
         return res.status(500).json({
           success: false,
           error: err?.message || 'Không thể lưu cấu hình email quản trị trên máy chủ.',
+        });
+      }
+    }
+  );
+
+  // =========================================================================
+  // CẤU HÌNH & GỬI EMAIL THÔNG BÁO TỰ ĐỘNG KHI CÓ HỒ SƠ MỚI
+  // (Giám đốc Ban Quản lý cảng, Trưởng phòng ATGT & Nhóm xử lý tiếp theo)
+  // =========================================================================
+  const emailNotificationService = new EmailNotificationService(systemConfigDir);
+
+  app.use('/api/notifications', (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  app.get(
+    '/api/system/email-notification-config',
+    requireActiveSession,
+    (req: Request, res: Response) => {
+      try {
+        const callerEmail = String((req as any).authSession?.email || '').trim().toLowerCase();
+        const isSuperAdmin = SUPER_ADMIN_EMAILS.has(callerEmail);
+        const status = emailNotificationService.getStatusAndConfig();
+        return res.json({
+          success: true,
+          config: status.config,
+          smtpConfigured: status.smtpConfigured,
+          smtpHost: isSuperAdmin ? status.smtpHost : '',
+          smtpFrom: isSuperAdmin ? status.smtpFrom : '',
+          recentLogs: isSuperAdmin ? status.recentLogs : [],
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || 'Không thể đọc cấu hình email thông báo.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/system/email-notification-config',
+    adminConfigRateLimiter,
+    requireActiveSession,
+    requireMutationCsrfCheck,
+    (req: Request, res: Response) => {
+      try {
+        const callerEmail = String((req as any).authSession?.email || '').trim().toLowerCase();
+        if (!SUPER_ADMIN_EMAILS.has(callerEmail)) {
+          return res.status(403).json({
+            success: false,
+            error: 'FORBIDDEN',
+            message: 'Chỉ tài khoản Quản trị hệ thống mới được phép cập nhật cấu hình email thông báo.',
+          });
+        }
+        const saved = emailNotificationService.saveConfig(
+          {
+            enabled: req.body?.enabled !== false,
+            portDirectorEmails:
+              typeof req.body?.portDirectorEmails === 'string' ? req.body.portDirectorEmails : '',
+            deptHeadEmails:
+              typeof req.body?.deptHeadEmails === 'string' ? req.body.deptHeadEmails : '',
+            nextStageExtraEmails:
+              typeof req.body?.nextStageExtraEmails === 'string'
+                ? req.body.nextStageExtraEmails
+                : '',
+          },
+          callerEmail
+        );
+        return res.json({ success: true, config: saved });
+      } catch (err: any) {
+        return res.status(400).json({
+          success: false,
+          error: 'INVALID_EMAIL_NOTIFICATION_CONFIG',
+          message: err?.message || 'Cấu hình danh sách email thông báo không hợp lệ.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/system/email-notification-test',
+    adminConfigRateLimiter,
+    requireActiveSession,
+    requireMutationCsrfCheck,
+    async (req: Request, res: Response) => {
+      try {
+        const callerEmail = String((req as any).authSession?.email || '').trim().toLowerCase();
+        if (!SUPER_ADMIN_EMAILS.has(callerEmail)) {
+          return res.status(403).json({
+            success: false,
+            error: 'FORBIDDEN',
+            message: 'Chỉ tài khoản Quản trị hệ thống mới được phép gửi email kiểm tra.',
+          });
+        }
+        const rawTargets = Array.isArray(req.body?.targetEmails) ? req.body.targetEmails : [];
+        const log = await emailNotificationService.sendTestEmail(rawTargets, callerEmail);
+        return res.json({
+          success: log.status === 'SENT',
+          log,
+          message:
+            log.status === 'SENT'
+              ? `Đã gửi email kiểm tra thành công đến ${log.recipients.join(', ')}.`
+              : log.error || 'Chưa gửi được email kiểm tra.',
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          message: err?.message || 'Lỗi khi gửi email kiểm tra.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/notifications/dossier-email',
+    emailDispatchRateLimiter,
+    requireActiveSession,
+    requireMutationCsrfCheck,
+    async (req: Request, res: Response) => {
+      try {
+        const callerEmail = String((req as any).authSession?.email || '').trim().toLowerCase();
+        const tripNumber = typeof req.body?.tripNumber === 'string' ? req.body.tripNumber.trim() : '';
+        const stageRaw = typeof req.body?.stage === 'string' ? req.body.stage.trim() : '';
+        const allowedStages = new Set([
+          'NEW_DOSSIER_TO_PORT',
+          'PORT_APPROVED_TO_DEPT',
+          'RESUBMITTED_TO_DEPT',
+          'PORT_RETURNED_TO_CAPTAIN',
+          'PORT_REJECTED_TO_CAPTAIN',
+        ]);
+        if (!tripNumber || !allowedStages.has(stageRaw)) {
+          return res.status(400).json({
+            success: false,
+            error: 'INVALID_PAYLOAD',
+            message: 'Thiếu mã hồ sơ hoặc bước xử lý không hợp lệ.',
+          });
+        }
+
+        const log = await emailNotificationService.sendDossierNotification({
+          tripNumber,
+          vesselName: String(req.body?.vesselName || ''),
+          vesselRegNumber: String(req.body?.vesselRegNumber || ''),
+          routeName: String(req.body?.routeName || ''),
+          departurePortName: String(req.body?.departurePortName || ''),
+          arrivalPortName: String(req.body?.arrivalPortName || ''),
+          scheduledDepartureTime: String(req.body?.scheduledDepartureTime || ''),
+          passengerCount: Number(req.body?.passengerCount) || 0,
+          cargoTons: Number(req.body?.cargoTons) || 0,
+          captainName: String(req.body?.captainName || ''),
+          declarantName: String(req.body?.declarantName || ''),
+          stage: stageRaw as
+            | 'NEW_DOSSIER_TO_PORT'
+            | 'PORT_APPROVED_TO_DEPT'
+            | 'RESUBMITTED_TO_DEPT'
+            | 'PORT_RETURNED_TO_CAPTAIN'
+            | 'PORT_REJECTED_TO_CAPTAIN',
+          isResubmission: Boolean(req.body?.isResubmission),
+          noticeNumber: typeof req.body?.noticeNumber === 'string' ? req.body.noticeNumber : undefined,
+          returnReason: typeof req.body?.returnReason === 'string' ? req.body.returnReason : undefined,
+          returnScopeLabel:
+            typeof req.body?.returnScopeLabel === 'string' ? req.body.returnScopeLabel : undefined,
+          inspectorName:
+            typeof req.body?.inspectorName === 'string' ? req.body.inspectorName : undefined,
+          extraRecipients: Array.isArray(req.body?.extraRecipients) ? req.body.extraRecipients : [],
+          triggeredByEmail: callerEmail,
+          appUrl: typeof req.body?.appUrl === 'string' ? req.body.appUrl : undefined,
+        });
+
+        return res.json({
+          success: log.status === 'SENT' || log.status === 'PENDING_SMTP_CONFIG' || log.status === 'SKIPPED_DISABLED',
+          log,
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          message: err?.message || 'Không thể xử lý gửi email thông báo hồ sơ.',
         });
       }
     }

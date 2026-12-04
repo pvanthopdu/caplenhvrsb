@@ -29,7 +29,7 @@ service cloud.firestore {
 
     // Super Admins bootstrapped directly by verified Gmail identity
     function isBootstrapAdmin() {
-      return isSignedIn() && request.auth.token.email.lower() in ['hanh.atgt@gmail.com', 'pvantho@gmail.com'];
+      return isSignedIn() && request.auth.token.email.lower() in ['hanh.atgtqn@gmail.com', 'pvantho@gmail.com'];
     }
 
     // Admin check (for single-document get/create/update/delete; never inside allow list)
@@ -251,7 +251,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          !(existing().email.lower() in ['hanh.atgt@gmail.com', 'pvantho@gmail.com']) ||
+          !(existing().email.lower() in ['hanh.atgtqn@gmail.com', 'pvantho@gmail.com']) ||
           (incoming().role == 'ADMIN' && incoming().status == 'ACTIVE')
         )
         && (
@@ -284,7 +284,7 @@ service cloud.firestore {
       allow delete: if isValidId(userId)
         && isAdmin()
         && userId != request.auth.uid
-        && !(existing().email.lower() in ['hanh.atgt@gmail.com', 'pvantho@gmail.com']);
+        && !(existing().email.lower() in ['hanh.atgtqn@gmail.com', 'pvantho@gmail.com']);
     }
 
     match /gmail_invites/{inviteId} {
