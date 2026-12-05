@@ -13,11 +13,7 @@ import {
   normalizeStatus,
 } from '../types';
 import { repository } from '../services/repository';
-import {
-  collectCaptainRecipientEmails,
-  dispatchNewDossierEmailNotification,
-  dispatchPortReturnEmailNotification,
-} from '../services/emailNotificationService';
+import { dispatchNewDossierEmailNotification } from '../services/emailNotificationService';
 import { getUserAssignedPortId } from '../utils/userPermissions';
 import {
   formatDateTime,
@@ -35,7 +31,6 @@ import { DocumentPreviewModal, PreviewMetadataItem } from '../components/Documen
 import {
   ClipboardCheck,
   CheckCircle2,
-  XCircle,
   Camera,
   AlertTriangle,
   Eye,
@@ -51,7 +46,6 @@ import {
   FileCheck2,
   Upload,
   Trash2,
-  ImagePlus,
   ZoomIn,
   Clock,
   Receipt,
@@ -60,8 +54,6 @@ import {
   ArrowLeft,
   ArrowRight,
   Search,
-  Mail,
-  Loader2,
   MapPin,
   Users,
 } from 'lucide-react';
@@ -412,15 +404,12 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
   const [permissionNotice, setPermissionNotice] = useState<string | null>(null);
   const [actionSuccessMsg, setActionSuccessMsg] = useState<string | null>(null);
 
-  // Modal Trả Chủ tàu
+  // Modal Trả lại cho chủ tàu
   const [showReturnCaptainModal, setShowReturnCaptainModal] = useState<boolean>(false);
   const [returnScope, setReturnScope] = useState<ReturnScope>('bo_sung_chung_tu');
   const [returnReasonText, setReturnReasonText] = useState<string>('');
-  const [returnExtraEmails, setReturnExtraEmails] = useState<string>('');
+  const [returnModalError, setReturnModalError] = useState<string | null>(null);
   const [isSubmittingReturn, setIsSubmittingReturn] = useState<boolean>(false);
-
-  // Modal Không chấp thuận (Đóng hồ sơ)
-  const [showRejectCloseModal, setShowRejectCloseModal] = useState<boolean>(false);
 
   // Ảnh chụp hiện trường tại cầu bến (có thể tải lên, xóa, xem phóng to)
   const [photos, setPhotos] = useState<string[]>(DEFAULT_INSPECTION_PHOTOS);
@@ -546,16 +535,11 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
     setPermissionNotice(null);
   }, [selectedTripId]);
 
-  const detectedCaptainEmails = useMemo(
-    () => (selectedTrip ? collectCaptainRecipientEmails(selectedTrip) : []),
-    [selectedTrip]
-  );
-
   const handleOpenProcessTrip = (tripId: string) => {
     setPermissionNotice(null);
     setActionSuccessMsg(null);
     setReturnReasonText('');
-    setReturnExtraEmails('');
+    setReturnModalError(null);
     setSelectedTripId(tripId);
     setViewMode('DETAIL');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -564,7 +548,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
   const handleBackToList = () => {
     setPermissionNotice(null);
     setShowReturnCaptainModal(false);
-    setShowRejectCloseModal(false);
+    setReturnModalError(null);
     setViewMode('LIST');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -728,7 +712,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 value={listSearch}
                 onChange={(e) => setListSearch(e.target.value)}
                 placeholder="Tìm mã hồ sơ, tên tàu, số ĐK, thuyền trưởng..."
-                className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                className="w-full pl-9 pr-3 py-2 text-xs bg-white text-slate-900 placeholder:text-slate-400 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
               />
             </div>
           </div>
@@ -752,7 +736,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr className="bg-slate-50/90 border-b border-slate-200 text-[11px] font-extrabold uppercase text-slate-600">
+                  <tr className="bg-[#d9e8fc] border-b border-[#bdd5f6] text-[11px] font-extrabold uppercase text-[#07244d]">
                     <th className="py-3 px-4">Hồ sơ &amp; Phương tiện</th>
                     <th className="py-3 px-4">Tuyến &amp; Giờ dự kiến</th>
                     <th className="py-3 px-4">Hành khách / Hàng hóa</th>
@@ -760,20 +744,26 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                     <th className="py-3 px-4 text-right">Thao tác</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {listPagination.pageItems.map((item) => {
+                <tbody className="divide-y divide-[#d3e2f7]">
+                  {listPagination.pageItems.map((item, idx) => {
                     const { trip, canonicalStatus: st, isActionable, clock, remainingMinutes, hasFeeDoc } = item;
                     const stInfo = getStatusInfo(trip.status);
+                    const rowBgClass =
+                      isActionable && clock.isRed
+                        ? idx % 2 === 0
+                          ? 'bg-rose-50/55 hover:bg-rose-100/70'
+                          : 'bg-rose-100/60 hover:bg-rose-100/80'
+                        : st === 'TRA_BQL_CANG'
+                        ? idx % 2 === 0
+                          ? 'bg-amber-50/55 hover:bg-amber-100/70'
+                          : 'bg-amber-100/60 hover:bg-amber-100/80'
+                        : idx % 2 === 0
+                        ? 'bg-white hover:bg-blue-50/70'
+                        : 'bg-[#eaf2fc] hover:bg-[#dceafb]';
                     return (
                       <tr
                         key={trip.id}
-                        className={`hover:bg-blue-50/40 transition ${
-                          isActionable && clock.isRed
-                            ? 'bg-rose-50/40'
-                            : st === 'TRA_BQL_CANG'
-                            ? 'bg-amber-50/35'
-                            : ''
-                        }`}
+                        className={`transition-colors ${rowBgClass}`}
                       >
                         <td className="py-3.5 px-4 align-top">
                           <div className="flex items-start gap-2.5">
@@ -896,7 +886,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                               className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold transition cursor-pointer"
                             >
                               <Eye className="w-3.5 h-3.5" />
-                              <span>Xem chi tiết</span>
+                              <span>Chi tiết</span>
                             </button>
                           )}
                         </td>
@@ -1057,13 +1047,11 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
       return;
     }
     if (conclusion === 'ELIGIBLE' && hasSafetyFailure) {
-      setPermissionNotice('Còn nội dung kiểm tra tại Mục II hoặc Mục III đánh giá "Không đạt". Nếu cần bổ sung, hãy dùng "Trả lại Chủ tàu" hoặc "Không chấp thuận".');
+      setPermissionNotice('Còn nội dung kiểm tra tại Mục II hoặc Mục III đánh giá "Không đạt". Nếu cần bổ sung, hãy dùng "Trả lại cho chủ tàu".');
       return;
     }
 
     const inspection = buildInspectionPayload(conclusion);
-    const rejectReasonText =
-      rejectDetails.trim() || `${rejectReasonCategory}: Không đủ điều kiện an toàn theo quy định.`;
 
     setIsSubmittingReturn(true);
     try {
@@ -1071,8 +1059,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
         selectedTrip.id,
         currentUser,
         inspection,
-        conclusion === 'ELIGIBLE',
-        conclusion === 'INELIGIBLE' ? rejectReasonText : undefined
+        true
       );
 
       if (!res.success) {
@@ -1080,37 +1067,18 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
         return;
       }
 
-      let inspectionMsg = '';
-
-      if (conclusion === 'ELIGIBLE' && res.trip) {
+      if (res.trip) {
         void dispatchNewDossierEmailNotification({
           trip: res.trip,
           actor: currentUser,
           stage: 'PORT_APPROVED_TO_DEPT',
           isResubmission: false,
         }).catch(() => {});
-        inspectionMsg = `Đã xác nhận đủ điều kiện an toàn (${res.notice?.noticeNumber || ''}) cho hồ sơ ${selectedTrip.tripNumber} và gửi thành công lên Sở Xây dựng.`;
-      } else if (conclusion === 'INELIGIBLE' && res.trip) {
-        const emailResult = await dispatchPortReturnEmailNotification({
-          trip: res.trip,
-          actor: currentUser,
-          reason: rejectReasonText,
-          returnScopeLabel: rejectReasonCategory,
-          isClosedReject: true,
-          additionalEmails: returnExtraEmails,
-        });
-        const emailNote =
-          emailResult.status === 'SENT' && emailResult.recipients.length > 0
-            ? ` Đã gửi email thông báo đến Chủ tàu (${emailResult.recipients.join(', ')}).`
-            : emailResult.recipients.length > 0
-            ? ` Đã ghi nhận thông báo email cho Chủ tàu (${emailResult.recipients.join(', ')}) — trạng thái: ${emailResult.status || 'chờ cấu hình SMTP'}.`
-            : ' (Chưa có địa chỉ email trên tài khoản Chủ tàu).';
-        inspectionMsg = `Đã kết luận KHÔNG CHẤP THUẬN (Đóng hồ sơ ${selectedTrip.tripNumber}). Lý do: "${rejectReasonText}".${emailNote}`;
       }
 
-      setShowRejectCloseModal(false);
-      setReturnExtraEmails('');
-      setActionSuccessMsg(inspectionMsg);
+      setActionSuccessMsg(
+        `Đã xác nhận đủ điều kiện an toàn (${res.notice?.noticeNumber || ''}) cho hồ sơ ${selectedTrip.tripNumber} và gửi thành công lên Sở Xây dựng.`
+      );
       setViewMode('LIST');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
@@ -1118,9 +1086,10 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
     }
   };
 
-  // Mở modal trả Chủ tàu (tự gợi ý lý do từ các mục chưa đạt nếu chưa nhập)
+  // Mở modal trả lại cho chủ tàu (tự gợi ý lý do từ các mục chưa đạt nếu chưa nhập)
   const openReturnCaptainModal = () => {
     setPermissionNotice(null);
+    setReturnModalError(null);
     if (!returnReasonText.trim()) {
       const reasons: string[] = [];
       if (!feeVerified) reasons.push('Thiếu hoặc chưa khớp biên lai/mã giao dịch nộp phí rời cảng (R11)');
@@ -1136,60 +1105,40 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
       if (!feeVerified) setReturnScope('bo_sung_chung_tu');
       else if (!checkCrewRosterMatch || !checkCertsAndCrewQual) setReturnScope('sua_thuyen_vien');
       else if (!checkOverloadAndPassengers) setReturnScope('sua_hanh_khach');
+      else setReturnScope('bo_sung_chung_tu');
     }
     setShowReturnCaptainModal(true);
   };
 
-  // Trả hồ sơ về Chủ tàu để sửa / bổ sung + gửi Email thông báo
-  const handleReturnToCaptain = async () => {
+  // Chuyển hồ sơ trực tiếp về tài khoản Chủ tàu để sửa / bổ sung (không gửi email)
+  const handleReturnToCaptain = () => {
     setPermissionNotice(null);
+    setReturnModalError(null);
     const trimmedReason = returnReasonText.trim();
     if (!trimmedReason || trimmedReason.length < 5) {
-      setPermissionNotice('Vui lòng nhập lý do trả Chủ tàu chi tiết (tối thiểu 5 ký tự).');
+      setReturnModalError('Vui lòng nhập lý do trả hồ sơ chi tiết (tối thiểu 5 ký tự).');
       return;
     }
 
-    setIsSubmittingReturn(true);
-    try {
-      const res = repository.returnTripFromPortToCaptain(
-        selectedTrip.id,
-        currentUser,
-        trimmedReason,
-        returnScope
-      );
-      if (!res.success || !res.trip) {
-        setPermissionNotice(res.error || 'Không thể trả hồ sơ về Chủ tàu.');
-        return;
-      }
-
-      const scopeLabel = getReturnScopeLabel(returnScope);
-      const emailResult = await dispatchPortReturnEmailNotification({
-        trip: res.trip,
-        actor: currentUser,
-        reason: trimmedReason,
-        returnScopeLabel: scopeLabel,
-        isClosedReject: false,
-        additionalEmails: returnExtraEmails,
-      });
-
-      const emailNote =
-        emailResult.status === 'SENT' && emailResult.recipients.length > 0
-          ? ` Đã gửi email thông báo đến Chủ tàu (${emailResult.recipients.join(', ')}).`
-          : emailResult.recipients.length > 0
-          ? ` Đã tạo thông báo email cho Chủ tàu (${emailResult.recipients.join(', ')}) — trạng thái: ${emailResult.status || 'chờ cấu hình SMTP'}.`
-          : ' (Chưa tìm thấy email trên tài khoản Chủ tàu).';
-
-      setShowReturnCaptainModal(false);
-      setReturnReasonText('');
-      setReturnExtraEmails('');
-      setActionSuccessMsg(
-        `Đã trả lại hồ sơ ${selectedTrip.tripNumber} cho Chủ tàu (${selectedTrip.captainName} — ${scopeLabel}): "${trimmedReason}".${emailNote}`
-      );
-      setViewMode('LIST');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    } finally {
-      setIsSubmittingReturn(false);
+    const res = repository.returnTripFromPortToCaptain(
+      selectedTrip.id,
+      currentUser,
+      trimmedReason,
+      returnScope
+    );
+    if (!res.success || !res.trip) {
+      setReturnModalError(res.error || 'Không thể trả hồ sơ về tài khoản Chủ tàu.');
+      return;
     }
+
+    setShowReturnCaptainModal(false);
+    setReturnReasonText('');
+    setReturnModalError(null);
+    setActionSuccessMsg(
+      `Đã trả lại hồ sơ ${selectedTrip.tripNumber} về tài khoản Chủ tàu (${selectedTrip.captainName}). Lý do: "${trimmedReason}".`
+    );
+    setViewMode('LIST');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   // Gửi lại Sở Xây dựng sau khi xử lý TRA_BQL_CANG
@@ -1251,6 +1200,8 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
         title={`Xử lý hồ sơ ${selectedTrip.tripNumber} — ${selectedTrip.vesselName}`}
         subtitle="Kiểm tra thực tế tại bến để cấp XÁC NHẬN KẾT QUẢ KIỂM TRA THỰC TẾ VỀ ĐIỀU KIỆN AN TOÀN PHƯƠNG TIỆN VÀ CÁC ĐIỀU KIỆN KHÁC THEO QUY ĐỊNH."
         icon={<ClipboardCheck className="w-7 h-7" />}
+        stackRightContent
+        className="h-[203.844px]"
         badge={
           <div className="flex flex-wrap items-center gap-2">
             <span className="px-2.5 py-0.5 rounded-full bg-[#f4cf47] text-[#072b61] text-[10px] font-black uppercase">
@@ -1262,7 +1213,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
           </div>
         }
         rightContent={
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div className="flex flex-wrap items-center gap-2 w-full max-w-full min-w-0">
             <button
               type="button"
               onClick={handleBackToList}
@@ -1272,7 +1223,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
               <span>Danh sách hồ sơ</span>
             </button>
 
-            <div className="w-full sm:w-[270px] px-3 py-2 border border-white/30 rounded-full bg-white shadow-xs">
+            <div className="w-full sm:w-[270px] max-w-full px-3 py-2 border border-white/30 rounded-full bg-white shadow-xs">
               <SearchableSelect
                 value={selectedTripId}
                 onChange={(val) => setSelectedTripId(val)}
@@ -1309,7 +1260,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {bqlClock && (
           <div
-            className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 text-xs ${
+            className={`p-3.5 rounded-2xl border flex flex-col md:flex-row lg:flex-col xl:flex-row md:items-center lg:items-stretch xl:items-center justify-between gap-2.5 md:gap-3 lg:gap-2.5 xl:gap-3 text-xs ${
               bqlClock.isRed
                 ? 'bg-rose-50 border-rose-300 text-rose-950'
                 : bqlClock.isAmber
@@ -1317,13 +1268,13 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 : 'bg-blue-50/70 border-blue-200 text-blue-950'
             }`}
           >
-            <div className="flex items-center gap-2.5">
-              <Clock className={`w-5 h-5 shrink-0 ${bqlClock.isRed ? 'text-rose-600' : bqlClock.isAmber ? 'text-amber-600' : 'text-blue-600'}`} />
-              <div>
-                <p className="font-black uppercase text-[11px]">
+            <div className="flex items-start md:items-center lg:items-start xl:items-center gap-2.5 min-w-0">
+              <Clock className={`w-5 h-5 shrink-0 mt-0.5 md:mt-0 lg:mt-0.5 xl:mt-0 ${bqlClock.isRed ? 'text-rose-600' : bqlClock.isAmber ? 'text-amber-600' : 'text-blue-600'}`} />
+              <div className="min-w-0">
+                <p className="font-black uppercase text-[11px] leading-snug">
                   Đồng hồ xử lý BQL Cảng (Định mức {adminConfig.bqlProcessingSlaMinutes} phút)
                 </p>
-                <p className="text-[11px] opacity-90">
+                <p className="text-[11px] opacity-90 leading-relaxed">
                   Tổng: <strong className="tabular-nums">{formatMetric1(bqlClock.rawMinutes)}p</strong> • Tạm dừng:{' '}
                   <strong className="tabular-nums">{formatMetric1(bqlClock.pausedMinutes)}p</strong> • Trạng thái:{' '}
                   <strong>
@@ -1337,7 +1288,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 </p>
               </div>
             </div>
-            <div className="text-right shrink-0">
+            <div className="flex items-center justify-end md:block lg:flex xl:block pt-2 md:pt-0 lg:pt-2 xl:pt-0 border-t md:border-t-0 lg:border-t xl:border-t-0 border-current/10 text-right shrink-0">
               <span className="text-lg font-black tabular-nums">
                 {formatMetric1(bqlClock.netMinutes)} / {adminConfig.bqlProcessingSlaMinutes}p
               </span>
@@ -1346,23 +1297,23 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
         )}
 
         <div
-          className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 text-xs ${
+          className={`p-3.5 rounded-2xl border flex flex-col md:flex-row lg:flex-col xl:flex-row md:items-center lg:items-stretch xl:items-center justify-between gap-2.5 md:gap-3 lg:gap-2.5 xl:gap-3 text-xs ${
             shiftPortValidation.allowed
               ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
               : 'bg-amber-50 border-amber-300 text-amber-950'
           }`}
         >
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-start md:items-center lg:items-start xl:items-center gap-2.5 min-w-0">
             {shiftPortValidation.allowed ? (
-              <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0" />
+              <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5 md:mt-0 lg:mt-0.5 xl:mt-0" />
             ) : (
-              <Lock className="w-5 h-5 text-amber-700 shrink-0" />
+              <Lock className="w-5 h-5 text-amber-700 shrink-0 mt-0.5 md:mt-0 lg:mt-0.5 xl:mt-0" />
             )}
-            <div>
-              <p className="font-black uppercase text-[11px]">
+            <div className="min-w-0">
+              <p className="font-black uppercase text-[11px] leading-snug">
                 Kiểm tra Quyền &amp; Bến phụ trách ({selectedTrip.departurePortName})
               </p>
-              <p className="text-[11px]">
+              <p className="text-[11px] leading-relaxed">
                 {shiftPortValidation.allowed
                   ? `Hợp lệ • Đủ quyền xử lý${shiftPortValidation.shift ? ` • ${shiftPortValidation.shift.shiftName}` : ''} (${currentUser.fullName})`
                   : shiftPortValidation.reason || 'Tài khoản khác bến phụ trách — Chỉ xem.'}
@@ -1372,11 +1323,13 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
           {(() => {
             const stInfo = getStatusInfo(selectedTrip.status);
             return (
-              <span
-                className={`px-2.5 py-1 rounded-lg text-[10px] font-black shrink-0 border ${stInfo.badgeBg} ${stInfo.badgeText} ${stInfo.badgeBorder}`}
-              >
-                {stInfo.label}
-              </span>
+              <div className="flex items-center justify-end md:block lg:flex xl:block pt-2 md:pt-0 lg:pt-2 xl:pt-0 border-t md:border-t-0 lg:border-t xl:border-t-0 border-current/10 shrink-0">
+                <span
+                  className={`inline-flex px-2.5 py-1 rounded-lg text-[10px] font-black shrink-0 border ${stInfo.badgeBg} ${stInfo.badgeText} ${stInfo.badgeBorder}`}
+                >
+                  {stInfo.label}
+                </span>
+              </div>
             );
           })()}
         </div>
@@ -1466,78 +1419,74 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
 
       {/* BIỂU MẪU XÁC NHẬN KẾT QUẢ KIỂM TRA THỰC TẾ */}
       <div className="bg-white/95 p-5 sm:p-6 rounded-[20px] sm:rounded-[24px] border border-[#dce8f7] shadow-[0_12px_32px_-12px_rgba(10,60,130,0.12)] space-y-6 text-xs">
-        {/* Tiêu đề biểu mẫu chính thức */}
-        <div className="p-4 rounded-2xl bg-gradient-to-r from-[#072b61] via-[#0c4a9e] to-[#0d62e8] text-white text-center space-y-1">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-[#f4cf47]">
+        {/* Tiêu đề biểu mẫu chính thức (Header của phiếu xử lý) */}
+        <header className="-mx-5 sm:-mx-6 -mt-5 sm:-mt-6 px-5 sm:px-6 py-4 rounded-t-[20px] sm:rounded-t-[24px] bg-gradient-to-r from-[#dff2f2] via-[#eaf6f7] to-[#e4effc] border-b border-[#bdd8e0] text-center space-y-1">
+          <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#0f766e]">
             Ban Quản lý Cảng tỉnh Quảng Ngãi • Phụ lục 01
           </p>
-          <h2 className="text-sm sm:text-base font-black uppercase leading-snug">
+          <h2 className="text-sm sm:text-base font-black uppercase leading-snug text-[#072b61]">
             XÁC NHẬN KẾT QUẢ KIỂM TRA THỰC TẾ VỀ ĐIỀU KIỆN AN TOÀN PHƯƠNG TIỆN VÀ CÁC ĐIỀU KIỆN KHÁC THEO QUY ĐỊNH
           </h2>
-          <p className="text-[11px] text-blue-100">
-            Hoàn tất đánh giá các mục kiểm tra bên dưới: Đạt yêu cầu sẽ gửi lên Sở Xây dựng; Không đạt sẽ trả lại cho Chủ tàu kèm thông báo email.
+          <p className="text-[11px] text-slate-600 font-medium">
+            Hoàn tất đánh giá các mục kiểm tra bên dưới: Đạt yêu cầu sẽ gửi lên Sở Xây dựng; Chưa đạt sẽ trả lại hồ sơ về tài khoản Chủ tàu để bổ sung.
           </p>
-        </div>
+        </header>
 
-        {/* Thông tin chung phương tiện */}
-        <div className="p-4 bg-[#f4f8ff] rounded-2xl border border-[#dce8f7] space-y-3">
-          <div className="flex flex-wrap justify-between items-center gap-2 pb-2 border-b border-slate-200">
-            <div>
-              <p className="font-black text-sm text-slate-900">
-                Phương tiện: {selectedTrip.vesselName} ({selectedTrip.vesselRegNumber})
-              </p>
-              <p className="text-slate-600 text-[11px]">
-                Chủ tàu: <strong>{selectedVessel?.ownerName || selectedTrip.captainName}</strong> • Tuyến: {selectedTrip.routeName} • Giờ dự kiến: {formatDateTime(selectedTrip.scheduledDepartureTime)}
-              </p>
-            </div>
-            <div className="text-right">
-              <p className="font-bold text-slate-800 flex items-center gap-1 justify-end">
-                <ShieldCheck className="w-4 h-4 text-teal-600" />
-                Nhân viên kiểm tra: {currentUser.fullName}
-              </p>
-              <p className="text-slate-500 text-[11px]">{currentUser.department || 'Ban Quản lý Cảng tỉnh Quảng Ngãi'}</p>
-            </div>
+        {/* Thông tin chung phương tiện & hồ sơ Chủ tàu gửi lên (Chỉ xem — không chỉnh sửa) */}
+        <div className="rounded-2xl border border-[#cde0e6] overflow-hidden bg-white shadow-2xs">
+          <div className="px-4 py-3 bg-gradient-to-r from-[#eaf4f4] via-[#f2f8f9] to-[#f8fafc] border-b border-[#cfe0e6] border-l-4 border-l-[#0f766e] flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-black text-xs uppercase tracking-wider flex items-center gap-2 text-[#0f3d4c]">
+              <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-[#0f766e] text-white shadow-2xs shrink-0">
+                <Ship className="w-3.5 h-3.5" />
+              </span>
+              <span>Thông tin phương tiện &amp; hồ sơ Chủ tàu gửi lên</span>
+            </h2>
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#0f3d4c]">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#0f766e] shrink-0" />
+              <span>Nhân viên kiểm tra: {currentUser.fullName}</span>
+            </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">Loại hoạt động tại cảng/bến</label>
-              <select
-                value={movementDirection}
-                onChange={(e) => setMovementDirection(e.target.value as 'DEPARTURE' | 'ARRIVAL')}
-                className="w-full p-2 border border-slate-300 rounded-lg bg-white font-semibold"
-              >
-                <option value="DEPARTURE">Rời cảng, bến</option>
-                <option value="ARRIVAL">Đến cảng, bến</option>
-              </select>
+          <div className="p-4 bg-[#f4f8ff] space-y-3">
+            <div className="flex flex-wrap justify-between items-center gap-2 pb-2.5 border-b border-[#d3e2f7]">
+              <div>
+                <p className="font-black text-sm text-slate-900">
+                  Phương tiện: {selectedTrip.vesselName} ({selectedTrip.vesselRegNumber})
+                </p>
+                <p className="text-slate-600 text-[11px] mt-0.5">
+                  Chủ tàu: <strong className="text-slate-800">{selectedVessel?.ownerName || selectedTrip.captainName}</strong> • Tuyến:{' '}
+                  <strong className="text-slate-800">{selectedTrip.routeName}</strong> • Giờ dự kiến:{' '}
+                  <strong className="text-slate-800">{formatDateTime(selectedTrip.scheduledDepartureTime)}</strong>
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-slate-600 text-[11px] font-semibold">
+                  {currentUser.department || 'Ban Quản lý Cảng tỉnh Quảng Ngãi'}
+                </p>
+              </div>
             </div>
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">Quốc tịch</label>
-              <input
-                type="text"
-                value={nationality}
-                onChange={(e) => setNationality(e.target.value)}
-                className="w-full p-2 border border-slate-300 rounded-lg bg-white font-semibold"
-              />
-            </div>
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">Công suất máy (CV)</label>
-              <input
-                type="number"
-                value={enginePowerCv}
-                onChange={(e) => setEnginePowerCv(Number(e.target.value))}
-                className="w-full p-2 border border-slate-300 rounded-lg bg-white font-semibold"
-              />
-            </div>
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">DWT (Tấn)</label>
-              <input
-                type="number"
-                step="0.1"
-                value={deadweightTons}
-                onChange={(e) => setDeadweightTons(Number(e.target.value))}
-                className="w-full p-2 border border-slate-300 rounded-lg bg-white font-semibold"
-              />
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="p-2.5 rounded-xl bg-white border border-[#dce8f7]">
+                <span className="block text-[11px] font-semibold text-slate-500">
+                  Loại hoạt động tại cảng/bến
+                </span>
+                <p className="font-bold text-slate-900 mt-0.5">
+                  {movementDirection === 'ARRIVAL' ? 'Đến cảng, bến' : 'Rời cảng, bến'}
+                </p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-[#dce8f7]">
+                <span className="block text-[11px] font-semibold text-slate-500">Quốc tịch</span>
+                <p className="font-bold text-slate-900 mt-0.5">{nationality || 'Việt Nam'}</p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-[#dce8f7]">
+                <span className="block text-[11px] font-semibold text-slate-500">Công suất máy (CV)</span>
+                <p className="font-bold text-slate-900 mt-0.5">{enginePowerCv} CV</p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-[#dce8f7]">
+                <span className="block text-[11px] font-semibold text-slate-500">DWT (Tấn)</span>
+                <p className="font-bold text-slate-900 mt-0.5">{deadweightTons} tấn</p>
+              </div>
             </div>
           </div>
         </div>
@@ -1545,9 +1494,6 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
         {/* MỤC I: HỒ SƠ GIẤY TỜ, TÀI LIỆU CỦA TÀU */}
         {(() => {
           const uploadedDocs = selectedTrip.uploadedDocuments || [];
-          const regDoc = uploadedDocs.find((d) => d.category === 'REGISTRATION_CERT');
-          const techDoc = uploadedDocs.find((d) => d.category === 'TECH_SAFETY_CERT');
-          const insDoc = uploadedDocs.find((d) => d.category === 'CIVIL_INSURANCE');
 
           const regValidity = getCertValidityInfo(certRegExpireDate, true);
           const techValidity = getCertValidityInfo(certTechExpireDate, false);
@@ -1562,14 +1508,8 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 selectedVessel?.registryCertNo ||
                 `ĐK-${selectedTrip.vesselRegNumber.replace('-', '/')}`,
               issueDate: certRegIssueDate,
-              setIssueDate: setCertRegIssueDate,
               expireDate: certRegExpireDate,
-              setExpireDate: setCertRegExpireDate,
-              expireHint: 'Để trống nếu vô thời hạn',
-              note: certRegNote,
-              setNote: setCertRegNote,
               validity: regValidity,
-              uploadedDoc: regDoc,
             },
             {
               stt: 2,
@@ -1577,14 +1517,8 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
               title: 'GCN ATKT và BVMT PTTNĐ',
               certNo: `ATKT-${selectedTrip.vesselRegNumber}/${(certTechIssueDate || '2025').slice(0, 4)}`,
               issueDate: certTechIssueDate,
-              setIssueDate: setCertTechIssueDate,
               expireDate: certTechExpireDate,
-              setExpireDate: setCertTechExpireDate,
-              expireHint: '',
-              note: certTechNote,
-              setNote: setCertTechNote,
               validity: techValidity,
-              uploadedDoc: techDoc,
             },
             {
               stt: 3,
@@ -1592,128 +1526,82 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
               title: 'GCN Bảo hiểm TN dân sự',
               certNo: `BH-TNDS-${(certInsIssueDate || '2026').slice(0, 4)}/${selectedTrip.vesselRegNumber.replace('QNg-', '')}`,
               issueDate: certInsIssueDate,
-              setIssueDate: setCertInsIssueDate,
               expireDate: certInsExpireDate,
-              setExpireDate: setCertInsExpireDate,
-              expireHint: '',
-              note: certInsNote,
-              setNote: setCertInsNote,
               validity: insValidity,
-              uploadedDoc: insDoc,
             },
           ];
 
           return (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-black text-xs uppercase tracking-wider text-slate-800 flex items-center gap-2">
-                  <FileText className="w-4 h-4 text-blue-600" />
-                  I. Hồ sơ giấy tờ, tài liệu của tàu ({selectedTrip.vesselRegNumber})
+            <div className="rounded-2xl border border-[#cde0e6] overflow-hidden bg-white shadow-2xs">
+              <div className="px-4 py-3 bg-gradient-to-r from-[#eaf4f4] via-[#f2f8f9] to-[#f8fafc] border-b border-[#cfe0e6] border-l-4 border-l-[#0f766e] flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-black text-xs uppercase tracking-wider text-[#0f3d4c] flex items-center gap-2">
+                  <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-[#0f766e] text-white font-black text-xs shadow-2xs">
+                    I
+                  </span>
+                  <span>Hồ sơ giấy tờ, tài liệu của tàu ({selectedTrip.vesselRegNumber})</span>
                 </h2>
                 <button
                   type="button"
                   onClick={() => setCertDetailTab('ALL_DOCS')}
-                  className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer"
+                  className="px-3 py-1.5 bg-white hover:bg-teal-50 text-[#0f3d4c] border border-[#b5d4dc] rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
                 >
-                  <Paperclip className="w-3.5 h-3.5" />
+                  <Paperclip className="w-3.5 h-3.5 text-[#0f766e]" />
                   <span>
                     Đọc tài liệu đính kèm &amp; Chứng chỉ TV ({uploadedDocs.length} tệp • {selectedTrip.crewMembers.length} TV)
                   </span>
                 </button>
               </div>
 
-              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+              <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
-                  <thead className="bg-slate-100 text-slate-700 text-[11px] font-bold uppercase">
+                  <thead className="bg-[#d9e8fc] text-[#07244d] text-[11px] font-bold uppercase border-b border-[#bdd5f6]">
                     <tr>
-                      <th className="py-2 px-3 border-b w-10 text-center">STT</th>
-                      <th className="py-2 px-3 border-b min-w-[180px]">Tên giấy chứng nhận</th>
-                      <th className="py-2 px-3 border-b w-36">Ngày cấp</th>
-                      <th className="py-2 px-3 border-b w-40">Ngày hết hạn</th>
-                      <th className="py-2 px-3 border-b min-w-[150px]">Ghi chú</th>
-                      <th className="py-2 px-3 border-b w-52 text-right">Đọc &amp; Xem chi tiết</th>
+                      <th className="py-2.5 px-3 w-12 text-center">STT</th>
+                      <th className="py-2.5 px-3 min-w-[220px]">Tên giấy chứng nhận</th>
+                      <th className="py-2.5 px-3 w-36">Ngày cấp</th>
+                      <th className="py-2.5 px-3 w-40">Ngày hết hạn</th>
+                      <th className="py-2.5 px-3 w-36 text-right">Thao tác</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-200 bg-white">
-                    {certRows.map((row) => (
-                      <tr key={row.stt} className="hover:bg-slate-50/80 transition">
-                        <td className="py-2.5 px-3 text-center font-bold align-top">{row.stt}</td>
-                        <td className="py-2.5 px-3 align-top">
-                          <button
-                            type="button"
-                            onClick={() => setCertDetailTab(row.tab)}
-                            className="text-left font-bold text-slate-900 hover:text-blue-700 hover:underline cursor-pointer block"
-                          >
-                            {row.title}
-                          </button>
-                          <span className="text-[10px] font-mono text-slate-500 block mt-0.5">
-                            Số GCN: {row.certNo}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 align-top">
-                          <input
-                            type="date"
-                            value={row.issueDate}
-                            onChange={(e) => row.setIssueDate(e.target.value)}
-                            className="w-full p-1.5 border border-slate-300 rounded-lg text-xs"
-                          />
-                        </td>
-                        <td className="py-2.5 px-3 align-top">
-                          <input
-                            type="date"
-                            value={row.expireDate}
-                            onChange={(e) => row.setExpireDate(e.target.value)}
-                            className="w-full p-1.5 border border-slate-300 rounded-lg text-xs"
-                          />
-                          {row.expireHint && !row.expireDate && (
-                            <span className="block text-[10px] text-slate-500 mt-1 italic">
-                              {row.expireHint}
+                  <tbody className="divide-y divide-[#d3e2f7]">
+                    {certRows.map((row, idx) => {
+                      const rowBgClass = row.validity.isExpired
+                        ? idx % 2 === 0
+                          ? 'bg-red-50/55 hover:bg-red-100/60'
+                          : 'bg-red-100/60 hover:bg-red-100/75'
+                        : idx % 2 === 0
+                        ? 'bg-white hover:bg-blue-50/70'
+                        : 'bg-[#eaf2fc] hover:bg-[#dceafb]';
+                      return (
+                        <tr key={row.stt} className={`transition-colors ${rowBgClass}`}>
+                          <td className="py-3 px-3 text-center font-bold text-slate-700 align-top">
+                            {row.stt}
+                          </td>
+                          <td className="py-3 px-3 align-top">
+                            <p className="font-bold text-slate-900">{row.title}</p>
+                            <span className="text-[11px] font-mono text-slate-600 block mt-0.5">
+                              Số GCN: {row.certNo}
                             </span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 align-top">
-                          <input
-                            type="text"
-                            value={row.note}
-                            onChange={(e) => row.setNote(e.target.value)}
-                            placeholder="Ghi chú..."
-                            className="w-full p-1.5 border border-slate-300 rounded-lg text-xs"
-                          />
-                        </td>
-                        <td className="py-2.5 px-3 align-top text-right space-y-1.5">
-                          <div className="flex flex-col items-end gap-1.5">
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded border text-[10px] font-bold ${row.validity.colorClass}`}
-                            >
-                              {row.validity.label}
-                            </span>
+                          </td>
+                          <td className="py-3 px-3 align-top font-semibold text-slate-800 whitespace-nowrap">
+                            {row.issueDate ? formatViDate(row.issueDate) : '---'}
+                          </td>
+                          <td className="py-3 px-3 align-top font-semibold text-slate-900 whitespace-nowrap">
+                            {row.expireDate ? formatViDate(row.expireDate) : 'Không thời hạn'}
+                          </td>
+                          <td className="py-3 px-3 align-top text-right">
                             <button
                               type="button"
                               onClick={() => setCertDetailTab(row.tab)}
-                              className="px-2.5 py-1.5 bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-300 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                              className="px-3 py-1.5 bg-white hover:bg-teal-50 text-teal-900 border border-teal-300 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
                             >
                               <Eye className="w-3.5 h-3.5 text-teal-700" />
-                              <span>Xem chi tiết</span>
+                              <span>Chi tiết</span>
                             </button>
-                            <span className="text-[10px] text-slate-500 flex items-center gap-1">
-                              {row.uploadedDoc ? (
-                                <>
-                                  <Paperclip className="w-3 h-3 text-blue-600" />
-                                  <span className="text-blue-700 font-semibold truncate max-w-[140px]">
-                                    {row.uploadedDoc.fileName}
-                                  </span>
-                                </>
-                              ) : (
-                                <>
-                                  <BadgeCheck className="w-3 h-3 text-emerald-600" />
-                                  <span>Dữ liệu đăng ký VR-SB</span>
-                                </>
-                              )}
-                            </span>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1722,54 +1610,57 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
         })()}
 
         {/* MỤC II: CÔNG TÁC KIỂM TRA ĐIỀU KIỆN AN TOÀN CỦA PHƯƠNG TIỆN THEO QUY ĐỊNH (PHỤ LỤC 01) */}
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-black text-xs uppercase tracking-wider text-slate-800">
-              II. Công tác kiểm tra điều kiện an toàn của phương tiện theo quy định
+        <div className="rounded-2xl border border-[#cde0e6] overflow-hidden bg-white shadow-2xs">
+          <div className="px-4 py-3 bg-gradient-to-r from-[#eaf4f4] via-[#f2f8f9] to-[#f8fafc] border-b border-[#cfe0e6] border-l-4 border-l-[#0f766e] flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-black text-xs uppercase tracking-wider text-[#0f3d4c] flex items-center gap-2">
+              <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-[#0f766e] text-white font-black text-xs shadow-2xs">
+                II
+              </span>
+              <span>Công tác kiểm tra điều kiện an toàn của phương tiện theo quy định</span>
             </h2>
-            <span className="text-[11px] text-slate-500 italic">
+            <span className="text-[11px] text-slate-600 italic">
               Đánh dấu [X] vào kết quả đối chiếu, kiểm tra
             </span>
           </div>
 
-          {/* Dòng đối chiếu danh sách thuyền viên */}
-          <div
-            className={`p-3.5 rounded-xl border flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
-              !checkCrewRosterMatch ? 'bg-red-50/70 border-red-300' : 'bg-blue-50/60 border-blue-200'
-            }`}
-          >
-            <div>
-              <p className="font-bold text-slate-900">
-                Đối chiếu danh sách thuyền viên với danh bạ thuyền viên
-              </p>
-              <p className="text-[11px] text-slate-600">
-                Kiểm tra thực tế thuyền trưởng, máy trưởng, thủy thủ trên tàu khớp danh sách khai báo và danh bạ thuyền viên
-              </p>
+          <div className="divide-y divide-[#d3e2f7]">
+            {/* Dòng 1 (lẻ): Đối chiếu danh sách thuyền viên */}
+            <div
+              className={`p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 transition-colors ${
+                !checkCrewRosterMatch ? 'bg-red-50/75' : 'bg-white'
+              }`}
+            >
+              <div>
+                <p className="font-bold text-slate-900">
+                  Đối chiếu danh sách thuyền viên với danh bạ thuyền viên
+                </p>
+                <p className="text-[11px] text-slate-600">
+                  Kiểm tra thực tế thuyền trưởng, máy trưởng, thủy thủ trên tàu khớp danh sách khai báo và danh bạ thuyền viên
+                </p>
+              </div>
+              <div className="flex gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setCheckCrewRosterMatch(true)}
+                  className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
+                    checkCrewRosterMatch ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                  }`}
+                >
+                  [X] Đạt
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCheckCrewRosterMatch(false)}
+                  className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
+                    !checkCrewRosterMatch ? 'bg-red-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                  }`}
+                >
+                  [X] Không đạt
+                </button>
+              </div>
             </div>
-            <div className="flex gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setCheckCrewRosterMatch(true)}
-                className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                  checkCrewRosterMatch ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                }`}
-              >
-                [X] Đạt
-              </button>
-              <button
-                type="button"
-                onClick={() => setCheckCrewRosterMatch(false)}
-                className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                  !checkCrewRosterMatch ? 'bg-red-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                }`}
-              >
-                [X] Không đạt
-              </button>
-            </div>
-          </div>
 
-          {/* 4 nội dung kiểm tra điều kiện an toàn theo Phụ lục 01 */}
-          <div className="space-y-2.5">
+            {/* 4 nội dung kiểm tra điều kiện an toàn theo Phụ lục 01 (dòng 2 -> 5 xen kẽ chẵn lẻ) */}
             {(
               [
                 {
@@ -1807,140 +1698,158 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                   setNote: setNoteOverloadAndPassengers,
                 },
               ] as const
-            ).map((row) => (
-              <div
-                key={row.num}
-                className={`p-3.5 rounded-xl border flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
-                  !row.checked ? 'bg-red-50/70 border-red-300' : 'bg-slate-50 border-slate-200'
-                }`}
-              >
-                <div className="flex-1 space-y-1.5">
-                  <p className="font-bold text-slate-900 leading-relaxed">
-                    {row.num}. {row.label}
-                  </p>
-                  <input
-                    type="text"
-                    value={row.note}
-                    onChange={(e) => row.setNote(e.target.value)}
-                    placeholder="Ghi chú kiểm tra mục này (nếu có)..."
-                    className="w-full sm:max-w-lg p-1.5 border border-slate-300 rounded-lg bg-white text-[11px]"
-                  />
+            ).map((row) => {
+              const isEvenRow = row.num % 2 === 1;
+              return (
+                <div
+                  key={row.num}
+                  className={`p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 transition-colors ${
+                    !row.checked
+                      ? isEvenRow
+                        ? 'bg-red-100/65'
+                        : 'bg-red-50/70'
+                      : isEvenRow
+                      ? 'bg-[#eaf2fc]'
+                      : 'bg-white'
+                  }`}
+                >
+                  <div className="flex-1 space-y-1.5">
+                    <p className="font-bold text-slate-900 leading-relaxed">
+                      {row.num}. {row.label}
+                    </p>
+                    <input
+                      type="text"
+                      value={row.note}
+                      onChange={(e) => row.setNote(e.target.value)}
+                      placeholder="Ghi chú kiểm tra mục này (nếu có)..."
+                      className="w-full sm:max-w-lg px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 text-[11px] focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                    />
+                  </div>
+                  <div className="flex gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => row.setChecked(true)}
+                      className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
+                        row.checked ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                      }`}
+                    >
+                      [X] Đạt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => row.setChecked(false)}
+                      className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
+                        !row.checked ? 'bg-red-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                      }`}
+                    >
+                      [X] Không đạt
+                    </button>
+                  </div>
                 </div>
-                <div className="flex gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => row.setChecked(true)}
-                    className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                      row.checked ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                    }`}
-                  >
-                    [X] Đạt
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => row.setChecked(false)}
-                    className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                      !row.checked ? 'bg-red-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                    }`}
-                  >
-                    [X] Không đạt
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+              );
+            })}
 
-          {/* Đối chiếu chứng từ nộp phí, lệ phí rời cảng/bến (R11) */}
-          <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50/50 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="space-y-1 flex-1">
-              <p className="font-bold text-blue-950 flex items-center gap-1.5">
-                <Receipt className="w-4 h-4 text-blue-700" />
-                Đối chiếu biên lai / mã giao dịch nộp phí, lệ phí rời cảng, bến (R11)
-              </p>
-              <p className="text-[11px] text-slate-700">
-                Biên lai đính kèm:{' '}
-                <strong>
-                  {selectedTrip.uploadedDocuments?.some((d) => d.category === 'FEE_RECEIPT')
-                    ? selectedTrip.uploadedDocuments.find((d) => d.category === 'FEE_RECEIPT')?.fileName
-                    : 'Chưa tải ảnh'}
-                </strong>{' '}
-                • Mã GD:{' '}
-                <strong className="font-mono text-blue-900">
-                  {selectedTrip.feeTransactionCode || 'Chưa nhập'}
-                </strong>
-              </p>
-              <input
-                type="text"
-                value={feeVerifyNote}
-                onChange={(e) => setFeeVerifyNote(e.target.value)}
-                placeholder="Ghi chú đối chiếu biên lai / giao dịch chuyển khoản..."
-                className="w-full sm:max-w-lg p-1.5 border border-blue-200 rounded-lg bg-white text-[11px]"
-              />
-            </div>
-            <div className="flex gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setFeeVerified(true)}
-                className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                  feeVerified ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                }`}
-              >
-                [X] Đã nộp đủ phí
-              </button>
-              <button
-                type="button"
-                onClick={() => setFeeVerified(false)}
-                className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                  !feeVerified ? 'bg-red-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                }`}
-              >
-                [X] Thiếu / Sai phí
-              </button>
+            {/* Dòng 6 (chẵn): Đối chiếu chứng từ nộp phí, lệ phí rời cảng/bến (R11) */}
+            <div
+              className={`p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 transition-colors ${
+                !feeVerified ? 'bg-red-100/65' : 'bg-[#eaf2fc]'
+              }`}
+            >
+              <div className="space-y-1 flex-1">
+                <p className="font-bold text-blue-950 flex items-center gap-1.5">
+                  <Receipt className="w-4 h-4 text-blue-700" />
+                  Đối chiếu biên lai / mã giao dịch nộp phí, lệ phí rời cảng, bến (R11)
+                </p>
+                <p className="text-[11px] text-slate-700">
+                  Biên lai đính kèm:{' '}
+                  <strong>
+                    {selectedTrip.uploadedDocuments?.some((d) => d.category === 'FEE_RECEIPT')
+                      ? selectedTrip.uploadedDocuments.find((d) => d.category === 'FEE_RECEIPT')?.fileName
+                      : 'Chưa tải ảnh'}
+                  </strong>{' '}
+                  • Mã GD:{' '}
+                  <strong className="font-mono text-blue-900">
+                    {selectedTrip.feeTransactionCode || 'Chưa nhập'}
+                  </strong>
+                </p>
+                <input
+                  type="text"
+                  value={feeVerifyNote}
+                  onChange={(e) => setFeeVerifyNote(e.target.value)}
+                  placeholder="Ghi chú đối chiếu biên lai / giao dịch chuyển khoản..."
+                  className="w-full sm:max-w-lg px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 text-[11px] focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                />
+              </div>
+              <div className="flex gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setFeeVerified(true)}
+                  className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
+                    feeVerified ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                  }`}
+                >
+                  [X] Đã nộp đủ phí
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFeeVerified(false)}
+                  className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
+                    !feeVerified ? 'bg-red-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                  }`}
+                >
+                  [X] Thiếu / Sai phí
+                </button>
+              </div>
             </div>
           </div>
         </div>
 
         {/* MỤC III: ĐIỀU KIỆN AN TOÀN THỜI TIẾT, VỊ TRÍ NEO ĐẬU CẢNG/CẦU BẾN */}
-        <div className="space-y-3">
-          <h2 className="font-black text-xs uppercase tracking-wider text-slate-800">
-            III. Điều kiện an toàn thời tiết, vị trí neo đậu cảng/cầu bến
-          </h2>
+        <div className="rounded-2xl border border-[#cde0e6] overflow-hidden bg-white shadow-2xs">
+          <div className="px-4 py-3 bg-gradient-to-r from-[#eaf4f4] via-[#f2f8f9] to-[#f8fafc] border-b border-[#cfe0e6] border-l-4 border-l-[#0f766e] flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-black text-xs uppercase tracking-wider text-[#0f3d4c] flex items-center gap-2">
+              <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-[#0f766e] text-white font-black text-xs shadow-2xs">
+                III
+              </span>
+              <span>Điều kiện an toàn thời tiết, vị trí neo đậu cảng/cầu bến</span>
+            </h2>
+          </div>
 
-          <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="p-4 bg-[#f4f8ff] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
               <p className="font-bold text-slate-900">
                 1. Vị trí neo đậu cảng/cầu bến và các yếu tố khác ảnh hưởng đến an toàn
               </p>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-slate-600">
                 Đánh giá sức gió, chiều cao sóng tại cầu bến và độ an toàn luồng lạch
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-1.5">
-                <span className="font-semibold text-slate-600">Cấp gió:</span>
+                <span className="font-semibold text-slate-700">Cấp gió:</span>
                 <input
                   type="number"
                   value={windForce}
                   onChange={(e) => setWindForce(Number(e.target.value))}
-                  className="w-16 p-1.5 font-bold text-center border border-slate-300 rounded-lg bg-white"
+                  className="w-16 p-1.5 font-bold text-center border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
                 />
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="font-semibold text-slate-600">Sóng (m):</span>
+                <span className="font-semibold text-slate-700">Sóng (m):</span>
                 <input
                   type="number"
                   step="0.1"
                   value={waveHeight}
                   onChange={(e) => setWaveHeight(Number(e.target.value))}
-                  className="w-16 p-1.5 font-bold text-center border border-slate-300 rounded-lg bg-white"
+                  className="w-16 p-1.5 font-bold text-center border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
                 />
               </div>
               <div className="flex gap-1.5">
                 <button
                   type="button"
                   onClick={() => setCheckBerthPositionSafe(true)}
-                  className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
-                    checkBerthPositionSafe ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'
+                  className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
+                    checkBerthPositionSafe ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                   }`}
                 >
                   [X] Đủ ĐK rời cảng/bến
@@ -1948,8 +1857,8 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setCheckBerthPositionSafe(false)}
-                  className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
-                    !checkBerthPositionSafe ? 'bg-red-600 text-white' : 'bg-slate-200 text-slate-600'
+                  className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
+                    !checkBerthPositionSafe ? 'bg-red-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                   }`}
                 >
                   [X] Không đủ ĐK
@@ -1960,12 +1869,17 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
         </div>
 
         {/* MỤC IV: THỦ TỤC TÀU XUẤT CẢNG/BẾN */}
-        <div className="space-y-3">
-          <h2 className="font-black text-xs uppercase tracking-wider text-slate-800">
-            IV. Thủ tục tàu xuất cảng/bến
-          </h2>
+        <div className="rounded-2xl border border-[#cde0e6] overflow-hidden bg-white shadow-2xs">
+          <div className="px-4 py-3 bg-gradient-to-r from-[#eaf4f4] via-[#f2f8f9] to-[#f8fafc] border-b border-[#cfe0e6] border-l-4 border-l-[#0f766e] flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-black text-xs uppercase tracking-wider text-[#0f3d4c] flex items-center gap-2">
+              <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-[#0f766e] text-white font-black text-xs shadow-2xs">
+                IV
+              </span>
+              <span>Thủ tục tàu xuất cảng/bến</span>
+            </h2>
+          </div>
 
-          <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="p-4 bg-[#f4f8ff] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
               <label className="block font-bold text-slate-700 mb-1">1. Hàng xuất cảng/bến (tấn)</label>
               <input
@@ -1973,7 +1887,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 step="0.1"
                 value={actualCargoTons}
                 onChange={(e) => setActualCargoTons(Number(e.target.value))}
-                className="w-full p-2 font-bold border border-slate-300 rounded-lg bg-white"
+                className="w-full p-2 font-bold border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
               />
             </div>
 
@@ -1985,7 +1899,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 type="number"
                 value={actualPaxCount}
                 onChange={(e) => setActualPaxCount(Number(e.target.value))}
-                className="w-full p-2 font-bold border border-slate-300 rounded-lg bg-white"
+                className="w-full p-2 font-bold border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
               />
             </div>
 
@@ -1995,7 +1909,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 type="number"
                 value={actualLifeJackets}
                 onChange={(e) => setActualLifeJackets(Number(e.target.value))}
-                className="w-full p-2 font-bold border border-slate-300 rounded-lg bg-white"
+                className="w-full p-2 font-bold border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
               />
             </div>
 
@@ -2007,8 +1921,8 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setCrewOrDocChanged(false)}
-                  className={`flex-1 py-2 rounded-lg font-bold cursor-pointer ${
-                    !crewOrDocChanged ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'
+                  className={`flex-1 py-2 rounded-lg font-bold cursor-pointer transition ${
+                    !crewOrDocChanged ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                   }`}
                 >
                   Không
@@ -2016,8 +1930,8 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setCrewOrDocChanged(true)}
-                  className={`flex-1 py-2 rounded-lg font-bold cursor-pointer ${
-                    crewOrDocChanged ? 'bg-amber-600 text-white' : 'bg-slate-200 text-slate-600'
+                  className={`flex-1 py-2 rounded-lg font-bold cursor-pointer transition ${
+                    crewOrDocChanged ? 'bg-amber-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                   }`}
                 >
                   Có
@@ -2029,21 +1943,21 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                   value={crewOrDocChangedDetails}
                   onChange={(e) => setCrewOrDocChangedDetails(e.target.value)}
                   placeholder="Ghi rõ nội dung thay đổi..."
-                  className="w-full mt-2 p-1.5 border border-amber-300 rounded-lg bg-white text-[11px]"
+                  className="w-full mt-2 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 text-[11px] focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
                 />
               )}
             </div>
           </div>
         </div>
 
-        {/* ẢNH CHỤP HIỆN TRƯỜNG KIỂM TRA */}
+        {/* ẢNH CHỤP HIỆN TRƯỜNG & GHI CHÚ KIỂM TRA */}
         <div
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault();
             handlePhotoFilesSelected(e.dataTransfer.files);
           }}
-          className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3"
+          className="rounded-2xl border border-[#cde0e6] overflow-hidden bg-white shadow-2xs"
         >
           <input
             ref={photoInputRef}
@@ -2062,19 +1976,21 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
             className="hidden"
           />
 
-          <div className="flex flex-wrap justify-between items-center gap-2">
-            <span className="font-bold text-slate-800 flex items-center gap-1.5">
-              <Camera className="w-4 h-4 text-blue-600 shrink-0" />
-              Ảnh chụp hiện trường tại cầu bến (Lưu trữ kèm biên bản)
-            </span>
+          <div className="px-4 py-3 bg-gradient-to-r from-[#eaf4f4] via-[#f2f8f9] to-[#f8fafc] border-b border-[#cfe0e6] border-l-4 border-l-[#0f766e] flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-black text-xs uppercase tracking-wider text-[#0f3d4c] flex items-center gap-2">
+              <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-[#0f766e] text-white shadow-2xs shrink-0">
+                <Camera className="w-3.5 h-3.5" />
+              </span>
+              <span>Ảnh chụp hiện trường tại cầu bến &amp; Ghi chú kiểm tra</span>
+            </h2>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] text-slate-500 font-semibold">
+              <span className="text-[11px] text-slate-600 font-semibold">
                 {photos.length} ảnh đã ghi nhận
               </span>
               <button
                 type="button"
                 onClick={() => cameraPhotoInputRef.current?.click()}
-                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
+                className="px-3 py-1.5 bg-[#0f766e] hover:bg-[#0d5f59] text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
               >
                 <Camera className="w-3.5 h-3.5" />
                 <span>Chụp ảnh hiện trường</span>
@@ -2082,77 +1998,77 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
               <button
                 type="button"
                 onClick={() => photoInputRef.current?.click()}
-                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
+                className="px-3 py-1.5 bg-white hover:bg-teal-50 text-[#0f3d4c] border border-[#b5d4dc] rounded-lg text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
               >
-                <Upload className="w-3.5 h-3.5" />
+                <Upload className="w-3.5 h-3.5 text-[#0f766e]" />
                 <span>Tải ảnh lên</span>
               </button>
             </div>
           </div>
 
-          {photoUploadNotice && (
-            <div className="px-3 py-2 bg-blue-50 border border-blue-200 rounded-lg text-[11px] font-semibold text-blue-800 flex items-center justify-between gap-2">
-              <span>{photoUploadNotice}</span>
-              <button
-                type="button"
-                onClick={() => setPhotoUploadNotice(null)}
-                className="text-blue-600 hover:text-blue-900 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            {photos.map((url, i) => (
-              <div
-                key={i}
-                onClick={() => setPreviewPhotoUrl(url)}
-                className="group relative rounded-xl overflow-hidden border border-slate-300 aspect-video bg-slate-200 cursor-pointer"
-              >
-                <img src={url} alt={`Hiện trường ${i + 1}`} className="w-full h-full object-cover transition duration-200 group-hover:scale-105" />
-                <div className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/25 transition flex items-center justify-center">
-                  <ZoomIn className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition drop-shadow" />
-                </div>
+          <div className="p-4 bg-[#f4f8ff] space-y-4">
+            {photoUploadNotice && (
+              <div className="px-3 py-2 bg-blue-50 border border-blue-200 rounded-lg text-[11px] font-semibold text-blue-800 flex items-center justify-between gap-2">
+                <span>{photoUploadNotice}</span>
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleRemovePhoto(i);
-                  }}
-                  title="Xóa ảnh này"
-                  className="absolute top-1.5 right-1.5 p-1 rounded-lg bg-red-600/90 hover:bg-red-700 text-white shadow-xs transition cursor-pointer sm:opacity-0 sm:group-hover:opacity-100"
+                  onClick={() => setPhotoUploadNotice(null)}
+                  className="text-blue-600 hover:text-blue-900 cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
-                <span className="absolute bottom-1 right-1 bg-slate-900/75 text-white text-[9px] px-1.5 py-0.5 rounded font-mono">
-                  Cảng bến #{i + 1}
-                </span>
               </div>
-            ))}
+            )}
 
-            <button
-              type="button"
-              onClick={() => photoInputRef.current?.click()}
-              className="aspect-video rounded-xl border-2 border-dashed border-slate-300 hover:border-blue-500 hover:bg-blue-50/70 bg-white flex flex-col items-center justify-center gap-1.5 text-slate-600 hover:text-blue-700 transition cursor-pointer p-2 text-center"
-            >
-              <ImagePlus className="w-5 h-5" />
-              <span className="text-[11px] font-bold">+ Tải thêm ảnh hiện trường</span>
-              <span className="text-[9px] text-slate-400">Chọn nhiều ảnh hoặc kéo thả</span>
-            </button>
+            {photos.length > 0 && (
+              <div className="flex flex-wrap gap-2.5">
+                {photos.map((url, i) => (
+                  <div
+                    key={i}
+                    onClick={() => setPreviewPhotoUrl(url)}
+                    className="group relative w-28 h-20 sm:w-32 sm:h-24 rounded-xl overflow-hidden border border-slate-300 bg-white shadow-2xs cursor-pointer shrink-0"
+                  >
+                    <img
+                      src={url}
+                      alt={`Hiện trường ${i + 1}`}
+                      className="w-full h-full object-cover transition duration-200 group-hover:scale-105"
+                    />
+                    <div className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/25 transition flex items-center justify-center">
+                      <ZoomIn className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition drop-shadow" />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleRemovePhoto(i);
+                      }}
+                      title="Xóa ảnh này"
+                      className="absolute top-1 right-1 p-1 rounded-md bg-red-600/90 hover:bg-red-700 text-white shadow-xs transition cursor-pointer sm:opacity-0 sm:group-hover:opacity-100"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                    <span className="absolute bottom-1 left-1 bg-slate-900/75 text-white text-[9px] px-1.5 py-0.5 rounded font-mono">
+                      #{i + 1}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* GHI CHÚ KIỂM TRA */}
+            <div className={photos.length > 0 ? 'pt-3 border-t border-[#d3e2f7]' : ''}>
+              <label className="block font-bold text-slate-800 mb-1.5">
+                Ghi chú tổng hợp của nhân viên kiểm tra:
+              </label>
+              <textarea
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                rows={2}
+                className="w-full p-2.5 border border-slate-300 rounded-xl bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                placeholder="Ghi nhận hiện trường..."
+              />
+            </div>
           </div>
-        </div>
-
-        {/* GHI CHÚ KIỂM TRA */}
-        <div>
-          <label className="block font-bold text-slate-700 mb-1">Ghi chú tổng hợp của nhân viên kiểm tra:</label>
-          <textarea
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            rows={2}
-            className="w-full p-2.5 border border-slate-300 rounded-xl bg-white"
-            placeholder="Ghi nhận hiện trường..."
-          />
         </div>
 
         {/* NẾU CÓ MỤC KHÔNG ĐẠT */}
@@ -2168,7 +2084,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 <select
                   value={rejectReasonCategory}
                   onChange={(e) => setRejectReasonCategory(e.target.value)}
-                  className="w-full p-2 border border-slate-300 rounded-lg bg-white"
+                  className="w-full p-2 border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
                 >
                   <option value="SỐ_NGƯỜI_VƯỢT_QUY_ĐỊNH">Số người thực tế vượt quá sức chở</option>
                   <option value="THIẾU_ÁO_PHAO">Thiếu trang thiết bị cứu sinh / Áo phao</option>
@@ -2184,7 +2100,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                   value={rejectDetails}
                   onChange={(e) => setRejectDetails(e.target.value)}
                   placeholder="Ghi rõ nội dung cần khắc phục trước khi rời cảng/bến..."
-                  className="w-full p-2 border border-slate-300 rounded-lg bg-white"
+                  className="w-full p-2 border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
                 />
               </div>
             </div>
@@ -2211,11 +2127,11 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t">
+        <footer className="-mx-5 sm:-mx-6 -mb-5 sm:-mb-6 px-5 sm:px-6 py-4 bg-gradient-to-r from-[#0f293a] via-[#13364a] to-[#0f3d4c] border-t border-[#1e4b60] rounded-b-[20px] sm:rounded-b-[24px] flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
             onClick={handleBackToList}
-            className="px-4 py-2.5 text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
+            className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-xl font-bold flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Quay lại danh sách hồ sơ cần xử lý</span>
@@ -2229,17 +2145,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
               className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs"
             >
               <RotateCcw className="w-4 h-4" />
-              <span>Trả lại Chủ tàu (Gửi Email)</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={!canConclude || !isActionableStatus || isSubmittingReturn}
-              onClick={() => setShowRejectCloseModal(true)}
-              className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-xl font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs"
-            >
-              <XCircle className="w-4 h-4" />
-              <span>Không chấp thuận (Đóng HS)</span>
+              <span>Trả lại cho chủ tàu</span>
             </button>
 
             {canonicalStatus === 'TRA_BQL_CANG' ? (
@@ -2247,7 +2153,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 type="button"
                 disabled={!canConclude || !isActionableStatus || isSubmittingReturn}
                 onClick={handleResubmitToDept}
-                className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl font-black flex items-center gap-2 transition cursor-pointer shadow-sm"
+                className="px-5 py-2.5 bg-[#0d62e8] hover:bg-[#0951c4] disabled:opacity-50 text-white rounded-xl font-black flex items-center gap-2 transition cursor-pointer shadow-sm"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>Gửi lại Sở Xây dựng →</span>
@@ -2264,208 +2170,70 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
               </button>
             )}
           </div>
-        </div>
+        </footer>
       </div>
 
-      {/* Modal Trả Chủ tàu sửa/bổ sung + Thông báo Email */}
+      {/* Modal Trả lại hồ sơ về tài khoản Chủ tàu */}
       {showReturnCaptainModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl p-6 max-w-lg w-full shadow-2xl border border-amber-200 space-y-4 text-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl p-6 max-w-md w-full shadow-2xl border border-amber-200 space-y-4 text-xs">
             <div className="flex items-start justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-black text-amber-950 uppercase">
-                  Trả hồ sơ về tài khoản Chủ tàu bổ sung / chỉnh sửa
-                </h3>
-                <p className="text-[11px] text-slate-600 mt-0.5">
-                  Người nhận: <strong>{selectedTrip.captainName}</strong> • Tàu{' '}
-                  <strong>
-                    {selectedTrip.vesselName} ({selectedTrip.vesselRegNumber})
-                  </strong>
-                </p>
-              </div>
+              <h3 className="font-black text-base text-slate-900">
+                Xác nhận trả hồ sơ {selectedTrip.tripNumber} cho Chủ tàu
+              </h3>
               <button
                 type="button"
-                disabled={isSubmittingReturn}
-                onClick={() => setShowReturnCaptainModal(false)}
+                onClick={() => {
+                  setShowReturnCaptainModal(false);
+                  setReturnModalError(null);
+                }}
                 className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Đóng"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-950 space-y-1">
-              <p className="font-bold">Luồng xử lý &amp; Thông báo Email tự động:</p>
-              <p>
-                Hồ sơ chuyển sang trạng thái <strong>Trả Chủ tàu bổ sung (TRA_CHU_TAU)</strong>, đồng hồ BQL Cảng tạm dừng và hệ thống sẽ <strong>tự động gửi email thông báo lý do trả lại cho Chủ tàu</strong>.
-              </p>
-            </div>
-
-            <div className="p-3 bg-blue-50/80 border border-blue-200 rounded-xl text-[11px] text-blue-950 space-y-2">
-              <div className="flex items-center gap-1.5 font-bold text-blue-900">
-                <Mail className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-                <span>Email Chủ tàu sẽ nhận thông báo:</span>
-              </div>
-              {detectedCaptainEmails.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {detectedCaptainEmails.map((addr) => (
-                    <span
-                      key={addr}
-                      className="px-2 py-0.5 rounded-md bg-white border border-blue-200 font-semibold text-blue-900"
-                    >
-                      {addr}
-                    </span>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-amber-800 font-semibold">
-                  Tài khoản Chủ tàu chưa có địa chỉ email hợp lệ. Vui lòng nhập email Chủ tàu bên dưới để hệ thống gửi thông báo.
-                </p>
-              )}
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Email Chủ tàu bổ sung (tùy chọn, phân tách bởi dấu phẩy):
-                </label>
-                <input
-                  type="text"
-                  value={returnExtraEmails}
-                  onChange={(e) => setReturnExtraEmails(e.target.value)}
-                  placeholder="vd: chutau@gmail.com"
-                  className="w-full p-2 border border-blue-200 rounded-lg bg-white text-xs"
-                />
-              </div>
-            </div>
-
+            <p className="text-slate-600 leading-relaxed">
+              Hồ sơ tàu <strong>{selectedTrip.vesselName} ({selectedTrip.vesselRegNumber})</strong> sẽ được chuyển trực tiếp về tài khoản Chủ tàu (<strong>{selectedTrip.captainName}</strong>) để chỉnh sửa và nộp lại.
+            </p>
             <div>
-              <label className="block font-bold text-slate-700 mb-1">Phạm vi yêu cầu Chủ tàu chỉnh sửa:</label>
-              <select
-                value={returnScope}
-                onChange={(e) => setReturnScope(e.target.value as ReturnScope)}
-                className="w-full p-2.5 border border-slate-300 rounded-xl bg-white font-semibold"
-              >
-                <option value="bo_sung_chung_tu">Bổ sung chứng từ đính kèm / biên lai phí / thông tin</option>
-                <option value="sua_thong_tin_chung">Sửa thông tin chuyến / giờ chạy / hàng hóa</option>
-                <option value="sua_thuyen_vien">Sửa danh sách thuyền viên &amp; chứng chỉ chuyên môn</option>
-                <option value="sua_hanh_khach">Sửa danh sách hành khách / số người</option>
-                <option value="sua_toan_bo">Chỉnh sửa toàn bộ hồ sơ</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">Lý do trả hồ sơ &amp; yêu cầu khắc phục (*):</label>
+              <label className="block font-bold text-slate-800 mb-1">
+                Lý do trả hồ sơ (*):
+              </label>
               <textarea
                 rows={3}
                 value={returnReasonText}
-                onChange={(e) => setReturnReasonText(e.target.value)}
-                placeholder="Nhập rõ nội dung cần Chủ tàu bổ sung (tối thiểu 5 ký tự)..."
-                className="w-full p-2.5 border border-slate-300 rounded-xl"
+                onChange={(e) => {
+                  setReturnReasonText(e.target.value);
+                  if (returnModalError) setReturnModalError(null);
+                }}
+                placeholder="Nhập rõ lý do trả hồ sơ và nội dung cần Chủ tàu bổ sung (tối thiểu 5 ký tự)..."
+                className="w-full p-2.5 border border-slate-300 rounded-xl bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
               />
+              {returnModalError && (
+                <p className="mt-1.5 text-[11px] font-semibold text-red-600">
+                  {returnModalError}
+                </p>
+              )}
             </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                disabled={isSubmittingReturn}
-                onClick={() => setShowReturnCaptainModal(false)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-semibold cursor-pointer"
-              >
-                Hủy
-              </button>
-              <button
-                type="button"
-                disabled={isSubmittingReturn}
-                onClick={() => void handleReturnToCaptain()}
-                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                {isSubmittingReturn ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Đang trả &amp; gửi email...</span>
-                  </>
-                ) : (
-                  <>
-                    <Mail className="w-3.5 h-3.5" />
-                    <span>Xác nhận trả Chủ tàu &amp; Gửi Email</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Không chấp thuận (Đóng hồ sơ & Gửi Email Chủ tàu) */}
-      {showRejectCloseModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl p-6 max-w-md w-full shadow-2xl border border-rose-200 space-y-4 text-xs">
-            <h3 className="text-sm font-black text-rose-950 uppercase">
-              Kết luận Không chấp thuận (Đóng hồ sơ &amp; Thông báo Email)
-            </h3>
-            <p className="text-slate-600 leading-relaxed">
-              Hồ sơ sẽ chuyển sang trạng thái <strong>Không chấp thuận (KHONG_CHAP_THUAN)</strong>, đóng hoàn toàn và tự động gửi email thông báo tới Chủ tàu.
-            </p>
-            <div className="p-3 bg-rose-50/70 border border-rose-200 rounded-xl text-[11px] text-rose-950 space-y-1.5">
-              <div className="flex items-center gap-1.5 font-bold text-rose-900">
-                <Mail className="w-3.5 h-3.5 text-rose-700 shrink-0" />
-                <span>
-                  Email Chủ tàu:{' '}
-                  {detectedCaptainEmails.length > 0
-                    ? detectedCaptainEmails.join(', ')
-                    : 'Chưa có trên tài khoản'}
-                </span>
-              </div>
-              <input
-                type="text"
-                value={returnExtraEmails}
-                onChange={(e) => setReturnExtraEmails(e.target.value)}
-                placeholder="Email Chủ tàu bổ sung (nếu cần)..."
-                className="w-full p-2 border border-rose-200 rounded-lg bg-white text-xs"
-              />
-            </div>
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">Nhóm lý do:</label>
-              <select
-                value={rejectReasonCategory}
-                onChange={(e) => setRejectReasonCategory(e.target.value)}
-                className="w-full p-2 border border-slate-300 rounded-xl bg-white"
-              >
-                <option value="SỐ_NGƯỜI_VƯỢT_QUY_ĐỊNH">Số người thực tế vượt quá sức chở</option>
-                <option value="THIẾU_ÁO_PHAO">Thiếu trang thiết bị cứu sinh / Áo phao</option>
-                <option value="GIẤY_TỜ_HẾT_HẠN">Giấy tờ phương tiện / Chứng chỉ thuyền viên chưa đạt</option>
-                <option value="THỜI_TIẾT_VƯỢT_CẤP">Điều kiện thời tiết / Vị trí neo đậu không an toàn</option>
-                <option value="HÀNG_HÓA_QUÁ_TẢI">Hàng hóa độc hại hoặc vượt trọng tải</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">Lý do chi tiết (*):</label>
-              <textarea
-                rows={3}
-                value={rejectDetails}
-                onChange={(e) => setRejectDetails(e.target.value)}
-                placeholder="Ghi rõ căn cứ không chấp thuận..."
-                className="w-full p-2.5 border border-slate-300 rounded-xl"
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={isSubmittingReturn}
-                onClick={() => setShowRejectCloseModal(false)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-semibold cursor-pointer"
+                onClick={() => {
+                  setShowReturnCaptainModal(false);
+                  setReturnModalError(null);
+                }}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold cursor-pointer"
               >
                 Đóng
               </button>
               <button
                 type="button"
-                disabled={isSubmittingReturn}
-                onClick={() => void handleConclusion('INELIGIBLE')}
-                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
+                onClick={handleReturnToCaptain}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-black flex items-center gap-1.5 cursor-pointer"
               >
-                {isSubmittingReturn ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Đang xử lý...</span>
-                  </>
-                ) : (
-                  <span>Xác nhận Không chấp thuận &amp; Gửi Email</span>
-                )}
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Xác nhận trả hồ sơ</span>
               </button>
             </div>
           </div>
@@ -2539,12 +2307,8 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                           `ĐK-${selectedTrip.vesselRegNumber.replace('-', '/')}`,
                         issuer: 'Sở Xây dựng tỉnh Quảng Ngãi (Phòng QLVT & ATGT)',
                         issueDate: certRegIssueDate,
-                        setIssueDate: setCertRegIssueDate,
                         expireDate: certRegExpireDate,
-                        setExpireDate: setCertRegExpireDate,
                         note: certRegNote,
-                        setNote: setCertRegNote,
-                        validity: getCertValidityInfo(certRegExpireDate, true),
                         uploadedDoc: uploadedDocs.find((d) => d.category === 'REGISTRATION_CERT'),
                         scopeSummary:
                           'Chứng nhận quyền sở hữu hợp pháp, số đăng ký hành chính, cảng đăng ký và các thông số kỹ thuật cơ bản của phương tiện thủy nội địa mang cấp VR-SB.',
@@ -2556,12 +2320,8 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                         certNo: `ATKT-${selectedTrip.vesselRegNumber}/${(certTechIssueDate || '2025').slice(0, 4)}`,
                         issuer: 'Chi cục Đăng kiểm số 4 - Cục Đăng kiểm Việt Nam',
                         issueDate: certTechIssueDate,
-                        setIssueDate: setCertTechIssueDate,
                         expireDate: certTechExpireDate,
-                        setExpireDate: setCertTechExpireDate,
                         note: certTechNote,
-                        setNote: setCertTechNote,
-                        validity: getCertValidityInfo(certTechExpireDate, false),
                         uploadedDoc: uploadedDocs.find((d) => d.category === 'TECH_SAFETY_CERT'),
                         scopeSummary:
                           'Xác nhận kết cấu thân vỏ, máy chính, hệ thống lái, trang thiết bị cứu sinh (áo phao, phao tròn), trang thiết bị phòng chống cháy nổ và ngăn ngừa ô nhiễm môi trường đáp ứng QCVN 72:2013/BGTVT.',
@@ -2572,12 +2332,8 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                         certNo: `BH-TNDS-${(certInsIssueDate || '2026').slice(0, 4)}/${selectedTrip.vesselRegNumber.replace('QNg-', '')}`,
                         issuer: 'Tổng Công ty Bảo hiểm Bảo Việt - Chi nhánh Quảng Ngãi',
                         issueDate: certInsIssueDate,
-                        setIssueDate: setCertInsIssueDate,
                         expireDate: certInsExpireDate,
-                        setExpireDate: setCertInsExpireDate,
                         note: certInsNote,
-                        setNote: setCertInsNote,
-                        validity: getCertValidityInfo(certInsExpireDate, false),
                         uploadedDoc: uploadedDocs.find((d) => d.category === 'CIVIL_INSURANCE'),
                         scopeSummary: `Bảo hiểm trách nhiệm dân sự bắt buộc cho tối đa ${selectedVessel?.maxPassengers ?? 35} hành khách, ${selectedVessel?.minCrew ?? 3} thuyền viên và thiệt hại tài sản bên thứ ba theo quy định hiện hành.`,
                       };
@@ -2595,11 +2351,6 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                               {activeConfig.fullName}
                             </h4>
                           </div>
-                          <span
-                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-black ${activeConfig.validity.colorClass}`}
-                          >
-                            {activeConfig.validity.label}
-                          </span>
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -2636,9 +2387,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                             <span className="font-bold text-slate-900 text-xs mt-0.5 block">
                               {activeConfig.expireDate
                                 ? formatViDate(activeConfig.expireDate)
-                                : isReg
-                                ? 'Không thời hạn (Vô thời hạn)'
-                                : 'Chưa cập nhật'}
+                                : 'Không thời hạn'}
                             </span>
                           </div>
                           <div className="p-2.5 bg-white rounded-lg border border-slate-200">
@@ -2811,42 +2560,13 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                         )}
                       </div>
 
-                      {/* D. Cập nhật trực tiếp tại biên bản */}
-                      <div className="p-4 rounded-xl border border-teal-200 bg-teal-50/50 space-y-3">
-                        <h5 className="font-black text-teal-950 uppercase text-[11px]">
-                          Cập nhật thông tin đối chiếu vào Biên bản Mục I
-                        </h5>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          <div>
-                            <label className="block font-bold text-slate-700 mb-1">Ngày cấp</label>
-                            <input
-                              type="date"
-                              value={activeConfig.issueDate}
-                              onChange={(e) => activeConfig.setIssueDate(e.target.value)}
-                              className="w-full p-2 border border-slate-300 rounded-lg bg-white text-xs"
-                            />
-                          </div>
-                          <div>
-                            <label className="block font-bold text-slate-700 mb-1">Ngày hết hạn</label>
-                            <input
-                              type="date"
-                              value={activeConfig.expireDate}
-                              onChange={(e) => activeConfig.setExpireDate(e.target.value)}
-                              className="w-full p-2 border border-slate-300 rounded-lg bg-white text-xs"
-                            />
-                          </div>
-                          <div>
-                            <label className="block font-bold text-slate-700 mb-1">Ghi chú kiểm tra</label>
-                            <input
-                              type="text"
-                              value={activeConfig.note}
-                              onChange={(e) => activeConfig.setNote(e.target.value)}
-                              placeholder="Ví dụ: Đã đối chiếu bản chính hợp lệ..."
-                              className="w-full p-2 border border-slate-300 rounded-lg bg-white text-xs"
-                            />
-                          </div>
+                      {/* Thông tin ghi chú của giấy chứng nhận (chỉ xem) */}
+                      {activeConfig.note && (
+                        <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 text-[11px] text-slate-700">
+                          <strong className="text-slate-900">Ghi chú kèm giấy chứng nhận: </strong>
+                          {activeConfig.note}
                         </div>
-                      </div>
+                      )}
                     </>
                   );
                 })()
@@ -2860,9 +2580,14 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                     </h4>
 
                     {selectedTrip.uploadedDocuments && selectedTrip.uploadedDocuments.length > 0 ? (
-                      <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden bg-white">
-                        {selectedTrip.uploadedDocuments.map((doc) => (
-                          <div key={doc.id} className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="divide-y divide-[#d3e2f7] border border-[#c8dcf7] rounded-xl overflow-hidden bg-white">
+                        {selectedTrip.uploadedDocuments.map((doc, docIdx) => (
+                          <div
+                            key={doc.id}
+                            className={`p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-colors ${
+                              docIdx % 2 === 0 ? 'bg-white hover:bg-blue-50/70' : 'bg-[#eaf2fc] hover:bg-[#dceafb]'
+                            }`}
+                          >
                             <div className="space-y-0.5">
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 text-[10px] font-bold">
@@ -2918,22 +2643,21 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                       <UserCheck className="w-4 h-4 text-teal-600" />
                       2. Danh bạ chứng chỉ chuyên môn thuyền viên trên chuyến ({selectedTrip.crewMembers.length} người)
                     </h4>
-                    <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <div className="overflow-x-auto border border-[#c8dcf7] rounded-xl">
                       <table className="w-full text-left border-collapse">
-                        <thead className="bg-slate-100 text-slate-700 text-[10px] font-bold uppercase">
+                        <thead className="bg-[#d9e8fc] text-[#07244d] text-[10px] font-bold uppercase border-b border-[#bdd5f6]">
                           <tr>
-                            <th className="py-2 px-3 border-b">Họ và tên</th>
-                            <th className="py-2 px-3 border-b">Chức danh</th>
-                            <th className="py-2 px-3 border-b">Số bằng / CCCM</th>
-                            <th className="py-2 px-3 border-b">Hạng chứng chỉ</th>
-                            <th className="py-2 px-3 border-b">Hạn sử dụng</th>
-                            <th className="py-2 px-3 border-b text-right">Tệp PDF / Ảnh</th>
+                            <th className="py-2.5 px-3">Họ và tên</th>
+                            <th className="py-2.5 px-3">Chức danh</th>
+                            <th className="py-2.5 px-3">Số bằng / CCCM</th>
+                            <th className="py-2.5 px-3">Hạng chứng chỉ</th>
+                            <th className="py-2.5 px-3">Hạn sử dụng</th>
+                            <th className="py-2.5 px-3 text-right">Tệp PDF / Ảnh</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-200 bg-white text-[11px]">
+                        <tbody className="divide-y divide-[#d3e2f7] text-[11px]">
                           {selectedTrip.crewMembers.map((crew, idx) => {
                             const fullCrew = repository.getCrewById(crew.crewId);
-                            const cVal = getCertValidityInfo(crew.certExpireDate, false);
                             const tripCrewDoc = selectedTrip.uploadedDocuments?.find(
                               (d) => d.category === 'CREW_CERTIFICATE' && (d.crewId === crew.crewId || (idx === 0 && !d.crewId))
                             );
@@ -2941,20 +2665,20 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                             const hasUploadedFile = Boolean(certAttachment?.storageKey || certAttachment?.previewUrl || certAttachment?.serverUrl);
 
                             return (
-                              <tr key={crew.crewId || idx}>
+                              <tr
+                                key={crew.crewId || idx}
+                                className={`transition-colors ${
+                                  idx % 2 === 0 ? 'bg-white hover:bg-blue-50/70' : 'bg-[#eaf2fc] hover:bg-[#dceafb]'
+                                }`}
+                              >
                                 <td className="py-2 px-3 font-bold text-slate-900">{crew.fullName}</td>
                                 <td className="py-2 px-3 text-slate-700">{crew.positionTitle}</td>
                                 <td className="py-2 px-3 font-mono font-semibold text-slate-800">{crew.certNumber}</td>
                                 <td className="py-2 px-3 text-slate-700">
                                   {fullCrew?.certType || `Chứng chỉ ${crew.positionTitle}`}
                                 </td>
-                                <td className="py-2 px-3">
-                                  <span className="font-semibold text-slate-900 mr-2">
-                                    {formatViDate(crew.certExpireDate)}
-                                  </span>
-                                  <span className={`inline-block px-1.5 py-0.5 rounded border text-[9px] font-bold ${cVal.colorClass}`}>
-                                    {cVal.label}
-                                  </span>
+                                <td className="py-2 px-3 font-semibold text-slate-900 whitespace-nowrap">
+                                  {crew.certExpireDate ? formatViDate(crew.certExpireDate) : 'Không thời hạn'}
                                 </td>
                                 <td className="py-2 px-3 text-right">
                                   <button
@@ -3004,7 +2728,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
             {/* Footer Modal */}
             <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
               <span className="text-[11px] text-slate-500">
-                Thông tin chỉnh sửa sẽ tự động cập nhật trực tiếp vào Mục I của Biên bản kiểm tra.
+                Thông tin hồ sơ do Chủ tàu gửi lên chỉ dùng để đối chiếu, không được chỉnh sửa.
               </span>
               <button
                 type="button"

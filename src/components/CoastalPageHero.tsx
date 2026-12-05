@@ -12,6 +12,7 @@ interface CoastalPageHeroProps {
   icon?: React.ReactNode;
   showShipArtwork?: boolean;
   rightContent?: React.ReactNode;
+  stackRightContent?: boolean;
   className?: string;
 }
 
@@ -26,6 +27,7 @@ export const CoastalPageHero: React.FC<CoastalPageHeroProps> = ({
   icon,
   showShipArtwork = true,
   rightContent,
+  stackRightContent = false,
   className = '',
 }) => {
   return (
@@ -58,8 +60,18 @@ export const CoastalPageHero: React.FC<CoastalPageHeroProps> = ({
         <rect x="328" y="172" width="42" height="10" rx="2" fill="#38bdf8" fillOpacity="0.7" />
       </svg>
 
-      <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4 sm:gap-5">
-        <div className="flex items-start sm:items-center gap-3.5 sm:gap-5 min-w-0 flex-1">
+      <div
+        className={`relative z-10 flex flex-col ${
+          stackRightContent
+            ? 'gap-4'
+            : 'lg:flex-row lg:flex-wrap lg:items-center justify-between gap-4 sm:gap-5'
+        }`}
+      >
+        <div
+          className={`flex items-start sm:items-center gap-3.5 sm:gap-5 min-w-0 flex-1 ${
+            stackRightContent ? '' : 'lg:min-w-[360px]'
+          }`}
+        >
           {icon ? (
             <div className="hidden sm:flex w-14 h-14 lg:w-16 lg:h-16 rounded-2xl bg-white/15 border border-white/25 backdrop-blur-xs items-center justify-center shrink-0 shadow-xs text-white">
               {icon}
@@ -83,7 +95,7 @@ export const CoastalPageHero: React.FC<CoastalPageHeroProps> = ({
               {title}
             </h1>
             {subtitle && (
-              <p className="text-xs sm:text-[13px] text-blue-100/95 italic max-w-2xl font-medium leading-relaxed">
+              <p className="w-full text-xs sm:text-[13px] text-blue-100/95 italic font-medium leading-relaxed">
                 {subtitle}
               </p>
             )}
@@ -94,7 +106,13 @@ export const CoastalPageHero: React.FC<CoastalPageHeroProps> = ({
         </div>
 
         {rightContent && (
-          <div className="shrink-0 flex flex-wrap items-center gap-2.5 self-start lg:self-center">
+          <div
+            className={`max-w-full flex flex-wrap items-center gap-2.5 ${
+              stackRightContent
+                ? 'w-full pt-3 border-t border-white/15'
+                : 'shrink-0 self-start lg:self-center'
+            }`}
+          >
             {rightContent}
           </div>
         )}
