@@ -38,6 +38,11 @@ interface DocumentPreviewModalProps {
   previewUrl?: string;
   storageKey?: string;
   serverUrl?: string;
+  tripNumber?: string;
+  docId?: string;
+  docCategory?: string;
+  emptyTitle?: string;
+  emptyDescription?: string;
   metadata?: PreviewMetadataItem[];
   canUpload?: boolean;
   onUploadFile?: (file: File) => Promise<void>;
@@ -57,6 +62,11 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
   previewUrl,
   storageKey,
   serverUrl,
+  tripNumber,
+  docId,
+  docCategory,
+  emptyTitle,
+  emptyDescription,
   metadata = [],
   canUpload = false,
   onUploadFile,
@@ -78,7 +88,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     setUploadError(null);
 
     const loadContent = async () => {
-      if (!storageKey && !previewUrl && !serverUrl) {
+      if (!storageKey && !previewUrl && !serverUrl && !tripNumber) {
         setResolvedDataUrl(null);
         setBlobUrl(null);
         return;
@@ -86,11 +96,42 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
 
       setIsLoading(true);
       try {
-        const dataUrl = await fileStorageService.resolveFileDataUrl(storageKey, previewUrl, serverUrl);
+        let dataUrl = await fileStorageService.resolveFileDataUrl(storageKey, previewUrl, serverUrl);
+
+        if (!dataUrl && tripNumber) {
+          try {
+            const { dossierArchiveService } = await import('../services/dossierArchiveService');
+            const archive = await dossierArchiveService.getDossierArchive(tripNumber);
+            const files = archive?.files || [];
+            const matched =
+              (docId ? files.find((f) => f.docId === docId) : undefined) ||
+              (fileName
+                ? files.find(
+                    (f) =>
+                      f.originalFileName === fileName ||
+                      f.storedFileName === fileName
+                  )
+                : undefined) ||
+              (docCategory
+                ? [...files].reverse().find((f) => f.category === docCategory)
+                : undefined);
+            if (matched?.downloadUrl) {
+              dataUrl = await fileStorageService.resolveFileDataUrl(
+                undefined,
+                undefined,
+                matched.downloadUrl
+              );
+            }
+          } catch {
+            // ignore archive lookup errors
+          }
+        }
+
         if (!active) return;
         setResolvedDataUrl(dataUrl);
 
-        if (dataUrl && (fileType === 'PDF' || dataUrl.startsWith('data:application/pdf'))) {
+        const resolvedIsImage = Boolean(dataUrl?.startsWith('data:image/'));
+        if (dataUrl && !resolvedIsImage && (fileType === 'PDF' || dataUrl.startsWith('data:application/pdf'))) {
           const objUrl = fileStorageService.dataUrlToBlobUrl(dataUrl);
           if (objUrl && objUrl.startsWith('blob:')) {
             createdObjectUrl = objUrl;
@@ -112,14 +153,16 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
         URL.revokeObjectURL(createdObjectUrl);
       }
     };
-  }, [isOpen, storageKey, previewUrl, serverUrl, fileType]);
+  }, [isOpen, storageKey, previewUrl, serverUrl, fileType, tripNumber, docId, docCategory, fileName]);
 
   if (!isOpen) return null;
 
+  const isImageData = Boolean(resolvedDataUrl?.startsWith('data:image/'));
   const isPdf =
-    fileType === 'PDF' ||
-    Boolean(resolvedDataUrl?.startsWith('data:application/pdf')) ||
-    Boolean(fileName?.toLowerCase().endsWith('.pdf'));
+    !isImageData &&
+    (fileType === 'PDF' ||
+      Boolean(resolvedDataUrl?.startsWith('data:application/pdf')) ||
+      Boolean(fileName?.toLowerCase().endsWith('.pdf')));
 
   const displayUrl = isPdf ? blobUrl || resolvedDataUrl : resolvedDataUrl;
 
@@ -261,19 +304,21 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
               )}
               <div className="space-y-1 max-w-md mx-auto">
                 <p className="text-sm font-bold text-slate-900">
-                  {fileName
-                    ? `Tài liệu tham chiếu điện tử: ${fileName}`
-                    : 'Chưa có tệp PDF hoặc hình ảnh chứng chỉ được tải lên'}
+                  {emptyTitle ||
+                    (fileName
+                      ? `Tài liệu tham chiếu điện tử: ${fileName}`
+                      : 'Chưa có tệp PDF hoặc hình ảnh được tải lên')}
                 </p>
                 <p className="text-xs text-slate-500">
-                  {fileName
-                    ? 'Đây là bản ghi thông tin chứng chỉ mặc định từ hệ thống. Thuyền trưởng / Chủ tàu hoặc Quản trị viên có thể tải tệp PDF hoặc ảnh chụp bản gốc để xem trực tiếp.'
-                    : 'Thuyền trưởng / Chủ tàu có thể tải lên bản scan PDF hoặc ảnh chụp chứng chỉ chuyên môn để lưu hồ sơ và phục vụ kiểm tra.'}
+                  {emptyDescription ||
+                    (fileName
+                      ? 'Không tìm thấy bản ảnh/PDF lưu trên trình duyệt hoặc máy chủ cho tài liệu này. Chủ tàu / Thuyền trưởng có thể tải lại tệp bản gốc để xem trực tiếp.'
+                      : 'Chủ tàu / Thuyền trưởng chưa tải lên bản scan PDF hoặc ảnh chụp chứng từ này.')}
                 </p>
-                {fileName && (
+                {fileName && !emptyTitle && (
                   <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full mt-1">
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    Thông tin bằng cấp đã đồng bộ trên danh mục VR-SB
+                    Thông tin hồ sơ đã ghi nhận trên hệ thống
                   </p>
                 )}
               </div>

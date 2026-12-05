@@ -2029,6 +2029,12 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         if (targetCategory === 'REGISTRATION_CERT' || targetCategory === 'TECH_SAFETY_CERT' || targetCategory === 'CIVIL_INSURANCE') {
           return [...prev.filter((d) => d.category !== targetCategory), newDoc];
         }
+        if (targetCategory === 'FEE_RECEIPT') {
+          const withoutDummyPlaceholders = prev.filter(
+            (d) => !(d.category === 'FEE_RECEIPT' && !d.storageKey && !d.previewUrl && !d.serverUrl)
+          );
+          return [...withoutDummyPlaceholders, newDoc];
+        }
         return [...prev, newDoc];
       });
       setDocNoteInput('');
@@ -2323,6 +2329,25 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       .syncTripToServer(submittedTrip, {
         actorName: currentUser.fullName,
         syncPendingAttachments: true,
+      })
+      .then((syncRes) => {
+        if (syncRes.uploadedCount > 0 && submittedTrip.uploadedDocuments?.length) {
+          const latest = repository.getTripById(submittedTrip.id);
+          if (latest) {
+            const byId = new Map(submittedTrip.uploadedDocuments.map((d) => [d.id, d]));
+            const mergedDocs = (latest.uploadedDocuments || []).map((doc) => {
+              const syncedDoc = byId.get(doc.id);
+              if (!syncedDoc?.serverUrl || doc.serverUrl) return doc;
+              return {
+                ...doc,
+                serverUrl: syncedDoc.serverUrl,
+                serverPath: syncedDoc.serverPath,
+                serverStoredName: syncedDoc.serverStoredName,
+              };
+            });
+            repository.saveTrip({ ...latest, uploadedDocuments: mergedDocs });
+          }
+        }
       })
       .catch(() => {});
 

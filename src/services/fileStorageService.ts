@@ -11,7 +11,7 @@
 const DB_NAME = 'vrsb_files_db';
 const DB_VERSION = 1;
 const STORE_NAME = 'documents';
-const INLINE_PREVIEW_LIMIT_BYTES = 220 * 1024; // ~220KB giữ inline trong metadata để mở nhanh
+const INLINE_PREVIEW_LIMIT_BYTES = 105_000; // ~78KB ảnh JPEG xem trước đồng bộ an toàn qua Firestore & đa thiết bị
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15MB
 
 export interface StoredFileResult {
@@ -195,6 +195,60 @@ async function compressImageIfNeeded(file: File): Promise<{ dataUrl: string; mim
   });
 }
 
+/**
+ * Tạo bản ảnh JPEG xem trước rõ nét nhưng đủ gọn (<= maxChars) để đồng bộ an toàn qua Firestore
+ * giúp cán bộ Ban QL Cảng / Sở Xây dựng ở thiết bị hoặc trình duyệt khác luôn xem được ảnh biên lai / giấy tờ.
+ */
+async function createSyncableImagePreview(
+  dataUrl: string,
+  maxChars = INLINE_PREVIEW_LIMIT_BYTES
+): Promise<string | undefined> {
+  if (!dataUrl.startsWith('data:image/')) return undefined;
+  if (dataUrl.length <= maxChars) return dataUrl;
+  if (typeof document === 'undefined') return undefined;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const steps: Array<[number, number]> = [
+          [1080, 0.72],
+          [900, 0.62],
+          [760, 0.54],
+          [640, 0.46],
+          [520, 0.4],
+        ];
+        for (const [maxDim, quality] of steps) {
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            const ratio = Math.min(maxDim / width, maxDim / height);
+            width = Math.max(1, Math.round(width * ratio));
+            height = Math.max(1, Math.round(height * ratio));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) continue;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          const candidate = canvas.toDataURL('image/jpeg', quality);
+          if (candidate.length <= maxChars) {
+            resolve(candidate);
+            return;
+          }
+        }
+        resolve(undefined);
+      } catch {
+        resolve(undefined);
+      }
+    };
+    img.onerror = () => resolve(undefined);
+    img.src = dataUrl;
+  });
+}
+
 export function formatReadableFileSize(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 KB';
   const kb = Math.max(1, Math.round(bytes / 1024));
@@ -252,6 +306,12 @@ export const fileStorageService = {
     const storageKey = `${keyPrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     await putInIndexedDB(storageKey, finalDataUrl);
 
+    const previewUrl = isPdf
+      ? finalDataUrl.length <= INLINE_PREVIEW_LIMIT_BYTES
+        ? finalDataUrl
+        : undefined
+      : await createSyncableImagePreview(finalDataUrl, INLINE_PREVIEW_LIMIT_BYTES);
+
     return {
       storageKey,
       fileName: file.name,
@@ -259,12 +319,12 @@ export const fileStorageService = {
       mimeType: finalMimeType,
       fileSize: formatReadableFileSize(finalSizeBytes),
       uploadedAt: formatViUploadTimestamp(),
-      previewUrl: finalDataUrl.length <= INLINE_PREVIEW_LIMIT_BYTES ? finalDataUrl : undefined,
+      previewUrl,
     };
   },
 
   /**
-   * Nạp nội dung Data URL từ cache / IndexedDB, inline previewUrl hoặc tải có xác thực từ Server.
+   * Nạp nội dung Data URL từ cache / IndexedDB, tải bản gốc có xác thực từ Server hoặc dùng ảnh xem trước inline.
    */
   async resolveFileDataUrl(
     storageKey?: string,
@@ -275,15 +335,7 @@ export const fileStorageService = {
       const stored = await getFromIndexedDB(storageKey);
       if (stored) return stored;
     }
-    if (inlinePreviewUrl) {
-      if (
-        inlinePreviewUrl.startsWith('data:') ||
-        inlinePreviewUrl.startsWith('blob:') ||
-        (inlinePreviewUrl.startsWith('http') && !inlinePreviewUrl.includes('/api/dossiers/'))
-      ) {
-        return inlinePreviewUrl;
-      }
-    }
+
     const targetServerUrl =
       serverUrl ||
       (inlinePreviewUrl && inlinePreviewUrl.startsWith('/api/dossiers/') ? inlinePreviewUrl : undefined);
@@ -300,7 +352,17 @@ export const fileStorageService = {
           return await readFileAsDataUrl(blob);
         }
       } catch {
-        // ignore network error
+        // ignore network error and fall back to inline preview
+      }
+    }
+
+    if (inlinePreviewUrl) {
+      if (
+        inlinePreviewUrl.startsWith('data:') ||
+        inlinePreviewUrl.startsWith('blob:') ||
+        (inlinePreviewUrl.startsWith('http') && !inlinePreviewUrl.includes('/api/dossiers/'))
+      ) {
+        return inlinePreviewUrl;
       }
     }
     return null;
