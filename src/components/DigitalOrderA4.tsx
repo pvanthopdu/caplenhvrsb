@@ -53,6 +53,10 @@ interface DigitalOrderA4Props {
    */
   canEditOrderNumber?: boolean;
   onSaveOrderNumber?: (nextOrderNumber: string) => void;
+  /**
+   * Khi true (hoặc giấy phép đã duyệt/phát hành), chỉ hiển thị duy nhất nút Tải file PDF.
+   */
+  pdfOnlyActions?: boolean;
 }
 
 export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
@@ -64,6 +68,7 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
   orderNumberOverride,
   canEditOrderNumber = false,
   onSaveOrderNumber,
+  pdfOnlyActions = false,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
@@ -153,15 +158,17 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
       : trip.approvedByName;
 
   const normalizedStatus = normalizeStatus(trip.status);
-  const isActuallySigned = Boolean(
-    trip.issuedAt ||
-      trip.approvedAt ||
-      ['DA_CAP_PHEP', 'DA_XUAT_BEN', 'DA_CAP_BEN', 'THU_HOI', 'HET_HIEU_LUC', 'TAM_GIU_BIEN_PHONG'].includes(
-        normalizedStatus
-      )
-  );
+  const isIssuedStatus = [
+    'DA_CAP_PHEP',
+    'DA_XUAT_BEN',
+    'DA_CAP_BEN',
+    'THU_HOI',
+    'HET_HIEU_LUC',
+    'TAM_GIU_BIEN_PHONG',
+  ].includes(normalizedStatus);
   const shouldRenderStampAndSignature =
-    !isDraftForSignature && (forceShowStamp || isActuallySigned);
+    !isDraftForSignature && (forceShowStamp || isIssuedStatus);
+  const isPdfOnlyMode = Boolean(pdfOnlyActions || (!isDraftForSignature && isIssuedStatus));
 
   const archiveOrderFilesToServer = async (includePdf: boolean, showFeedback: boolean) => {
     if (!trip.tripNumber) return;
@@ -248,9 +255,9 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
     try {
       const fileName = `Giay_Phep_Roi_Cang_${permitNo.replace(/[\/\\]/g, '_')}.pdf`;
       const ok = await downloadOrderPdf('printable-order-a4', fileName);
-      if (ok) {
+      if (ok && !isPdfOnlyMode && !isIssuedStatus) {
         void archiveOrderFilesToServer(true, false);
-      } else {
+      } else if (!ok && !isPdfOnlyMode) {
         triggerPrintOrder();
       }
     } finally {
@@ -276,22 +283,26 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => exportPassengersToExcel(trip)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>DS Hành khách</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadWord}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#0b4ea8] bg-[#eaf2ff] hover:bg-[#d8e8ff] border border-[#b8d4ff] rounded-xl transition cursor-pointer"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>Tải Word (.doc)</span>
-              </button>
+              {!isPdfOnlyMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => exportPassengersToExcel(trip)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>DS Hành khách</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadWord}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#0b4ea8] bg-[#eaf2ff] hover:bg-[#d8e8ff] border border-[#b8d4ff] rounded-xl transition cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Tải Word (.doc)</span>
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 disabled={isExportingPdf}
@@ -303,30 +314,34 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
                 ) : (
                   <Download className="w-3.5 h-3.5" />
                 )}
-                <span>{isExportingPdf ? 'Đang xuất PDF...' : 'Tải PDF'}</span>
+                <span>{isExportingPdf ? 'Đang xuất PDF...' : 'Tải file PDF'}</span>
               </button>
-              <button
-                type="button"
-                disabled={isArchivingServer}
-                onClick={() => archiveOrderFilesToServer(true, true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 disabled:opacity-60 rounded-xl transition cursor-pointer"
-                title={`Lưu bản lệnh PDF/Word vào thư mục ${trip.tripNumber}/lenh-cap-phep trên Server`}
-              >
-                {isArchivingServer ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Server className="w-3.5 h-3.5 text-emerald-700" />
-                )}
-                <span>{isArchivingServer ? 'Đang lưu Server...' : 'Lưu lên Server'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={triggerPrintOrder}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-extrabold text-white bg-[#0d62e8] hover:bg-[#084fc0] rounded-xl transition cursor-pointer shadow-xs"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>In Giấy phép (A4)</span>
-              </button>
+              {!isPdfOnlyMode && (
+                <>
+                  <button
+                    type="button"
+                    disabled={isArchivingServer}
+                    onClick={() => archiveOrderFilesToServer(true, true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 disabled:opacity-60 rounded-xl transition cursor-pointer"
+                    title={`Lưu bản lệnh PDF/Word vào thư mục ${trip.tripNumber}/lenh-cap-phep trên Server`}
+                  >
+                    {isArchivingServer ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Server className="w-3.5 h-3.5 text-emerald-700" />
+                    )}
+                    <span>{isArchivingServer ? 'Đang lưu Server...' : 'Lưu lên Server'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={triggerPrintOrder}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-extrabold text-white bg-[#0d62e8] hover:bg-[#084fc0] rounded-xl transition cursor-pointer shadow-xs"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>In Giấy phép (A4)</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -354,7 +369,13 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
                   UBND TỈNH QUẢNG NGÃI
                 </p>
                 <p className="text-[11.5pt] sm:text-[12pt] font-bold uppercase leading-tight mt-0.5">
-                  SỞ XÂY DỰNG
+                  <span className="inline-block">
+                    SỞ XÂY DỰNG
+                    <span
+                      aria-hidden="true"
+                      className="block w-1/3 mx-auto border-b border-black mt-1"
+                    />
+                  </span>
                 </p>
               </div>
               <div className="sm:col-span-7 print:col-span-7 min-w-0">
@@ -456,15 +477,10 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
               {/* Dòng 6: Hàng hóa quá cảnh */}
               <div>
                 <p className="break-words">
-                  Hàng hóa quá cảnh:{' '}
+                  Hàng hóa quá cảnh:
                   {trip.hasTransitCargo && trip.cargoDescription ? (
-                    <strong>{trip.cargoDescription}</strong>
-                  ) : (
-                    <span
-                      className="inline-block w-36 sm:w-64 max-w-full border-b border-dotted border-black align-baseline"
-                      aria-hidden="true"
-                    />
-                  )}
+                    <> <strong>{trip.cargoDescription}</strong></>
+                  ) : null}
                 </p>
                 <p className="text-[10.5pt] sm:text-[11.5pt]">Transit cargo</p>
               </div>

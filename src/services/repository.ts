@@ -926,7 +926,7 @@ class Repository {
       case 'PORT_STAFF':
         return 'port-inspect';
       case 'CAPTAIN':
-        return 'create-trip';
+        return 'trips';
       case 'VERIFIER':
         return 'public-verify';
       case 'BP_TRUC':
@@ -2111,13 +2111,76 @@ class Repository {
     const normalizedStatus = normalizeStatus(trip.status);
     const bqlClk = this.computeBqlClockMinutes(trip);
     const deptClk = this.computeDeptClockMinutes(trip);
-    const normalizedTrip: TripRecord = {
+    const trips = this.getTrips();
+    const index = trips.findIndex((t) => t.id === trip.id);
+    const existing = index >= 0 ? trips[index] : undefined;
+
+    const lockedStatuses = new Set([
+      'DA_CAP_PHEP',
+      'TAM_GIU_BIEN_PHONG',
+      'DA_XUAT_BEN',
+      'DA_CAP_BEN',
+      'HET_HIEU_LUC',
+      'THU_HOI',
+    ]);
+
+    let normalizedTrip: TripRecord = {
       ...trip,
       status: normalizedStatus,
       isOverallOverdue: Boolean(trip.isOverallOverdue || bqlClk.isRed || deptClk.isRed),
     };
-    const trips = this.getTrips();
-    const index = trips.findIndex((t) => t.id === normalizedTrip.id);
+
+    // Khóa cố định toàn bộ thông tin Giấy phép sau khi đã phát hành lên ứng dụng
+    if (
+      existing &&
+      lockedStatuses.has(normalizeStatus(existing.status)) &&
+      lockedStatuses.has(normalizedStatus)
+    ) {
+      const existingHasServerPdf = Boolean(
+        existing.issuedPdfUrl && existing.issuedPdfUrl.startsWith('/api/dossiers/')
+      );
+      const incomingHasServerPdf = Boolean(
+        trip.issuedPdfUrl && trip.issuedPdfUrl.startsWith('/api/dossiers/')
+      );
+      const lockedPdfUrl = existingHasServerPdf
+        ? existing.issuedPdfUrl
+        : incomingHasServerPdf
+        ? trip.issuedPdfUrl
+        : existing.issuedPdfUrl || trip.issuedPdfUrl;
+      const lockedPdfName = existing.issuedPdfName || trip.issuedPdfName;
+      const lockedPdfServerPath = existing.issuedPdfServerPath || trip.issuedPdfServerPath;
+
+      normalizedTrip = {
+        ...normalizedTrip,
+        orderNumber: existing.orderNumber || normalizedTrip.orderNumber,
+        verificationCode: existing.verificationCode || normalizedTrip.verificationCode,
+        qrPayloadUrl: existing.qrPayloadUrl || normalizedTrip.qrPayloadUrl,
+        issuedAt: existing.issuedAt || normalizedTrip.issuedAt,
+        orderValidUntil: existing.orderValidUntil || normalizedTrip.orderValidUntil,
+        approvedByName: existing.approvedByName || normalizedTrip.approvedByName,
+        approvedByTitle: existing.approvedByTitle || normalizedTrip.approvedByTitle,
+        sealedAt: existing.sealedAt || normalizedTrip.sealedAt,
+        sealedByName: existing.sealedByName || normalizedTrip.sealedByName,
+        issuedPdfUrl: lockedPdfUrl,
+        issuedPdfName: lockedPdfName,
+        issuedPdfServerPath: lockedPdfServerPath,
+        officeSubmissionRecord:
+          existing.officeSubmissionRecord || normalizedTrip.officeSubmissionRecord
+            ? {
+                ...(normalizedTrip.officeSubmissionRecord || { returns: [] }),
+                ...(existing.officeSubmissionRecord || {}),
+                issuedPdfUrl:
+                  existing.officeSubmissionRecord?.issuedPdfUrl &&
+                  existing.officeSubmissionRecord.issuedPdfUrl.startsWith('/api/dossiers/')
+                    ? existing.officeSubmissionRecord.issuedPdfUrl
+                    : lockedPdfUrl,
+                issuedPdfName: existing.officeSubmissionRecord?.issuedPdfName || lockedPdfName,
+                issuedAt: existing.officeSubmissionRecord?.issuedAt || existing.issuedAt,
+              }
+            : undefined,
+      };
+    }
+
     if (index >= 0) trips[index] = normalizedTrip;
     else trips.unshift(normalizedTrip);
     this.setItem(STORAGE_KEYS.TRIPS, trips);
@@ -3475,9 +3538,12 @@ class Repository {
     trip.officeSubmissionRecord = {
       ...(trip.officeSubmissionRecord || { returns: [] }),
       officeApprovedAt: trip.issuedAt,
+      issuedAt: trip.issuedAt,
       uploadedToSystemAt: nowIso,
       uploadedById: actor.id,
       uploadedByName: actor.fullName,
+      issuedPdfUrl: params.pdfUrl,
+      issuedPdfName: params.pdfName,
     };
     trip.status = 'DA_CAP_PHEP';
     trip.statusLogs = [
@@ -3566,8 +3632,21 @@ class Repository {
     }
 
     const st = normalizeStatus(trip.status);
-    if (['DA_CAP_PHEP', 'TAM_GIU_BIEN_PHONG'].includes(st)) {
-      return this.updateIssuedPermitOrderNumber(tripId, actor, newOrderNumber, false);
+    if (
+      [
+        'DA_CAP_PHEP',
+        'TAM_GIU_BIEN_PHONG',
+        'DA_XUAT_BEN',
+        'DA_CAP_BEN',
+        'HET_HIEU_LUC',
+        'THU_HOI',
+      ].includes(st)
+    ) {
+      return {
+        success: false,
+        error:
+          'Hồ sơ đã phát hành Giấy phép lên ứng dụng — thông tin Giấy phép đã được khóa cố định, không thể thay đổi.',
+      };
     }
 
     if (
@@ -3616,79 +3695,16 @@ class Repository {
   }
 
   public updateIssuedPermitOrderNumber(
-    tripId: string,
-    actor: UserAccount,
-    newOrderNumber: string,
-    syncNextSequence = true
+    _tripId: string,
+    _actor: UserAccount,
+    _newOrderNumber: string,
+    _syncNextSequence = true
   ): { success: boolean; trip?: TripRecord; error?: string } {
-    const trip = this.getTripById(tripId);
-    if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
-
-    if (!['OFFICER', 'ADMIN', 'DEPT_HEAD'].includes(actor.role)) {
-      return { success: false, error: 'Bạn không có quyền chỉnh sửa Số Giấy phép.' };
-    }
-
-    const st = normalizeStatus(trip.status);
-    if (!['DA_CAP_PHEP', 'TAM_GIU_BIEN_PHONG'].includes(st)) {
-      return {
-        success: false,
-        error: 'Chỉ được điều chỉnh Số Giấy phép cho hồ sơ đã cấp phép trước khi tàu xuất bến.',
-      };
-    }
-
-    const trimmed = (newOrderNumber || '').trim();
-    if (!trimmed) {
-      return { success: false, error: 'Vui lòng nhập Số Giấy phép hợp lệ.' };
-    }
-
-    const prevOrderNumber = trip.orderNumber || '';
-    if (trimmed === prevOrderNumber) {
-      return { success: true, trip };
-    }
-
-    const nowIso = new Date().toISOString();
-    trip.orderNumber = trimmed;
-    trip.qrPayloadUrl = `/#/xac-thuc-lenh/${encodeURIComponent(trimmed)}`;
-    trip.statusLogs = [
-      ...(trip.statusLogs || []),
-      {
-        fromStatus: st,
-        toStatus: st,
-        changedAt: nowIso,
-        changedById: actor.id,
-        changedByName: actor.fullName,
-        reason: `Điều chỉnh Số Giấy phép từ "${prevOrderNumber || 'trống'}" thành "${trimmed}".`,
-      },
-    ];
-
-    const saved = this.saveTrip(trip);
-
-    if (syncNextSequence) {
-      const extracted = this.extractPermitSequenceNumber(trimmed);
-      if (extracted !== null) {
-        const currentAdminCfg = this.getAdminConfig();
-        this.setItem(STORAGE_KEYS.ADMIN_CONFIG, {
-          ...currentAdminCfg,
-          permitNextSequence: extracted + 1,
-        });
-      }
-    }
-
-    this.addAuditLog({
-      userId: actor.id,
-      userName: actor.fullName,
-      userRole: actor.role,
-      action: 'CHỈNH_SỬA_SỐ_GIẤY_PHÉP',
-      targetId: saved.id,
-      targetType: 'TRIP',
-      beforeValue: prevOrderNumber,
-      afterValue: trimmed,
-      details: `Điều chỉnh Số Giấy phép hồ sơ ${saved.tripNumber}: ${prevOrderNumber || '(trống)'} → ${trimmed}${
-        syncNextSequence ? ' (cập nhật bộ đếm tự động tăng cho lần cấp sau).' : '.'
-      }`,
-    });
-
-    return { success: true, trip: saved };
+    return {
+      success: false,
+      error:
+        'Hồ sơ đã phát hành Giấy phép lên ứng dụng — mọi thông tin về Giấy phép đã được khóa cố định và không được phép thay đổi.',
+    };
   }
 
   public revokePermit(

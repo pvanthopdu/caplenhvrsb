@@ -144,7 +144,7 @@ export function buildOrderWordDocument(
   const transitCargoText =
     trip.hasTransitCargo && trip.cargoDescription
       ? ` <strong>${trip.cargoDescription}</strong>`
-      : '..........................................................';
+      : '';
   const callSignStr = trip.callSign || vessel?.callSign || '.....';
   const grossTonnageStr = trip.grossTonnage
     ? `${trip.grossTonnage}`
@@ -298,6 +298,11 @@ table {
       <td style="width: 39%; text-align: center;">
         <p class="org-top">UBND TỈNH QUẢNG NGÃI</p>
         <p class="org-main">SỞ XÂY DỰNG</p>
+        <table align="center" style="width: 34pt; margin: 2pt auto 0 auto; border-collapse: collapse;">
+          <tr>
+            <td style="border-top: 1pt solid #000000; height: 1pt; line-height: 1pt; font-size: 1pt; padding: 0;">&nbsp;</td>
+          </tr>
+        </table>
       </td>
       <td style="width: 61%; text-align: center;">
         <p class="nation-top">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</p>
@@ -796,6 +801,8 @@ export function buildPermitArchivePdfBlob(
       ctx.fillText('ỦY BAN NHÂN DÂN TỈNH QUẢNG NGÃI', 330, 125);
       ctx.font = 'bold 24px "Times New Roman", serif';
       ctx.fillText('SỞ XÂY DỰNG', 330, 160);
+      const orgLineWidth = ctx.measureText('SỞ XÂY DỰNG').width / 3;
+      ctx.fillRect(330 - orgLineWidth / 2, 170, orgLineWidth, 2);
       ctx.font = 'normal 21px "Times New Roman", serif';
       ctx.fillText(`Số: ${trip.orderNumber || '(Dự thảo trình Office)'}`, 330, 200);
 

@@ -13,6 +13,8 @@ import { DigitalOrderA4 } from '../components/DigitalOrderA4';
 import { CoastalPageHero } from '../components/CoastalPageHero';
 import { OfficialFormsModal } from '../components/OfficialFormsModal';
 import { PaginationBar, usePagination } from '../components/PaginationBar';
+import { BpPermitViewerModal } from '../components/bp/BpPermitViewerModal';
+import { downloadResolvedPermitFile } from '../services/issuedPermitSyncService';
 import {
   FileBadge,
   CheckCircle2,
@@ -29,6 +31,10 @@ import {
   Anchor,
   ChevronRight,
   Info,
+  Eye,
+  Download,
+  Lock,
+  Loader2,
 } from 'lucide-react';
 
 interface OrderApprovalPageProps {
@@ -56,6 +62,8 @@ export const OrderApprovalPage: React.FC<OrderApprovalPageProps> = ({
   const [activeListTab, setActiveListTab] = useState<'OFFICE' | 'ALL'>('OFFICE');
   const [searchTerm, setSearchTerm] = useState('');
   const [showFormsModal, setShowFormsModal] = useState(false);
+  const [showPermitViewer, setShowPermitViewer] = useState(false);
+  const [isDownloadingPermit, setIsDownloadingPermit] = useState(false);
   const detailPanelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -500,11 +508,15 @@ export const OrderApprovalPage: React.FC<OrderApprovalPageProps> = ({
                   {isSelectedIssued ? (
                     <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3 text-xs">
                       <div className="space-y-0.5">
-                        <p className="font-extrabold text-emerald-900 flex items-center gap-1.5">
+                        <p className="font-extrabold text-emerald-900 flex items-center gap-1.5 flex-wrap">
                           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                           <span>
-                            Đã tải Giấy phép có dấu đỏ từ Office lên hệ thống
-                            {trip.issuedAt ? ` (Phát hành lúc ${formatDateTime(trip.issuedAt)})` : ''}
+                            Đã phát hành Giấy phép có dấu đỏ từ Office lên hệ thống
+                            {trip.issuedAt ? ` (lúc ${formatDateTime(trip.issuedAt)})` : ''}
+                          </span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-black">
+                            <Lock className="w-3 h-3" />
+                            Cố định sau phát hành
                           </span>
                         </p>
                         <p className="text-emerald-800">
@@ -512,13 +524,36 @@ export const OrderApprovalPage: React.FC<OrderApprovalPageProps> = ({
                           {trip.issuedPdfName ? ` · Tệp: ${trip.issuedPdfName}` : ''}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onNavigate('view-order', trip.id)}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl transition cursor-pointer shadow-xs"
-                      >
-                        Mở trang Xem / Tải Giấy phép →
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowPermitViewer(true)}
+                          className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl transition cursor-pointer shadow-xs inline-flex items-center gap-1.5"
+                        >
+                          <Eye className="w-4 h-4" />
+                          <span>Xem Giấy phép</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDownloadingPermit}
+                          onClick={async () => {
+                            setIsDownloadingPermit(true);
+                            try {
+                              await downloadResolvedPermitFile(trip);
+                            } finally {
+                              setIsDownloadingPermit(false);
+                            }
+                          }}
+                          className="px-3.5 py-2 bg-white hover:bg-emerald-100 disabled:opacity-60 text-emerald-900 border border-emerald-300 font-extrabold rounded-xl transition cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          {isDownloadingPermit ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Download className="w-4 h-4" />
+                          )}
+                          <span>Tải file PDF</span>
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -574,6 +609,14 @@ export const OrderApprovalPage: React.FC<OrderApprovalPageProps> = ({
           vessel={selectedVessel}
           defaultTab="NOTICE"
           allowUnmask={true}
+        />
+      )}
+
+      {trip && (
+        <BpPermitViewerModal
+          isOpen={showPermitViewer}
+          onClose={() => setShowPermitViewer(false)}
+          trip={trip}
         />
       )}
     </div>

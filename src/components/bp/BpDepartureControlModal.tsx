@@ -10,6 +10,7 @@ import {
   Camera,
   CameraOff,
   CheckCircle2,
+  Eye,
   QrCode,
   RefreshCw,
   Search,
@@ -36,6 +37,7 @@ import {
   formatTime,
 } from '../../utils/formatters';
 import { normalizeStatus } from '../../utils/userPermissions';
+import { BpPermitViewerModal } from './BpPermitViewerModal';
 
 interface BpDepartureControlModalProps {
   isOpen: boolean;
@@ -84,6 +86,84 @@ function computeRemaining24hText(trip: TripRecord | undefined): string {
   return `Còn ${hours}g ${String(mins).padStart(2, '0')}p`;
 }
 
+function extractPermitLookupCode(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('/xac-thuc-lenh/')) {
+    const part = trimmed.split('/xac-thuc-lenh/').pop() || '';
+    return decodeURIComponent(part.split(/[?#]/)[0]).trim();
+  }
+  try {
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      const u = new URL(trimmed);
+      const param = u.searchParams.get('code') || u.searchParams.get('id');
+      if (param) return param.trim();
+    }
+  } catch {
+    // ignore URL parse error
+  }
+  return trimmed;
+}
+
+function buildPermitQrVerification(
+  trip: TripRecord,
+  rawCode: string
+): PermitQrVerificationState {
+  const trimmed = extractPermitLookupCode(rawCode);
+  const res = repository.verifyPermitByCode(trimmed);
+  const scannedTrip = res.trip;
+
+  const hasPermit =
+    Boolean(scannedTrip?.orderNumber) &&
+    res.outcome !== 'KHONG_TON_TAI' &&
+    res.outcome !== 'DA_THU_HOI';
+
+  const matchesVessel =
+    Boolean(scannedTrip) &&
+    scannedTrip!.id === trip.id &&
+    scannedTrip!.vesselId === trip.vesselId &&
+    scannedTrip!.vesselRegNumber === trip.vesselRegNumber;
+
+  const within24h = res.outcome === 'HOP_LE' && res.isValid;
+  const isFullyValid = hasPermit && matchesVessel && within24h;
+
+  let reasonDetail = res.reasonDetail;
+  if (scannedTrip && !matchesVessel) {
+    reasonDetail = `Sai phương tiện / sai chuyến: Mã QR thuộc tàu ${scannedTrip.vesselName} (${scannedTrip.vesselRegNumber} · ${scannedTrip.tripNumber}), không khớp tàu ${trip.vesselName} (${trip.vesselRegNumber}).`;
+  } else if (!hasPermit) {
+    reasonDetail =
+      res.outcome === 'DA_THU_HOI'
+        ? `Giấy phép đã bị thu hồi / hủy hiệu lực. ${res.reasonDetail}`
+        : `Tàu không có Giấy phép hợp lệ tương ứng với mã "${trimmed}".`;
+  } else if (!within24h) {
+    reasonDetail = res.reasonDetail;
+  }
+
+  return {
+    scannedCode: trimmed,
+    scannedAt: new Date().toISOString(),
+    outcome: res.outcome,
+    label: !matchesVessel && scannedTrip ? 'Sai tàu / Sai chuyến' : res.label,
+    reasonDetail,
+    hasPermit,
+    matchesVessel,
+    within24h,
+    remainingText: within24h
+      ? computeRemaining24hText(scannedTrip)
+      : res.outcome === 'HET_HIEU_LUC'
+      ? 'Quá hạn 24 giờ'
+      : res.outcome === 'TAM_DINH_CHI'
+      ? 'Đang Tạm đình chỉ'
+      : res.outcome === 'DA_THU_HOI'
+      ? 'Đã thu hồi'
+      : 'Không hiệu lực',
+    scannedVesselInfo: scannedTrip
+      ? `${scannedTrip.vesselName} (${scannedTrip.vesselRegNumber})`
+      : undefined,
+    isFullyValid,
+  };
+}
+
 export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = ({
   isOpen,
   onClose,
@@ -91,9 +171,10 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
   actor,
   onSuccess,
 }) => {
-  // Nội dung 1: Giấy phép (Quét QR)
+  // Nội dung 1: Giấy phép (Quét QR + Xem giấy phép + Tự kiểm tra hợp lệ)
   const [permitCodeInput, setPermitCodeInput] = useState('');
   const [permitQrResult, setPermitQrResult] = useState<PermitQrVerificationState | null>(null);
+  const [showPermitModal, setShowPermitModal] = useState(false);
 
   // Camera QR Scanner (dùng chung cho QR Giấy phép hoặc QR CCCD, không bật đồng thời)
   const [activeCameraMode, setActiveCameraMode] = useState<'NONE' | 'PERMIT_QR' | 'CCCD_QR'>('NONE');
@@ -167,15 +248,19 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
       return;
     }
 
+    const defaultCheckedAt = new Date().toISOString();
+
     const crewItems: BpPersonCheckItem[] = (trip.crewMembers || []).map((c, idx) => ({
       personId: c.crewId || `CREW-${idx}`,
       personType: 'CREW',
       fullName: c.fullName,
       positionTitle: c.positionTitle,
       idNumber: c.certNumber,
-      isOnboard: false,
-      boarded: false,
+      isOnboard: true,
+      boarded: true,
       absent: false,
+      checkedAt: defaultCheckedAt,
+      scanMethod: 'MANUAL',
     }));
 
     const paxItems: BpPersonCheckItem[] = (trip.passengers || []).map((p, idx) => ({
@@ -184,17 +269,22 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
       fullName: p.fullName,
       idNumber: p.idNumber,
       birthYear: p.birthYear,
-      isOnboard: false,
-      boarded: false,
+      isOnboard: true,
+      boarded: true,
       absent: false,
+      checkedAt: defaultCheckedAt,
+      scanMethod: 'MANUAL',
     }));
+
+    const initialCode = (trip.orderNumber || trip.verificationCode || trip.tripNumber || '').trim();
 
     setChecklist([...crewItems, ...paxItems]);
     setUnlistedPeople([]);
     setCrewChanged(false);
     setCrewChangeNote('');
-    setPermitCodeInput(trip.orderNumber || trip.verificationCode || '');
-    setPermitQrResult(null);
+    setPermitCodeInput(initialCode);
+    setPermitQrResult(initialCode ? buildPermitQrVerification(trip, initialCode) : null);
+    setShowPermitModal(false);
     setCameraError('');
     setCccdInput('');
     setScanFeedback(null);
@@ -238,67 +328,14 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
   const verifyPermitQrCode = useCallback(
     (rawCode: string) => {
       if (!trip) return;
-      const trimmed = rawCode.trim();
+      const trimmed = extractPermitLookupCode(rawCode);
       if (!trimmed) {
         setError('Vui lòng quét mã QR hoặc nhập số Giấy phép / mã tra cứu.');
         return;
       }
       setError('');
       setPermitCodeInput(trimmed);
-
-      const res = repository.verifyPermitByCode(trimmed);
-      const scannedTrip = res.trip;
-
-      const hasPermit =
-        Boolean(scannedTrip?.orderNumber) &&
-        res.outcome !== 'KHONG_TON_TAI' &&
-        res.outcome !== 'DA_THU_HOI';
-
-      const matchesVessel =
-        Boolean(scannedTrip) &&
-        scannedTrip!.id === trip.id &&
-        scannedTrip!.vesselId === trip.vesselId &&
-        scannedTrip!.vesselRegNumber === trip.vesselRegNumber;
-
-      const within24h = res.outcome === 'HOP_LE' && res.isValid;
-
-      const isFullyValid = hasPermit && matchesVessel && within24h;
-
-      let reasonDetail = res.reasonDetail;
-      if (scannedTrip && !matchesVessel) {
-        reasonDetail = `Sai phương tiện / sai chuyến: Mã QR thuộc tàu ${scannedTrip.vesselName} (${scannedTrip.vesselRegNumber} · ${scannedTrip.tripNumber}), không khớp tàu ${trip.vesselName} (${trip.vesselRegNumber}).`;
-      } else if (!hasPermit) {
-        reasonDetail =
-          res.outcome === 'DA_THU_HOI'
-            ? `Giấy phép đã bị thu hồi / hủy hiệu lực. ${res.reasonDetail}`
-            : `Tàu không có Giấy phép hợp lệ tương ứng với mã "${trimmed}".`;
-      } else if (!within24h) {
-        reasonDetail = res.reasonDetail;
-      }
-
-      setPermitQrResult({
-        scannedCode: trimmed,
-        scannedAt: new Date().toISOString(),
-        outcome: res.outcome,
-        label: !matchesVessel && scannedTrip ? 'Sai tàu / Sai chuyến' : res.label,
-        reasonDetail,
-        hasPermit,
-        matchesVessel,
-        within24h,
-        remainingText: within24h
-          ? computeRemaining24hText(scannedTrip)
-          : res.outcome === 'HET_HIEU_LUC'
-          ? 'Quá hạn 24 giờ'
-          : res.outcome === 'TAM_DINH_CHI'
-          ? 'Đang Tạm đình chỉ'
-          : res.outcome === 'DA_THU_HOI'
-          ? 'Đã thu hồi'
-          : 'Không hiệu lực',
-        scannedVesselInfo: scannedTrip
-          ? `${scannedTrip.vesselName} (${scannedTrip.vesselRegNumber})`
-          : undefined,
-        isFullyValid,
-      });
+      setPermitQrResult(buildPermitQrVerification(trip, trimmed));
     },
     [trip]
   );
@@ -821,19 +858,29 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
                 </span>
                 <span>Giấy phép rời cảng — Quét mã QR xác thực</span>
               </div>
-              {permitQrResult ? (
-                <span
-                  className={`px-2.5 py-0.5 rounded text-xs font-bold border ${
-                    permitQrResult.isFullyValid
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                      : 'bg-red-50 text-red-800 border-red-300'
-                  }`}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPermitModal(true)}
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
                 >
-                  {permitQrResult.isFullyValid ? '✓ Hợp lệ' : `✕ ${permitQrResult.label}`}
-                </span>
-              ) : (
-                <span className="text-xs font-semibold text-slate-500">Chờ quét mã QR</span>
-              )}
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Xem giấy phép</span>
+                </button>
+                {permitQrResult ? (
+                  <span
+                    className={`px-2.5 py-1 rounded text-xs font-bold border ${
+                      permitQrResult.isFullyValid
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                        : 'bg-red-50 text-red-800 border-red-300'
+                    }`}
+                  >
+                    {permitQrResult.isFullyValid ? '✓ Hợp lệ' : `✕ ${permitQrResult.label}`}
+                  </span>
+                ) : (
+                  <span className="text-xs font-semibold text-slate-500">Chờ quét mã QR</span>
+                )}
+              </div>
             </div>
 
             <div className="p-3.5 space-y-3">
@@ -1246,6 +1293,14 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
                   Tích <strong>Có mặt</strong> / <strong>Vắng mặt</strong> từng người, quét mã QR CCCD hoặc bấm{' '}
                   <strong>Đủ tất cả</strong> để ghi nhận số người thực tế lên tàu (phục vụ tìm kiếm cứu nạn).
                 </div>
+              ) : totalListed > 0 ? (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950 flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                  <span>
+                    Mặc định <strong className="font-mono">{totalListed}/{totalListed}</strong> người trong danh sách đang{' '}
+                    <strong>Có mặt</strong>. Chỉ cần bấm <strong>Vắng mặt</strong> với người không lên tàu hoặc quét CCCD để đối chiếu bổ sung.
+                  </span>
+                </div>
               ) : null}
 
               {/* Search & Checklist */}
@@ -1558,6 +1613,12 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
           </div>
         </div>
       </div>
+
+      <BpPermitViewerModal
+        isOpen={showPermitModal}
+        onClose={() => setShowPermitModal(false)}
+        trip={trip}
+      />
     </div>
   );
 };

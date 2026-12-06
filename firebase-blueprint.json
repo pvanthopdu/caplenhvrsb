@@ -294,6 +294,101 @@
         "updatedAt"
       ]
     },
+    "IssuedPermitRecord": {
+      "title": "IssuedPermitRecord",
+      "description": "Bản ghi bất biến lưu Giấy phép rời cảng đã phát hành (kèm tệp PDF/ảnh có dấu đỏ tải lên từ Office) để đồng bộ và cho phép tất cả các nhóm tài khoản liên quan xem thống nhất, không được phép sửa hoặc xóa sau khi phát hành",
+      "type": "object",
+      "properties": {
+        "tripId": {
+          "type": "string",
+          "description": "Mã định danh hồ sơ chuyến",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tripNumber": {
+          "type": "string",
+          "description": "Mã hồ sơ hiển thị",
+          "maxLength": 64
+        },
+        "orderNumber": {
+          "type": "string",
+          "description": "Số Giấy phép rời cảng chính thức",
+          "maxLength": 128
+        },
+        "issuedAt": {
+          "type": "string",
+          "description": "Thời điểm ký phát hành trên Office (ISO string)",
+          "maxLength": 64
+        },
+        "orderValidUntil": {
+          "type": "string",
+          "description": "Thời điểm hết hiệu lực 24 giờ của Giấy phép (ISO string)",
+          "maxLength": 64
+        },
+        "signerName": {
+          "type": "string",
+          "description": "Họ tên người ký phát hành trên Office",
+          "maxLength": 150
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Tên tệp Giấy phép đã tải lên",
+          "maxLength": 260
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "Định dạng MIME của tệp tải lên (PDF hoặc ảnh)",
+          "maxLength": 100
+        },
+        "serverUrl": {
+          "type": "string",
+          "description": "Đường dẫn tải tệp từ thư mục lưu trữ hồ sơ trên máy chủ",
+          "maxLength": 500
+        },
+        "serverPath": {
+          "type": "string",
+          "description": "Đường dẫn tương đối của tệp trên máy chủ lưu trữ",
+          "maxLength": 500
+        },
+        "fileDataUrl": {
+          "type": "string",
+          "description": "Nội dung tệp dạng DataURL (áp dụng cho tệp <= 850.000 ký tự) giúp đồng bộ trực tiếp qua Firestore giữa các thiết bị và tài khoản",
+          "maxLength": 850000
+        },
+        "publishedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID của chuyên viên thực hiện phát hành Giấy phép",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "publishedByEmail": {
+          "type": "string",
+          "description": "Email đã xác thực của chuyên viên thực hiện phát hành Giấy phép",
+          "maxLength": 200
+        },
+        "publishedByName": {
+          "type": "string",
+          "description": "Họ tên chuyên viên thực hiện phát hành Giấy phép",
+          "maxLength": 150
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Thời điểm khóa và đồng bộ bản phát hành lên Firestore (serverTimestamp)"
+        }
+      },
+      "required": [
+        "tripId",
+        "tripNumber",
+        "orderNumber",
+        "issuedAt",
+        "fileName",
+        "mimeType",
+        "publishedByUid",
+        "publishedByEmail",
+        "createdAt"
+      ]
+    },
     "ConnectionHealth": {
       "title": "ConnectionHealth",
       "description": "Tài liệu kiểm tra kết nối máy chủ Firestore khi khởi động",
@@ -324,6 +419,12 @@
         "$ref": "#/entities/SharedStateBucket"
       },
       "description": "7 nhóm dữ liệu vận hành dùng chung (trips, catalog, operations, config, bp_records, kpi, audit_logs) đồng bộ thời gian thực giữa tất cả các tài khoản hợp lệ"
+    },
+    "/issued_permits/{tripId}": {
+      "schema": {
+        "$ref": "#/entities/IssuedPermitRecord"
+      },
+      "description": "Kho lưu trữ bất biến (chỉ tạo một lần, cấm sửa/xóa) chứa thông tin và tệp Giấy phép rời cảng đã ký số từ Office để đồng bộ cho mọi nhóm tài khoản liên quan"
     },
     "/test/{docId}": {
       "schema": {

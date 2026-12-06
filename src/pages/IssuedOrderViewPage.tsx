@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { UserAccount } from '../types';
 import { repository } from '../services/repository';
 import { DigitalOrderA4 } from '../components/DigitalOrderA4';
@@ -12,8 +12,21 @@ import {
   isTripAccessibleToUser,
   normalizeStatus,
 } from '../utils/userPermissions';
-import { ArrowLeft, AlertTriangle, FileCheck, Download, QrCode, CheckCircle2, XCircle } from 'lucide-react';
+import {
+  ArrowLeft,
+  AlertTriangle,
+  FileCheck,
+  Download,
+  Lock,
+  Loader2,
+} from 'lucide-react';
 import { CoastalPageHero } from '../components/CoastalPageHero';
+import {
+  downloadResolvedPermitFile,
+  downloadResolvedPermitPdf,
+  ResolvedIssuedPermitFile,
+  resolveIssuedPermitFile,
+} from '../services/issuedPermitSyncService';
 
 interface IssuedOrderViewPageProps {
   tripId: string;
@@ -26,7 +39,72 @@ export const IssuedOrderViewPage: React.FC<IssuedOrderViewPageProps> = ({
   currentUser,
   onNavigate,
 }) => {
+  const [, setRepoTick] = useState(0);
+  const [resolvedFile, setResolvedFile] = useState<ResolvedIssuedPermitFile | null>(null);
+  const [isLoadingFile, setIsLoadingFile] = useState(false);
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return repository.subscribe(() => setRepoTick((t) => t + 1));
+  }, []);
+
   const trip = repository.getTripById(tripId);
+  const st = trip ? normalizeStatus(trip.status) : 'NHAP';
+  const isDraftForSignature = [
+    'NHAP',
+    'CHO_KIEM_TRA',
+    'TRA_CHU_TAU',
+    'KHONG_CHAP_THUAN',
+    'DA_CHAP_THUAN',
+    'CHO_SO_XU_LY',
+    'TRA_BQL_CANG',
+    'TAM_DUNG_THOI_TIET',
+    'DA_DUYET',
+    'DANG_TRINH_OFFICE',
+    'OFFICE_TRA_LAI',
+  ].includes(st);
+
+  useEffect(() => {
+    if (!trip || isDraftForSignature) {
+      setResolvedFile(null);
+      return;
+    }
+
+    let cancelled = false;
+    let activeCleanup: (() => void) | null = null;
+    setIsLoadingFile(true);
+    setDownloadError(null);
+
+    resolveIssuedPermitFile(trip)
+      .then((res) => {
+        if (cancelled) {
+          res?.cleanup();
+          return;
+        }
+        activeCleanup = res?.cleanup ?? null;
+        setResolvedFile(res);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setResolvedFile(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingFile(false);
+      });
+
+    return () => {
+      cancelled = true;
+      activeCleanup?.();
+    };
+  }, [
+    trip?.id,
+    trip?.issuedPdfUrl,
+    trip?.issuedPdfServerPath,
+    trip?.officeSubmissionRecord?.issuedPdfUrl,
+    isDraftForSignature,
+  ]);
 
   if (!trip) {
     return (
@@ -69,25 +147,31 @@ export const IssuedOrderViewPage: React.FC<IssuedOrderViewPageProps> = ({
     }
   }
 
-  const st = normalizeStatus(trip.status);
-  const isDraftForSignature = [
-    'NHAP',
-    'CHO_KIEM_TRA',
-    'TRA_CHU_TAU',
-    'KHONG_CHAP_THUAN',
-    'DA_CHAP_THUAN',
-    'CHO_SO_XU_LY',
-    'TRA_BQL_CANG',
-    'TAM_DUNG_THOI_TIET',
-    'DA_DUYET',
-    'DANG_TRINH_OFFICE',
-    'OFFICE_TRA_LAI',
-  ].includes(st);
-
-  const signedPdfUrl = trip.issuedPdfUrl || trip.officeSubmissionRecord?.issuedPdfUrl;
   const signedPdfName =
-    trip.issuedPdfName || trip.officeSubmissionRecord?.issuedPdfName || `GiayPhep_${trip.tripNumber}.pdf`;
-  const verifyResult = repository.verifyPermitByCode(trip.orderNumber || trip.tripNumber);
+    resolvedFile?.fileName ||
+    trip.issuedPdfName ||
+    trip.officeSubmissionRecord?.issuedPdfName ||
+    `GiayPhep_${trip.tripNumber}.pdf`;
+  const isImageFile = Boolean(
+    resolvedFile &&
+      (resolvedFile.mimeType.startsWith('image/') ||
+        /\.(png|jpe?g|webp|gif)$/i.test(resolvedFile.fileName))
+  );
+
+  const handleDownloadPdf = async () => {
+    setIsDownloading(true);
+    setDownloadError(null);
+    try {
+      const ok = resolvedFile
+        ? await downloadResolvedPermitPdf(resolvedFile, trip)
+        : await downloadResolvedPermitFile(trip);
+      if (!ok) {
+        setDownloadError('Không thể tải file PDF giấy phép. Vui lòng thử lại.');
+      }
+    } finally {
+      setIsDownloading(false);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -109,62 +193,90 @@ export const IssuedOrderViewPage: React.FC<IssuedOrderViewPageProps> = ({
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>Chi tiết hồ sơ</span>
               </button>
-              <span
-                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black border ${
-                  verifyResult.outcome === 'HOP_LE'
-                    ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                    : verifyResult.outcome === 'DA_XUAT_BEN'
-                    ? 'bg-sky-100 text-sky-900 border-sky-300'
-                    : 'bg-rose-100 text-rose-900 border-rose-300'
-                }`}
-              >
-                {verifyResult.outcome === 'HOP_LE' ? (
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                ) : (
-                  <XCircle className="w-3.5 h-3.5" />
-                )}
-                QR: {verifyResult.outcome}
-              </span>
+              {!isDraftForSignature && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-white/15 text-amber-200 border border-amber-300/40">
+                  <Lock className="w-3 h-3" />
+                  Đã khóa cố định sau phát hành
+                </span>
+              )}
             </div>
           }
           rightContent={
-            <button
-              onClick={() => onNavigate('public-verify', trip.orderNumber || trip.tripNumber)}
-              className="px-4 py-2 text-xs font-extrabold text-[#072b61] bg-[#f4cf47] hover:bg-[#eab308] rounded-full transition cursor-pointer shadow-sm inline-flex items-center gap-1.5"
-            >
-              <QrCode className="w-4 h-4" />
-              <span>Mở cổng xác thực QR →</span>
-            </button>
+            !isDraftForSignature && resolvedFile ? (
+              <button
+                type="button"
+                disabled={isDownloading}
+                onClick={handleDownloadPdf}
+                className="px-4 py-2 text-xs font-extrabold text-[#072b61] bg-[#f4cf47] hover:bg-[#eab308] disabled:opacity-60 rounded-full transition cursor-pointer shadow-sm inline-flex items-center gap-1.5"
+              >
+                {isDownloading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                <span>Tải file PDF</span>
+              </button>
+            ) : undefined
           }
         />
 
-        {signedPdfUrl && (
-          <div className="p-4 bg-emerald-50 border border-emerald-300 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div>
-              <p className="font-black text-emerald-950">Bản PDF Giấy phép đã ký số / đóng dấu đỏ từ hệ thống Office</p>
-              <p className="text-emerald-800 mt-0.5">
-                Tệp phát hành chính thức: <strong className="font-mono">{signedPdfName}</strong>
-              </p>
-            </div>
-            <a
-              href={signedPdfUrl}
-              target="_blank"
-              rel="noreferrer"
-              download={signedPdfName}
-              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
-            >
-              <Download className="w-4 h-4" />
-              Tải bản PDF dấu đỏ
-            </a>
+        {downloadError && (
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-semibold text-rose-700">
+            {downloadError}
           </div>
         )}
       </div>
 
-      <DigitalOrderA4
-        trip={trip}
-        showActions={true}
-        isDraftForSignature={isDraftForSignature}
-      />
+      {!isDraftForSignature && isLoadingFile ? (
+        <div className="print:hidden bg-white rounded-2xl border border-slate-200 shadow-sm py-16 flex flex-col items-center justify-center gap-3 text-slate-600 text-sm">
+          <Loader2 className="w-7 h-7 animate-spin text-emerald-600" />
+          <span className="font-semibold">Đang tải Giấy phép đã phát hành...</span>
+        </div>
+      ) : !isDraftForSignature && resolvedFile ? (
+        <div className="print:hidden bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="px-4 py-3 bg-emerald-50 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-emerald-950 truncate">
+              Tệp giấy phép phát hành: <strong className="font-mono">{signedPdfName}</strong>
+            </span>
+            <button
+              type="button"
+              disabled={isDownloading}
+              onClick={handleDownloadPdf}
+              className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl font-black inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              {isDownloading ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              <span>Tải file PDF</span>
+            </button>
+          </div>
+          {isImageFile ? (
+            <div className="bg-slate-100 p-4 flex justify-center">
+              <img
+                src={resolvedFile.blobUrl}
+                alt={resolvedFile.fileName}
+                className="max-w-full max-h-[82vh] object-contain rounded-lg shadow-sm bg-white"
+              />
+            </div>
+          ) : (
+            <iframe
+              title={`Giấy phép đã phát hành ${trip.orderNumber || trip.tripNumber}`}
+              src={resolvedFile.blobUrl}
+              className="w-full h-[78vh] min-h-[600px] border-0 bg-slate-100"
+            />
+          )}
+        </div>
+      ) : (
+        <DigitalOrderA4
+          trip={trip}
+          showActions={true}
+          pdfOnlyActions={!isDraftForSignature}
+          isDraftForSignature={isDraftForSignature}
+        />
+      )}
     </div>
   );
 };
+

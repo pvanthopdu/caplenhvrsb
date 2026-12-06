@@ -9,6 +9,7 @@ import {
   ClipboardCheck,
   Eye,
   EyeOff,
+  FileCheck,
   FileText,
   History,
   Lock,
@@ -22,6 +23,8 @@ import {
 } from 'lucide-react';
 import { DeNghiDung, TripRecord, UserAccount } from '../../types';
 import { repository } from '../../services/repository';
+import { normalizeStatus } from '../../utils/userPermissions';
+import { BpPermitViewerModal } from './BpPermitViewerModal';
 import {
   formatDate,
   formatDateTime,
@@ -30,6 +33,15 @@ import {
   getStatusMilestoneLabel,
   maskFullNameInitials,
 } from '../../utils/formatters';
+
+const BP_ISSUED_PERMIT_STATUSES = [
+  'DA_CAP_PHEP',
+  'TAM_GIU_BIEN_PHONG',
+  'DA_XUAT_BEN',
+  'DA_CAP_BEN',
+  'HET_HIEU_LUC',
+  'THU_HOI',
+];
 
 interface BpDossierReadOnlyModalProps {
   isOpen: boolean;
@@ -53,6 +65,7 @@ export const BpDossierReadOnlyModal: React.FC<BpDossierReadOnlyModalProps> = ({
   const [unlockReason, setUnlockReason] = useState('');
   const [unlockError, setUnlockError] = useState('');
   const [paxSearch, setPaxSearch] = useState('');
+  const [showPermitModal, setShowPermitModal] = useState(false);
   const autoLoggedTripRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -63,8 +76,10 @@ export const BpDossierReadOnlyModal: React.FC<BpDossierReadOnlyModalProps> = ({
       setUnlockReason('');
       setUnlockError('');
       setPaxSearch('');
+      setShowPermitModal(false);
       autoLoggedTripRef.current = null;
     } else {
+      setShowPermitModal(false);
       autoLoggedTripRef.current = null;
     }
   }, [isOpen, trip?.id, isBpAccount]);
@@ -97,6 +112,7 @@ export const BpDossierReadOnlyModal: React.FC<BpDossierReadOnlyModalProps> = ({
   if (!isOpen || !trip) return null;
 
   const statusInfo = getStatusInfo(trip.status);
+  const isPermitIssued = BP_ISSUED_PERMIT_STATUSES.includes(normalizeStatus(trip.status));
   const activeStop: DeNghiDung | undefined = repository.getActiveDeNghiDungForTrip(trip.id);
   const stopHistory = repository.getDeNghiDungsForTrip(trip.id);
   const latestControl = repository.getLatestKiemSoatForTrip(trip.id);
@@ -210,6 +226,18 @@ export const BpDossierReadOnlyModal: React.FC<BpDossierReadOnlyModalProps> = ({
                   <p><span className="text-slate-500">Giờ rời dự kiến:</span> <span className="font-mono tabular-nums">{formatDateTime(trip.scheduledDepartureTime)}</span></p>
                   {trip.orderValidUntil && (
                     <p><span className="text-slate-500">Hiệu lực GP đến:</span> <span className="font-mono tabular-nums">{formatDateTime(trip.orderValidUntil)}</span></p>
+                  )}
+                  {isPermitIssued && (
+                    <div className="pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowPermitModal(true)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+                      >
+                        <FileCheck className="w-4 h-4" />
+                        <span>Xem Giấy phép đã phát hành</span>
+                      </button>
+                    </div>
                   )}
                 </div>
 
@@ -545,7 +573,19 @@ export const BpDossierReadOnlyModal: React.FC<BpDossierReadOnlyModalProps> = ({
           )}
         </div>
 
-        <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex justify-end">
+        <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            {isPermitIssued && (
+              <button
+                type="button"
+                onClick={() => setShowPermitModal(true)}
+                className="min-h-[44px] px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <FileCheck className="w-4 h-4" />
+                <span>Xem Giấy phép</span>
+              </button>
+            )}
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -555,6 +595,12 @@ export const BpDossierReadOnlyModal: React.FC<BpDossierReadOnlyModalProps> = ({
           </button>
         </div>
       </div>
+
+      <BpPermitViewerModal
+        isOpen={showPermitModal}
+        onClose={() => setShowPermitModal(false)}
+        trip={trip}
+      />
     </div>
   );
 };

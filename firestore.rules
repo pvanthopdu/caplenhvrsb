@@ -62,6 +62,16 @@ service cloud.firestore {
       );
     }
 
+    // Permit publishers (Department specialist, Department Head, or Admin)
+    function isPermitPublisher() {
+      return isAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'ACTIVE' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['OFFICER', 'DEPT_HEAD', 'ADMIN']
+      );
+    }
+
     function isValidRole(role) {
       return role in [
         'UNASSIGNED',
@@ -208,6 +218,55 @@ service cloud.firestore {
         && data.data.keys().size() <= 16
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidIssuedPermitDoc(data, tripId) {
+      return data.keys().hasAll([
+          'tripId',
+          'tripNumber',
+          'orderNumber',
+          'issuedAt',
+          'fileName',
+          'mimeType',
+          'publishedByUid',
+          'publishedByEmail',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'tripId',
+          'tripNumber',
+          'orderNumber',
+          'issuedAt',
+          'orderValidUntil',
+          'signerName',
+          'fileName',
+          'mimeType',
+          'serverUrl',
+          'serverPath',
+          'fileDataUrl',
+          'publishedByUid',
+          'publishedByEmail',
+          'publishedByName',
+          'createdAt'
+        ])
+        && isValidId(data.tripId)
+        && data.tripId == tripId
+        && data.tripNumber is string && data.tripNumber.size() >= 1 && data.tripNumber.size() <= 64
+        && data.orderNumber is string && data.orderNumber.size() >= 1 && data.orderNumber.size() <= 128
+        && data.issuedAt is string && data.issuedAt.size() >= 1 && data.issuedAt.size() <= 64
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 260
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 100
+        && isValidId(data.publishedByUid)
+        && data.publishedByUid == request.auth.uid
+        && data.publishedByEmail is string && data.publishedByEmail.size() >= 3 && data.publishedByEmail.size() <= 200
+        && data.publishedByEmail == request.auth.token.email.lower()
+        && data.createdAt is timestamp
+        && (!('orderValidUntil' in data) || (data.orderValidUntil is string && data.orderValidUntil.size() <= 64))
+        && (!('signerName' in data) || (data.signerName is string && data.signerName.size() <= 150))
+        && (!('serverUrl' in data) || (data.serverUrl is string && data.serverUrl.size() <= 500))
+        && (!('serverPath' in data) || (data.serverPath is string && data.serverPath.size() <= 500))
+        && (!('fileDataUrl' in data) || (data.fileDataUrl is string && data.fileDataUrl.size() <= 850000))
+        && (!('publishedByName' in data) || (data.publishedByName is string && data.publishedByName.size() <= 150));
     }
 
     function matchesPreAssignedInvite(data) {
@@ -382,6 +441,25 @@ service cloud.firestore {
       allow delete: if isValidId(bucketId)
         && isValidSharedBucketId(bucketId)
         && isAdmin();
+    }
+
+    match /issued_permits/{tripId} {
+      // No collection-wide list queries; clients fetch directly by tripId
+      allow list: if false;
+
+      // All active assigned related accounts (Chủ tàu, BQL Cảng, Phòng ATGT, Lãnh đạo, Biên phòng, Admin) can view the issued permit
+      allow get: if isValidId(tripId) && isActiveSystemUser();
+
+      // Only Department Officer / Dept Head / Admin can publish an issued permit once
+      allow create: if isValidId(tripId)
+        && isSignedIn()
+        && isValidIssuedPermitDoc(incoming(), tripId)
+        && incoming().createdAt == request.time
+        && isPermitPublisher();
+
+      // Strictly immutable once published: nobody can edit or delete issued permit info/file
+      allow update: if false;
+      allow delete: if false;
     }
 
     match /test/{docId} {

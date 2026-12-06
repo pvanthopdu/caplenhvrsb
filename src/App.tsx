@@ -367,6 +367,7 @@ export default function App() {
         // ignore
       }
       repository.logout();
+      prevRoleRef.current = null;
       setSelectedTripId(undefined);
       setCurrentUser(null);
       setFirebaseUser(null);
@@ -515,6 +516,7 @@ export default function App() {
     repository.clearBpDemoSession();
     setBpDemoUser(null);
     repository.logout();
+    prevRoleRef.current = null;
     setAuthError('');
     setSelectedTripId(undefined);
     setCurrentUser(null);

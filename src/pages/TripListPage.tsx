@@ -38,10 +38,21 @@ import {
   Zap,
   AlertTriangle,
   Trash2,
+  FileCheck,
 } from 'lucide-react';
 import { TripTimelineTree } from '../components/TripTimelineTree';
 import { CoastalPageHero } from '../components/CoastalPageHero';
 import { PaginationBar, usePagination } from '../components/PaginationBar';
+import { BpPermitViewerModal } from '../components/bp/BpPermitViewerModal';
+
+const ISSUED_PERMIT_STATUSES = [
+  'DA_CAP_PHEP',
+  'TAM_GIU_BIEN_PHONG',
+  'DA_XUAT_BEN',
+  'DA_CAP_BEN',
+  'HET_HIEU_LUC',
+  'THU_HOI',
+];
 
 interface TripListPageProps {
   currentUser: UserAccount;
@@ -88,6 +99,7 @@ export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavig
   const [selectedStatus, setSelectedStatus] = useState<string>('ALL');
   const [selectedPort, setSelectedPort] = useState('ALL');
   const [timelineTripId, setTimelineTripId] = useState<string | null>(null);
+  const [permitViewerTrip, setPermitViewerTrip] = useState<TripRecord | null>(null);
   const [draftToDelete, setDraftToDelete] = useState<TripRecord | null>(null);
   const [toastMsg, setToastMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(() => {
     try {
@@ -522,6 +534,19 @@ export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavig
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {ISSUED_PERMIT_STATUSES.includes(st) && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPermitViewerTrip(trip);
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shadow-xs transition"
+                        >
+                          <FileCheck className="w-3.5 h-3.5" />
+                          <span>Xem Giấy phép</span>
+                        </button>
+                      )}
                       {st === 'NHAP' && repository.canDeleteDraftTrip(trip, currentUser) && (
                         <button
                           type="button"
@@ -722,6 +747,20 @@ export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavig
                       </td>
                       <td className="py-4 px-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
+                          {ISSUED_PERMIT_STATUSES.includes(st) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPermitViewerTrip(trip);
+                              }}
+                              title="Xem Giấy phép đã phát hành"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-black text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition cursor-pointer shadow-xs whitespace-nowrap"
+                            >
+                              <FileCheck className="w-3.5 h-3.5" />
+                              <span>Giấy phép</span>
+                            </button>
+                          )}
                           {isMyTask && s.actionLabel && s.actionPage && (
                             <button
                               type="button"
@@ -895,6 +934,11 @@ export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavig
           </div>
         </div>
       )}
+      <BpPermitViewerModal
+        isOpen={Boolean(permitViewerTrip)}
+        onClose={() => setPermitViewerTrip(null)}
+        trip={permitViewerTrip}
+      />
     </div>
   );
 };

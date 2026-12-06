@@ -6,6 +6,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   UserAccount,
+  TripRecord,
   PortInspectionAppendix01,
   BqlChecklistItemResult,
   ChecklistItemStatus,
@@ -28,6 +29,7 @@ import { CoastalPageHero } from '../components/CoastalPageHero';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { PaginationBar, usePagination } from '../components/PaginationBar';
 import { DocumentPreviewModal, PreviewMetadataItem } from '../components/DocumentPreviewModal';
+import { BpPermitViewerModal } from '../components/bp/BpPermitViewerModal';
 import {
   ClipboardCheck,
   CheckCircle2,
@@ -61,6 +63,14 @@ import {
 type CertDetailTab = 'REGISTRATION' | 'TECH_SAFETY' | 'INSURANCE' | 'ALL_DOCS';
 
 const DEFAULT_INSPECTION_PHOTOS: string[] = [];
+const BQL_ISSUED_PERMIT_STATUSES = [
+  'DA_CAP_PHEP',
+  'TAM_GIU_BIEN_PHONG',
+  'DA_XUAT_BEN',
+  'DA_CAP_BEN',
+  'HET_HIEU_LUC',
+  'THU_HOI',
+];
 
 function compressImageToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -193,6 +203,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
   const [viewMode, setViewMode] = useState<'LIST' | 'DETAIL'>(initialTripId ? 'DETAIL' : 'LIST');
   const [listFilterTab, setListFilterTab] = useState<'ACTIONABLE' | 'HISTORY'>('ACTIONABLE');
   const [listSearch, setListSearch] = useState<string>('');
+  const [permitViewerTrip, setPermitViewerTrip] = useState<TripRecord | null>(null);
 
   const inspectableTrips = trips
     .filter((t) => {
@@ -895,25 +906,37 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                         </td>
 
                         <td className="py-3.5 px-4 align-top text-right">
-                          {isActionable ? (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenProcessTrip(trip.id)}
-                              className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0d62e8] hover:bg-[#0951c4] text-white rounded-xl text-xs font-extrabold shadow-xs transition cursor-pointer"
-                            >
-                              <span>Xử lý</span>
-                              <ArrowRight className="w-3.5 h-3.5" />
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenProcessTrip(trip.id)}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold transition cursor-pointer"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>Chi tiết</span>
-                            </button>
-                          )}
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            {BQL_ISSUED_PERMIT_STATUSES.includes(st) && (
+                              <button
+                                type="button"
+                                onClick={() => setPermitViewerTrip(trip)}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-extrabold shadow-xs transition cursor-pointer"
+                              >
+                                <FileCheck2 className="w-3.5 h-3.5" />
+                                <span>Xem Giấy phép</span>
+                              </button>
+                            )}
+                            {isActionable ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenProcessTrip(trip.id)}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0d62e8] hover:bg-[#0951c4] text-white rounded-xl text-xs font-extrabold shadow-xs transition cursor-pointer"
+                              >
+                                <span>Xử lý</span>
+                                <ArrowRight className="w-3.5 h-3.5" />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenProcessTrip(trip.id)}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold transition cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Chi tiết</span>
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -934,6 +957,12 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
             itemLabel="hồ sơ"
           />
         </div>
+
+        <BpPermitViewerModal
+          isOpen={Boolean(permitViewerTrip)}
+          onClose={() => setPermitViewerTrip(null)}
+          trip={permitViewerTrip}
+        />
       </div>
     );
   }
@@ -1280,6 +1309,17 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
               <Eye className="w-4 h-4 text-[#0d62e8]" />
               <span>Xem / In Biên bản (A4)</span>
             </button>
+
+            {canonicalStatus && BQL_ISSUED_PERMIT_STATUSES.includes(canonicalStatus) && (
+              <button
+                type="button"
+                onClick={() => setPermitViewerTrip(selectedTrip)}
+                className="px-3.5 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-full text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+              >
+                <FileCheck2 className="w-4 h-4" />
+                <span>Xem Giấy phép đã phát hành</span>
+              </button>
+            )}
           </div>
         }
       />
@@ -3047,6 +3087,11 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
         emptyTitle={previewDocModal?.emptyTitle}
         emptyDescription={previewDocModal?.emptyDescription}
         metadata={previewDocModal?.metadata}
+      />
+      <BpPermitViewerModal
+        isOpen={Boolean(permitViewerTrip)}
+        onClose={() => setPermitViewerTrip(null)}
+        trip={permitViewerTrip}
       />
     </div>
   );

@@ -27,6 +27,7 @@ import {
   normalizeStatus,
 } from '../utils/userPermissions';
 import { BpLiftStopModal } from '../components/bp/BpStopActionModals';
+import { BpPermitViewerModal } from '../components/bp/BpPermitViewerModal';
 import {
   ArrowLeft,
   Ship,
@@ -111,6 +112,7 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
   const [paxReason, setPaxReason] = useState('');
 
   const [showLiftBpModal, setShowLiftBpModal] = useState(false);
+  const [showPermitViewerModal, setShowPermitViewerModal] = useState(false);
   const [deleteDraftModalOpen, setDeleteDraftModalOpen] = useState(false);
   const [actionNotice, setActionNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
@@ -141,6 +143,18 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
       void loadServerArchive(trip.tripNumber);
     }
   }, [trip?.tripNumber, activeTab]);
+
+  useEffect(() => {
+    if (
+      trip &&
+      ['DA_CAP_PHEP', 'TAM_GIU_BIEN_PHONG', 'DA_XUAT_BEN', 'DA_CAP_BEN', 'HET_HIEU_LUC', 'THU_HOI'].includes(
+        normalizeStatus(trip.status)
+      ) &&
+      serverUploadFolder === 'lenh-cap-phep'
+    ) {
+      setServerUploadFolder('giay-to');
+    }
+  }, [trip?.status, serverUploadFolder]);
 
   if (!trip) {
     return (
@@ -391,11 +405,18 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             {(trip.orderNumber || isPermitIssuedOrLater || ['DA_DUYET', 'DANG_TRINH_OFFICE'].includes(st)) && (
               <button
-                onClick={() => onNavigate('view-order', trip.id)}
+                type="button"
+                onClick={() => {
+                  if (isPermitIssuedOrLater) {
+                    setShowPermitViewerModal(true);
+                  } else {
+                    onNavigate('view-order', trip.id);
+                  }
+                }}
                 className="px-4 py-2 text-xs font-extrabold text-[#072b61] bg-[#f4cf47] hover:bg-[#eab308] rounded-full transition flex items-center gap-1.5 cursor-pointer shadow-sm"
               >
-                <Printer className="w-4 h-4" />
-                <span>{isPermitIssuedOrLater ? 'Xem Giấy phép A4 & QR' : 'Xem dự thảo A4'}</span>
+                {isPermitIssuedOrLater ? <FileCheck className="w-4 h-4" /> : <Printer className="w-4 h-4" />}
+                <span>{isPermitIssuedOrLater ? 'Xem Giấy phép' : 'Xem dự thảo A4'}</span>
               </button>
             )}
 
@@ -632,28 +653,16 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
 
             {isPermitIssuedOrLater && (
               <button
-                onClick={() => onNavigate('view-order', trip.id)}
-                className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 shadow-sm transition cursor-pointer"
+                type="button"
+                onClick={() => setShowPermitViewerModal(true)}
+                className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 shadow-sm transition cursor-pointer"
               >
                 <FileCheck className="w-4 h-4" />
-                Giấy phép điện tử &amp; Mã QR
+                Xem Giấy phép
               </button>
             )}
 
-            {signedPdfUrl && (
-              <a
-                href={signedPdfUrl}
-                target="_blank"
-                rel="noreferrer"
-                download={signedPdfName}
-                className="px-4 py-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs sm:text-sm font-black flex items-center gap-1.5 cursor-pointer transition"
-              >
-                <Download className="w-4 h-4" />
-                Tải PDF dấu đỏ (Office)
-              </a>
-            )}
-
-            {['DA_CAP_PHEP', 'DA_CHAP_THUAN', 'CHO_SO_XU_LY'].includes(st) &&
+            {['DA_CHAP_THUAN', 'CHO_SO_XU_LY'].includes(st) &&
               ['CAPTAIN', 'OFFICER', 'ADMIN'].includes(currentUser.role) && (
                 <button
                   onClick={() => setModModalOpen(true)}
@@ -1229,12 +1238,18 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
 
                         <div className="flex items-center gap-1.5">
                           <select
-                            value={serverUploadFolder}
-                            onChange={(e) => setServerUploadFolder(e.target.value as ServerDossierSubFolder)}
+                            value={isPermitIssuedOrLater ? 'giay-to' : serverUploadFolder}
+                            onChange={(e) => {
+                              const nextFolder = e.target.value as ServerDossierSubFolder;
+                              if (isPermitIssuedOrLater && nextFolder === 'lenh-cap-phep') return;
+                              setServerUploadFolder(nextFolder);
+                            }}
                             className="px-2 py-1.5 border border-slate-300 rounded-xl bg-white text-[11px] font-bold text-slate-700"
                           >
                             <option value="giay-to">Thư mục: giay-to/</option>
-                            <option value="lenh-cap-phep">Thư mục: lenh-cap-phep/</option>
+                            <option value="lenh-cap-phep" disabled={isPermitIssuedOrLater}>
+                              Thư mục: lenh-cap-phep/{isPermitIssuedOrLater ? ' (Đã khóa sau phát hành)' : ''}
+                            </option>
                           </select>
                           <input
                             ref={serverFileInputRef}
@@ -1245,26 +1260,36 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
                               const file = e.target.files?.[0];
                               e.target.value = '';
                               if (!file) return;
+                              const targetFolder: ServerDossierSubFolder = isPermitIssuedOrLater
+                                ? 'giay-to'
+                                : serverUploadFolder;
+                              if (isPermitIssuedOrLater && serverUploadFolder === 'lenh-cap-phep') {
+                                setServerActionNotice({
+                                  type: 'error',
+                                  text: 'Giấy phép đã phát hành lên ứng dụng nên không thể tải đè tệp trong thư mục lenh-cap-phep/.',
+                                });
+                                return;
+                              }
                               setIsUploadingServerFile(true);
                               setServerActionNotice(null);
                               try {
                                 const saved = await dossierArchiveService.uploadBlobToDossier(
                                   trip.tripNumber,
-                                  serverUploadFolder,
+                                  targetFolder,
                                   file,
                                   {
                                     fileName: file.name,
                                     mimeType: file.type,
-                                    category: serverUploadFolder === 'lenh-cap-phep' ? 'ISSUED_ORDER_PDF' : 'OTHER',
+                                    category: targetFolder === 'lenh-cap-phep' ? 'ISSUED_ORDER_PDF' : 'OTHER',
                                     categoryName:
-                                      serverUploadFolder === 'lenh-cap-phep'
+                                      targetFolder === 'lenh-cap-phep'
                                         ? 'Giấy phép rời cảng có dấu đỏ (Office)'
                                         : 'Giấy tờ hồ sơ bổ sung',
                                     uploadedByName: currentUser.fullName,
                                   }
                                 );
                                 if (
-                                  serverUploadFolder === 'giay-to' &&
+                                  targetFolder === 'giay-to' &&
                                   (saved.mimeType === 'application/pdf' || saved.mimeType.startsWith('image/'))
                                 ) {
                                   const nextDocs = [
@@ -1285,7 +1310,7 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
                                     },
                                   ];
                                   repository.saveTrip({ ...trip, uploadedDocuments: nextDocs });
-                                } else if (serverUploadFolder === 'lenh-cap-phep') {
+                                } else if (targetFolder === 'lenh-cap-phep' && !isPermitIssuedOrLater) {
                                   repository.saveTrip({
                                     ...trip,
                                     issuedPdfUrl: saved.downloadUrl,
@@ -2036,6 +2061,13 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {showPermitViewerModal && (
+        <BpPermitViewerModal
+          isOpen={showPermitViewerModal}
+          onClose={() => setShowPermitViewerModal(false)}
+          trip={trip}
+        />
       )}
     </div>
   );

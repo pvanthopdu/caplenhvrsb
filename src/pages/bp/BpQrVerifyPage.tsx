@@ -11,6 +11,7 @@ import {
   CameraOff,
   CheckCircle2,
   Eye,
+  FileCheck,
   QrCode,
   Search,
   ShieldAlert,
@@ -25,6 +26,7 @@ import { BpHeroBanner } from '../../components/bp/BpHeroBanner';
 import { BpDossierReadOnlyModal } from '../../components/bp/BpDossierReadOnlyModal';
 import { BpLiftStopModal } from '../../components/bp/BpStopActionModals';
 import { BpDepartureControlModal } from '../../components/bp/BpDepartureControlModal';
+import { BpPermitViewerModal } from '../../components/bp/BpPermitViewerModal';
 
 interface BpQrVerifyPageProps {
   currentUser: UserAccount;
@@ -50,6 +52,7 @@ export const BpQrVerifyPage: React.FC<BpQrVerifyPageProps> = ({ currentUser }) =
   const [refreshTick, setRefreshTick] = useState(0);
 
   const [viewTrip, setViewTrip] = useState<TripRecord | null>(null);
+  const [permitTrip, setPermitTrip] = useState<TripRecord | null>(null);
   const [controlTrip, setControlTrip] = useState<TripRecord | null>(null);
   const [liftState, setLiftState] = useState<{ trip: TripRecord; stopId?: string } | null>(null);
 
@@ -287,6 +290,15 @@ export const BpQrVerifyPage: React.FC<BpQrVerifyPageProps> = ({ currentUser }) =
               <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   type="button"
+                  onClick={() => setPermitTrip(matchedTrip)}
+                  className="min-h-[44px] px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-sm font-bold flex items-center gap-2 cursor-pointer"
+                >
+                  <FileCheck className="w-4 h-4" />
+                  <span>Xem giấy phép</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setViewTrip(matchedTrip)}
                   className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-sm font-semibold text-slate-800 flex items-center gap-2 cursor-pointer"
                 >
@@ -326,6 +338,12 @@ export const BpQrVerifyPage: React.FC<BpQrVerifyPageProps> = ({ currentUser }) =
         onClose={() => setViewTrip(null)}
         trip={viewTrip}
         actor={currentUser}
+      />
+
+      <BpPermitViewerModal
+        isOpen={Boolean(permitTrip)}
+        onClose={() => setPermitTrip(null)}
+        trip={permitTrip}
       />
 
       <BpDepartureControlModal

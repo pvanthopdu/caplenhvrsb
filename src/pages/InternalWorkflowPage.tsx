@@ -78,6 +78,7 @@ import {
 import { OfficialFormsModal, OfficialFormTab } from '../components/OfficialFormsModal';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { DigitalOrderA4 } from '../components/DigitalOrderA4';
+import { BpPermitViewerModal } from '../components/bp/BpPermitViewerModal';
 import { PaginationBar, usePagination } from '../components/PaginationBar';
 import heroSeaportImg from '../assets/images/hero_seaport_panorama_1795076039376.jpg';
 import {
@@ -87,6 +88,10 @@ import {
 } from '../utils/exportUtils';
 import { dossierArchiveService } from '../services/dossierArchiveService';
 import { fileStorageService } from '../services/fileStorageService';
+import {
+  downloadResolvedPermitFile,
+  publishIssuedPermitToFirestore,
+} from '../services/issuedPermitSyncService';
 
 interface InternalWorkflowPageProps {
   currentUser: UserAccount;
@@ -235,6 +240,18 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
   const isOfficerOrAdmin = currentUser.role === 'OFFICER' || currentUser.role === 'ADMIN';
   const shiftCheck = repository.validateShiftAndPortForAction(currentUser, undefined, nowTick);
   const canEditDept = isOfficerOrAdmin && shiftCheck.allowed;
+  const isPermitLocked = Boolean(
+    canonicalStatus &&
+      [
+        'DA_CAP_PHEP',
+        'TAM_GIU_BIEN_PHONG',
+        'DA_XUAT_BEN',
+        'DA_CAP_BEN',
+        'HET_HIEU_LUC',
+        'THU_HOI',
+      ].includes(canonicalStatus)
+  );
+  const canEditPermitDraft = canEditDept && !isPermitLocked;
   const deptClock = trip ? repository.computeDeptClockMinutes(trip, nowTick) : null;
 
   // Feedback banners
@@ -269,6 +286,7 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
   );
   const [permitPdfName, setPermitPdfName] = useState<string>('');
   const [permitPdfUrl, setPermitPdfUrl] = useState<string>('');
+  const [permitPdfDataUrl, setPermitPdfDataUrl] = useState<string>('');
   const [permitServerPath, setPermitServerPath] = useState<string>('');
   const [pendingPermitFile, setPendingPermitFile] = useState<File | null>(null);
   const [isUploadingPdf, setIsUploadingPdf] = useState<boolean>(false);
@@ -288,18 +306,16 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
   const [cfgPattern, setCfgPattern] = useState<string>(
     () => repository.getPermitNumberingConfig().pattern
   );
-  const [editingIssuedPermitNo, setEditingIssuedPermitNo] = useState<boolean>(false);
-  const [editedIssuedPermitInput, setEditedIssuedPermitInput] = useState<string>('');
-  const [syncCounterOnIssuedEdit, setSyncCounterOnIssuedEdit] = useState<boolean>(true);
 
   // Revoke modal
   const [showRevokeModal, setShowRevokeModal] = useState<boolean>(false);
   const [revokeReason, setRevokeReason] = useState<string>('');
 
-  // Official forms & draft A4 modal
+  // Official forms, draft A4 & issued permit viewer modals
   const [showOfficialFormsModal, setShowOfficialFormsModal] = useState<boolean>(false);
   const [formsModalDefaultTab, setFormsModalDefaultTab] = useState<OfficialFormTab>('GENERAL');
   const [showDraftOrderModal, setShowDraftOrderModal] = useState<boolean>(false);
+  const [showIssuedPermitModal, setShowIssuedPermitModal] = useState<boolean>(false);
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
 
   useEffect(() => {
@@ -365,8 +381,9 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
     setCfgSeqPadding(numberingCfg.seqPadding);
     setCfgPattern(numberingCfg.pattern);
     setShowPermitNumberConfig(false);
-    setEditingIssuedPermitNo(false);
-    setEditedIssuedPermitInput(trip.orderNumber || '');
+    setShowDraftPermitNumberConfig(false);
+    setShowModalPermitNumberConfig(false);
+    setShowIssuedPermitModal(false);
     setPermitIssuedAtLocal(toDatetimeLocalValue(trip.issuedAt));
     const configuredSigner = repository.getPermitSignerConfig().name;
     setPermitSignerName(
@@ -376,8 +393,9 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
         ? configuredSigner
         : trip.approvedByName
     );
-    setPermitPdfName(trip.issuedPdfName || '');
-    setPermitPdfUrl(trip.issuedPdfUrl || '');
+    setPermitPdfName(trip.issuedPdfName || trip.officeSubmissionRecord?.issuedPdfName || '');
+    setPermitPdfUrl(trip.issuedPdfUrl || trip.officeSubmissionRecord?.issuedPdfUrl || '');
+    setPermitPdfDataUrl('');
     setPermitServerPath(trip.issuedPdfServerPath || '');
     setPendingPermitFile(null);
   }, [selectedTripId]);
@@ -1299,13 +1317,16 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
   const handleUploadSignedPdfFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || isPermitLocked) return;
 
     setIsUploadingPdf(true);
     setActionErrorMsg(null);
     try {
       const saved = await fileStorageService.saveUploadedFile(file, `office_signed_${trip.tripNumber}`);
-      let finalUrl = saved.previewUrl || `/local-archive/${encodeURIComponent(trip.tripNumber)}/${encodeURIComponent(file.name)}`;
+      const inlineDataUrl = saved.previewUrl || '';
+      let finalUrl =
+        inlineDataUrl ||
+        `/local-archive/${encodeURIComponent(trip.tripNumber)}/${encodeURIComponent(file.name)}`;
       let finalPath = '';
       try {
         const uploaded = await dossierArchiveService.uploadBlobToDossier(
@@ -1325,25 +1346,32 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
         finalUrl = uploaded.downloadUrl;
         finalPath = uploaded.relativePath;
       } catch {
-        // Giữ URL cục bộ nếu server archive không hoạt động
+        // Giữ URL cục bộ nếu server archive không hoạt động; sẽ đồng bộ tiếp qua Firestore khi phát hành
       }
       setPendingPermitFile(file);
       setPermitPdfName(file.name);
       setPermitPdfUrl(finalUrl);
+      setPermitPdfDataUrl(inlineDataUrl);
       setPermitServerPath(finalPath);
       setActionSuccessMsg(
         finalPath
-          ? `Đã tải tệp Giấy phép ký số "${file.name}" lên Server (${finalPath}). Nhấn "Phát hành Giấy phép lên ứng dụng" để hoàn tất & lưu trữ trọn bộ hồ sơ.`
-          : `Đã chọn tệp Giấy phép đã ký số: "${file.name}". Nhấn "Phát hành Giấy phép lên ứng dụng" để hoàn tất và tự động lưu vào Server.`
+          ? `Đã tải tệp Giấy phép ký số "${file.name}" lên Server (${finalPath}). Nhấn "Phát hành Giấy phép lên ứng dụng" để khóa thông tin và đồng bộ cho các tài khoản liên quan.`
+          : `Đã chọn tệp Giấy phép đã ký số: "${file.name}". Nhấn "Phát hành Giấy phép lên ứng dụng" để hoàn tất và đồng bộ cho các tài khoản liên quan.`
       );
     } catch (err: any) {
-      setActionErrorMsg(err?.message || 'Không thể đọc tệp PDF đã chọn.');
+      setActionErrorMsg(err?.message || 'Không thể đọc tệp Giấy phép đã chọn.');
     } finally {
       setIsUploadingPdf(false);
     }
   };
 
   const handlePublishPermit = async () => {
+    if (isPermitLocked) {
+      setActionErrorMsg(
+        'Hồ sơ đã phát hành Giấy phép lên ứng dụng — thông tin Giấy phép đã được khóa cố định, không thể thay đổi.'
+      );
+      return;
+    }
     setActionErrorMsg(null);
     setIsUploadingPdf(true);
     try {
@@ -1352,16 +1380,49 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
         : new Date().toISOString();
       const defaultPdfFileName =
         permitPdfName || `Giay_Phep_${permitOrderNumber.replace(/[\/\\\s]+/g, '_')}.pdf`;
+
+      // Đảm bảo tệp ký số đã chọn được tải lên máy chủ trước khi chốt & khóa hồ sơ phát hành
+      let resolvedPdfUrl = permitPdfUrl;
+      let resolvedPdfName = defaultPdfFileName;
+      let resolvedServerPath = permitServerPath;
+
+      if (
+        pendingPermitFile &&
+        (!resolvedServerPath || !resolvedPdfUrl.startsWith('/api/dossiers/'))
+      ) {
+        try {
+          const uploaded = await dossierArchiveService.uploadBlobToDossier(
+            trip.tripNumber,
+            'lenh-cap-phep',
+            pendingPermitFile,
+            {
+              fileName: pendingPermitFile.name,
+              mimeType: pendingPermitFile.type || 'application/pdf',
+              category: 'ISSUED_ORDER_PDF',
+              categoryName: 'Giấy phép rời cảng PDF đã ký số trên Office',
+              note: `Chuyên viên ${currentUser.fullName} tải lên khi phát hành Giấy phép số ${permitOrderNumber}`,
+              uploadedByName: currentUser.fullName,
+              overwriteSameName: true,
+            }
+          );
+          resolvedPdfUrl = uploaded.downloadUrl;
+          resolvedPdfName = uploaded.originalFileName || pendingPermitFile.name;
+          resolvedServerPath = uploaded.relativePath;
+        } catch {
+          // Tiếp tục phát hành kèm đồng bộ dự phòng qua Firestore
+        }
+      }
+
       const res = repository.publishOfficePermit(trip.id, currentUser, {
         orderNumber: permitOrderNumber,
         issuedAt: issuedIso,
         pdfUrl:
-          permitPdfUrl ||
+          resolvedPdfUrl ||
           `/api/dossiers/${encodeURIComponent(trip.tripNumber)}/files/lenh-cap-phep/${encodeURIComponent(
-            defaultPdfFileName
+            resolvedPdfName
           )}`,
-        pdfName: defaultPdfFileName,
-        serverPath: permitServerPath || undefined,
+        pdfName: resolvedPdfName,
+        serverPath: resolvedServerPath || undefined,
         signerName: permitSignerName,
         autoIncrementNext: autoIncrementPermitNext,
       });
@@ -1384,23 +1445,42 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
         uploadedPermitFile: pendingPermitFile,
       });
 
+      let finalIssuedTrip = res.trip;
       if (archiveRes.success && archiveRes.permitPdfUrl) {
-        const updatedTrip: TripRecord = {
+        finalIssuedTrip = repository.saveTrip({
           ...res.trip,
           issuedPdfUrl: archiveRes.permitPdfUrl,
           issuedPdfName: archiveRes.permitPdfName || res.trip.issuedPdfName,
           issuedPdfServerPath: archiveRes.permitPdfServerPath || res.trip.issuedPdfServerPath,
-        };
-        repository.saveTrip(updatedTrip);
-        setPermitPdfUrl(archiveRes.permitPdfUrl);
-        if (archiveRes.permitPdfServerPath) setPermitServerPath(archiveRes.permitPdfServerPath);
+        });
+        setPermitPdfUrl(finalIssuedTrip.issuedPdfUrl || archiveRes.permitPdfUrl);
+        if (finalIssuedTrip.issuedPdfServerPath) {
+          setPermitServerPath(finalIssuedTrip.issuedPdfServerPath);
+        }
       }
+
+      // Đồng bộ bản phát hành bất biến lên Firestore `/issued_permits/{tripId}` để tất cả nhóm tài khoản liên quan đều xem được
+      const fsSyncRes = await publishIssuedPermitToFirestore(finalIssuedTrip, {
+        file: pendingPermitFile,
+        fileDataUrl: permitPdfDataUrl || (resolvedPdfUrl.startsWith('data:') ? resolvedPdfUrl : null),
+        fileName: finalIssuedTrip.issuedPdfName || resolvedPdfName,
+        mimeType: pendingPermitFile?.type || 'application/pdf',
+        serverUrl: finalIssuedTrip.issuedPdfUrl,
+        serverPath: finalIssuedTrip.issuedPdfServerPath,
+        publishedByName: currentUser.fullName,
+      });
+
       setPendingPermitFile(null);
+      setPermitPdfDataUrl('');
+
+      const syncSummary = fsSyncRes.synced
+        ? ' Đã khóa cố định thông tin Giấy phép và đồng bộ tệp phát hành đến Chủ tàu, BQL Cảng, Lãnh đạo Sở và Biên phòng.'
+        : ` Đã khóa cố định thông tin Giấy phép và gửi thông báo cho Chủ tàu, BQL Cảng và Biên phòng tại ${trip.departurePortName}.`;
 
       setActionSuccessMsg(
         archiveRes.success
-          ? `Đã phát hành Giấy phép rời cảng số ${res.trip.orderNumber} lên ứng dụng và tự động lưu trữ trọn bộ hồ sơ vào Server (CAPLENHVAORA/${archiveRes.folderPath} · ${archiveRes.filesCount ?? 1} tệp · Lưu trữ 5 năm). Đã gửi thông báo cho Chủ tàu, BQL Cảng và Biên phòng tại ${trip.departurePortName}.`
-          : `Đã phát hành Giấy phép rời cảng số ${res.trip.orderNumber} lên ứng dụng! Đã gửi thông báo cho Chủ tàu, BQL Cảng và Biên phòng tại ${trip.departurePortName}.`
+          ? `Đã phát hành Giấy phép rời cảng số ${finalIssuedTrip.orderNumber} lên ứng dụng và lưu trữ vào Server (CAPLENHVAORA/${archiveRes.folderPath} · ${archiveRes.filesCount ?? 1} tệp).${syncSummary}`
+          : `Đã phát hành Giấy phép rời cảng số ${finalIssuedTrip.orderNumber} lên ứng dụng!${syncSummary}`
       );
     } finally {
       setIsUploadingPdf(false);
@@ -1429,14 +1509,32 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
   };
 
   const handleDownloadPdfOrder = async () => {
+    setActionErrorMsg(null);
     setIsExportingPdf(true);
     try {
-      const fileName = `Du_Thao_Giay_Phep_${trip.tripNumber}.pdf`;
+      // Đợi phần tử #printable-order-a4 được mount vào DOM (khi xuất PDF trực tiếp mà chưa mở modal Xem dự thảo)
+      let targetEl = document.getElementById('printable-order-a4');
+      for (let attempt = 0; attempt < 30 && !targetEl; attempt += 1) {
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+        targetEl = document.getElementById('printable-order-a4');
+      }
+      if (targetEl) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 120));
+      }
+
+      const resolvedPermitNo =
+        permitOrderNumber.trim() ||
+        trip.orderNumber ||
+        repository.getSuggestedNextPermitNumber(trip.departurePortId);
+      const safePermitNo = resolvedPermitNo.replace(/[\/\\\s]+/g, '_');
+      const fileName = `Du_Thao_Giay_Phep_${safePermitNo || trip.tripNumber}.pdf`;
       const ok = await downloadOrderPdf('printable-order-a4', fileName);
       if (ok) {
-        setActionSuccessMsg(`Đã xuất tệp PDF dự thảo Giấy phép (chưa đóng dấu đỏ) để trình Office.`);
+        setActionSuccessMsg(
+          `Đã xuất tệp PDF dự thảo Giấy phép số ${resolvedPermitNo} (chưa đóng dấu đỏ) để trình Office.`
+        );
       } else {
-        setActionErrorMsg('Không thể xuất PDF trực tiếp. Vui lòng dùng nút In trực tiếp -> Lưu PDF.');
+        setActionErrorMsg('Không thể xuất PDF trực tiếp. Vui lòng dùng nút Xem dự thảo → In trực tiếp → Lưu PDF.');
       }
     } finally {
       setIsExportingPdf(false);
@@ -2048,13 +2146,19 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
               Trưởng phòng &amp; Lãnh đạo Sở ký trên phần mềm Office (ngoài ứng dụng). Bản xuất trình ký KHÔNG có dấu đỏ.
             </p>
 
-            {/* Số Giấy phép trên bản dự thảo: cho phép sửa trực tiếp hoặc thiết lập tự động */}
+            {/* Số Giấy phép trên bản dự thảo: cho phép sửa trực tiếp hoặc thiết lập tự động (khóa sau khi đã phát hành) */}
             <div className="p-3 bg-slate-50/90 border border-[#d6e4f5] rounded-xl space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <label className="font-bold text-[#0c2d5c] text-[11px]">
-                  Giấy phép số (dự thảo):
+                <label className="font-bold text-[#0c2d5c] text-[11px] flex items-center gap-1.5">
+                  <span>Giấy phép số {isPermitLocked ? '(đã phát hành)' : '(dự thảo)'}:</span>
+                  {isPermitLocked && (
+                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
+                      <Lock className="w-2.5 h-2.5" />
+                      Đã khóa
+                    </span>
+                  )}
                 </label>
-                {canEditDept && (
+                {canEditPermitDraft && (
                   <div className="flex flex-wrap items-center gap-1">
                     <button
                       type="button"
@@ -2087,18 +2191,18 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
               <div className="flex items-center gap-1.5">
                 <input
                   type="text"
-                  value={permitOrderNumber}
-                  disabled={!canEditDept}
+                  value={isPermitLocked ? trip.orderNumber || permitOrderNumber : permitOrderNumber}
+                  disabled={!canEditPermitDraft}
                   onChange={(e) => setPermitOrderNumber(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && canEditDept) {
+                    if (e.key === 'Enter' && canEditPermitDraft) {
                       handleSaveDraftOrderNumber(undefined, false);
                     }
                   }}
                   placeholder={repository.getSuggestedNextPermitNumber(trip.departurePortId)}
-                  className="flex-1 min-w-0 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono font-bold text-slate-900 disabled:bg-slate-100"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-700"
                 />
-                {canEditDept && (
+                {canEditPermitDraft && (
                   <button
                     type="button"
                     onClick={() => handleSaveDraftOrderNumber(undefined, false)}
@@ -2111,7 +2215,7 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                 )}
               </div>
 
-              {showDraftPermitNumberConfig && canEditDept && (
+              {showDraftPermitNumberConfig && canEditPermitDraft && (
                 <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl space-y-2 text-[11px]">
                   <p className="font-extrabold text-blue-950 uppercase text-[10px]">
                     Thiết lập đánh số Giấy phép tự động
@@ -2264,9 +2368,10 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
               <input
                 type="text"
                 value={officeDocRef}
+                disabled={!canEditPermitDraft}
                 onChange={(e) => setOfficeDocRef(e.target.value)}
                 placeholder="VD: VB-2026-8812 trên Office"
-                className="w-full p-2 border border-slate-300 rounded-xl font-mono"
+                className="w-full p-2 border border-slate-300 rounded-xl font-mono disabled:bg-slate-100 disabled:text-slate-600"
               />
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -2337,6 +2442,103 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
             </header>
 
             <div className="p-5 space-y-3">
+            {isPermitLocked ? (
+              <div className="space-y-3">
+                <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-[11px] text-emerald-950 space-y-2">
+                  <div className="flex items-start gap-2">
+                    <Lock className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="font-extrabold text-emerald-950">
+                        Giấy phép đã phát hành lên ứng dụng — Thông tin đã khóa cố định
+                      </p>
+                      <p className="text-emerald-800 mt-0.5">
+                        Mọi thông tin Giấy phép không thể thay đổi sau khi phát hành. Tệp phát hành đã được đồng bộ đến Chủ tàu, BQL Cảng, Lãnh đạo Sở và Biên phòng.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5 pt-2 border-t border-emerald-200/80 text-[11px]">
+                    <p>
+                      <span className="text-emerald-800">Số Giấy phép:</span>{' '}
+                      <strong className="font-mono text-emerald-950">{trip.orderNumber || '--'}</strong>
+                    </p>
+                    <p>
+                      <span className="text-emerald-800">Ngày giờ ký phát hành:</span>{' '}
+                      <strong className="font-mono tabular-nums text-emerald-950">
+                        {trip.issuedAt ? formatDateTime(trip.issuedAt) : '--'}
+                      </strong>
+                    </p>
+                    <p>
+                      <span className="text-emerald-800">Hiệu lực 24h đến:</span>{' '}
+                      <strong className="font-mono tabular-nums text-emerald-950">
+                        {trip.orderValidUntil ? formatDateTime(trip.orderValidUntil) : '--'}
+                      </strong>
+                    </p>
+                    <p>
+                      <span className="text-emerald-800">Người ký phát hành:</span>{' '}
+                      <strong className="text-emerald-950">{trip.approvedByName || '--'}</strong>
+                    </p>
+                    <p className="truncate">
+                      <span className="text-emerald-800">Tệp phát hành:</span>{' '}
+                      <strong className="font-mono text-emerald-950">
+                        {trip.issuedPdfName || trip.officeSubmissionRecord?.issuedPdfName || 'Giấy phép điện tử'}
+                      </strong>
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowIssuedPermitModal(true)}
+                      className="flex-1 py-2 px-3 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Xem Giấy phép đã phát hành</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void downloadResolvedPermitFile(trip)}
+                      className="py-2 px-3 bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Tải file PDF</span>
+                    </button>
+                  </div>
+                </div>
+
+                {canonicalStatus === 'TAM_GIU_BIEN_PHONG' && (
+                  <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-[11px] text-rose-950 space-y-1">
+                    <p className="font-extrabold text-rose-900">
+                      🚨 Biên phòng đang TẠM GIỮ — QR Giấy phép báo “Tạm đình chỉ”
+                    </p>
+                    {trip.bpDepartureControl?.anomalyDescription && (
+                      <p>
+                        <strong>Nội dung bất thường:</strong> {trip.bpDepartureControl.anomalyDescription}
+                        {trip.bpDepartureControl.soBienBanNgoai
+                          ? ` (Biên bản: ${trip.bpDepartureControl.soBienBanNgoai})`
+                          : ''}
+                      </p>
+                    )}
+                    <p className="text-rose-800">
+                      Biên phòng xử lý theo nghiệp vụ. Nếu Biên phòng không gỡ được tạm giữ, Chuyên viên thực hiện{' '}
+                      <strong>Thu hồi Giấy phép</strong> bên dưới.
+                    </p>
+                  </div>
+                )}
+
+                {['DA_CAP_PHEP', 'TAM_GIU_BIEN_PHONG'].includes(canonicalStatus || '') && canEditDept && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRevokeModal(true)}
+                    className="w-full py-2.5 px-3 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Ban className="w-4 h-4" />
+                    {canonicalStatus === 'TAM_GIU_BIEN_PHONG'
+                      ? 'Thu hồi Giấy phép (khi Biên phòng không gỡ được)'
+                      : 'Thu hồi Giấy phép (THU_HOI)'}
+                  </button>
+                )}
+              </div>
+            ) : (
+            <>
             <div className="space-y-2.5">
               {(() => {
                 const duplicatePermitTrip = repository.findDuplicatePermitTrip(
@@ -2419,7 +2621,7 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                           className="mt-0.5 w-3.5 h-3.5 accent-blue-600 cursor-pointer"
                         />
                         <span>
-                          <strong>Tự động tăng số Giấy phép cho lần cấp tiếp theo</strong> (có thể sửa trực tiếp số ở ô trên theo yêu cầu; lần sau sẽ tự tăng theo số bạn vừa cấp).
+                          <strong>Tự động tăng số Giấy phép cho lần cấp tiếp theo</strong> (có thể sửa trực tiếp số ở ô trên trước khi phát hành; lần sau sẽ tự tăng theo số bạn vừa cấp).
                         </span>
                       </label>
                       <p className="text-[10px] text-slate-600 pl-5">
@@ -2563,17 +2765,17 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                 </p>
               </div>
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Tệp PDF Giấy phép có dấu đỏ (*):</label>
+                <label className="block font-bold text-slate-700 mb-1">Tệp PDF / Ảnh Giấy phép có dấu đỏ (*):</label>
                 <label className="flex items-center justify-center gap-2 p-3 border-2 border-dashed border-blue-300 bg-blue-50/50 hover:bg-blue-50 rounded-xl cursor-pointer font-bold text-blue-800">
                   {isUploadingPdf ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
                     <UploadCloud className="w-4 h-4" />
                   )}
-                  <span>{permitPdfName || 'Chọn file PDF đã ký số từ Office'}</span>
+                  <span className="truncate">{permitPdfName || 'Chọn file PDF / ảnh đã ký số từ Office'}</span>
                   <input
                     type="file"
-                    accept=".pdf,application/pdf"
+                    accept=".pdf,application/pdf,image/png,image/jpeg,image/webp"
                     onChange={handleUploadSignedPdfFile}
                     className="hidden"
                   />
@@ -2584,134 +2786,21 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
             <button
               type="button"
               disabled={
+                isUploadingPdf ||
                 !canEditDept ||
                 !['DANG_TRINH_OFFICE', 'DA_DUYET'].includes(canonicalStatus || '')
               }
               onClick={handlePublishPermit}
               className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-black flex items-center justify-center gap-2 cursor-pointer shadow-sm"
             >
-              <CheckCircle2 className="w-4 h-4" />
-              Phát hành Giấy phép lên ứng dụng (DA_CAP_PHEP)
+              {isUploadingPdf ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4" />
+              )}
+              <span>Phát hành Giấy phép lên ứng dụng (DA_CAP_PHEP)</span>
             </button>
-
-            {['DA_CAP_PHEP', 'TAM_GIU_BIEN_PHONG'].includes(canonicalStatus || '') && (
-              <div className="pt-3 border-t border-slate-200 space-y-2">
-                {canonicalStatus === 'TAM_GIU_BIEN_PHONG' ? (
-                  <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-[11px] text-rose-950 space-y-1">
-                    <p className="font-extrabold text-rose-900">
-                      🚨 Biên phòng đang TẠM GIỮ — QR Giấy phép báo “Tạm đình chỉ”
-                    </p>
-                    {trip.bpDepartureControl?.anomalyDescription && (
-                      <p>
-                        <strong>Nội dung bất thường:</strong> {trip.bpDepartureControl.anomalyDescription}
-                        {trip.bpDepartureControl.soBienBanNgoai
-                          ? ` (Biên bản: ${trip.bpDepartureControl.soBienBanNgoai})`
-                          : ''}
-                      </p>
-                    )}
-                    <p className="text-rose-800">
-                      Biên phòng xử lý theo nghiệp vụ. Nếu Biên phòng không gỡ được tạm giữ, Chuyên viên thực hiện{' '}
-                      <strong>Thu hồi Giấy phép</strong> bên dưới.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] text-emerald-950 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="font-bold">✓ Đã phát hành Giấy phép số {trip.orderNumber}</p>
-                        <p>Hiệu lực 24h đến: {trip.orderValidUntil ? formatDateTime(trip.orderValidUntil) : '--'}</p>
-                      </div>
-                      {canEditDept && !editingIssuedPermitNo && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditedIssuedPermitInput(trip.orderNumber || '');
-                            setSyncCounterOnIssuedEdit(autoIncrementPermitNext);
-                            setEditingIssuedPermitNo(true);
-                            setActionErrorMsg(null);
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-bold text-emerald-900 bg-white hover:bg-emerald-100 border border-emerald-300 rounded-lg cursor-pointer shrink-0"
-                        >
-                          <Pencil className="w-3 h-3" />
-                          Sửa số GP
-                        </button>
-                      )}
-                    </div>
-                    {canEditDept && editingIssuedPermitNo && (
-                      <div className="p-2.5 bg-white border border-emerald-300 rounded-lg space-y-2">
-                        <label className="block font-bold text-slate-700 text-[10px]">
-                          Điều chỉnh Số Giấy phép đã cấp:
-                        </label>
-                        <input
-                          type="text"
-                          value={editedIssuedPermitInput}
-                          onChange={(e) => setEditedIssuedPermitInput(e.target.value)}
-                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900"
-                        />
-                        <label className="flex items-center gap-1.5 text-[10px] text-slate-700 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={syncCounterOnIssuedEdit}
-                            onChange={(e) => setSyncCounterOnIssuedEdit(e.target.checked)}
-                            className="w-3.5 h-3.5 accent-emerald-600"
-                          />
-                          <span>Cập nhật bộ đếm tự động tăng theo số vừa sửa cho lần cấp sau</span>
-                        </label>
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setEditingIssuedPermitNo(false)}
-                            className="px-2.5 py-1 text-[10px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md cursor-pointer"
-                          >
-                            Hủy
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActionErrorMsg(null);
-                              const updateRes = repository.updateIssuedPermitOrderNumber(
-                                trip.id,
-                                currentUser,
-                                editedIssuedPermitInput,
-                                syncCounterOnIssuedEdit
-                              );
-                              if (!updateRes.success || !updateRes.trip) {
-                                setActionErrorMsg(updateRes.error || 'Không thể cập nhật số Giấy phép.');
-                                return;
-                              }
-                              setPermitOrderNumber(updateRes.trip.orderNumber || editedIssuedPermitInput.trim());
-                              setEditingIssuedPermitNo(false);
-                              setActionSuccessMsg(
-                                `Đã cập nhật Số Giấy phép thành ${updateRes.trip.orderNumber}${
-                                  syncCounterOnIssuedEdit
-                                    ? ` (lần cấp sau tự động tăng: ${repository.getSuggestedNextPermitNumber(
-                                        trip.departurePortId
-                                      )}).`
-                                    : '.'
-                                }`
-                              );
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md cursor-pointer"
-                          >
-                            <Check className="w-3 h-3" />
-                            Lưu số GP
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowRevokeModal(true)}
-                  className="w-full py-2.5 px-3 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Ban className="w-4 h-4" />
-                  {canonicalStatus === 'TAM_GIU_BIEN_PHONG'
-                    ? 'Thu hồi Giấy phép (khi Biên phòng không gỡ được)'
-                    : 'Thu hồi Giấy phép (THU_HOI)'}
-                </button>
-              </div>
+            </>
             )}
             </div>
           </section>
@@ -3074,8 +3163,8 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                   </button>
                 </div>
               </div>
-              {/* Thanh chỉnh sửa Số Giấy phép dự thảo & thiết lập đánh số tự động ngay trên bản xem dự thảo */}
-              {canEditDept && (
+              {/* Thanh chỉnh sửa Số Giấy phép dự thảo & thiết lập đánh số tự động (tự ẩn sau khi Giấy phép đã phát hành) */}
+              {canEditPermitDraft && (
                 <div className="px-3 sm:px-5 py-2.5 bg-[#edf4ff] border-b border-[#c9ddf8] space-y-2 text-xs shrink-0 print:hidden">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
@@ -3252,13 +3341,39 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                 <DigitalOrderA4
                   trip={trip}
                   vessel={vessel}
-                  isDraftForSignature={normalizeStatus(trip.status) !== 'DA_CAP_PHEP'}
-                  orderNumberOverride={permitOrderNumber}
-                  canEditOrderNumber={canEditDept}
+                  isDraftForSignature={true}
+                  orderNumberOverride={isPermitLocked ? trip.orderNumber : permitOrderNumber}
+                  canEditOrderNumber={canEditPermitDraft}
                   onSaveOrderNumber={(nextNum) => handleSaveDraftOrderNumber(nextNum, true)}
                 />
               </div>
             </div>
+          </div>,
+          document.body
+        )}
+
+      <BpPermitViewerModal
+        isOpen={showIssuedPermitModal}
+        onClose={() => setShowIssuedPermitModal(false)}
+        trip={trip}
+      />
+
+      {/* Khung render ẩn ngoài màn hình để xuất PDF trực tiếp từ mục 3B ngay cả khi chưa mở cửa sổ Xem dự thảo */}
+      {isExportingPdf &&
+        !showDraftOrderModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            aria-hidden="true"
+            className="fixed -left-[10000px] top-0 w-[794px] bg-white pointer-events-none select-none -z-50 print:hidden"
+          >
+            <DigitalOrderA4
+              trip={trip}
+              vessel={vessel}
+              showActions={false}
+              isDraftForSignature={true}
+              orderNumberOverride={permitOrderNumber}
+            />
           </div>,
           document.body
         )}
