@@ -60,12 +60,26 @@ import {
   Pencil,
   Sparkles,
   Check,
+  AlertCircle,
+  Building2,
+  CalendarDays,
+  List,
+  ChevronRight,
+  Zap,
+  Tag,
+  Settings,
+  LayoutGrid,
+  User,
+  Anchor,
+  Users,
+  Cloud,
+  FileCheck2,
 } from 'lucide-react';
 import { OfficialFormsModal, OfficialFormTab } from '../components/OfficialFormsModal';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { DigitalOrderA4 } from '../components/DigitalOrderA4';
-import { CoastalPageHero } from '../components/CoastalPageHero';
 import { PaginationBar, usePagination } from '../components/PaginationBar';
+import heroSeaportImg from '../assets/images/hero_seaport_panorama_1795076039376.jpg';
 import {
   triggerPrintOrder,
   downloadOrderWord,
@@ -262,6 +276,9 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
     () => repository.getPermitNumberingConfig().autoIncrement
   );
   const [showPermitNumberConfig, setShowPermitNumberConfig] = useState<boolean>(false);
+  const [showDraftPermitNumberConfig, setShowDraftPermitNumberConfig] = useState<boolean>(false);
+  const [showModalPermitNumberConfig, setShowModalPermitNumberConfig] = useState<boolean>(false);
+  const [draftModalNotice, setDraftModalNotice] = useState<string | null>(null);
   const [cfgNextSeq, setCfgNextSeq] = useState<number>(
     () => repository.getPermitNumberingConfig().nextSequence
   );
@@ -415,22 +432,123 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
   if (viewMode === 'LIST') {
     return (
       <div className="w-full mx-auto space-y-5">
-        <CoastalPageHero
-          title="Xử lý hồ sơ Sở & Trình ký Office"
-          subtitle="Danh sách hồ sơ cần Phòng An toàn giao thông xử lý, tự động xếp theo thứ tự ưu tiên khẩn cấp và gần hết hạn SLA trước. Nhấn Xử lý để mở chi tiết hồ sơ."
-          icon={<ClipboardCheck className="w-7 h-7" />}
-          rightContent={
-            <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-white/95 tabular-nums">
-              <span>{listSummary.actionableCount} hồ sơ cần xử lý</span>
-              {listSummary.urgentCount > 0 && (
-                <>
-                  <span aria-hidden="true" className="opacity-50">·</span>
-                  <span className="text-[#fde68a]">{listSummary.urgentCount} hồ sơ gấp / sắp hết hạn</span>
-                </>
-              )}
+        {/* BANNER CHÍNH XANH ĐẠI DƯƠNG — PHÒNG AN TOÀN GIAO THÔNG */}
+        <section className="relative overflow-hidden rounded-[24px] bg-gradient-to-r from-[#0044b5] via-[#0766e3] to-[#0058d4] text-white px-5 sm:px-7 py-5 sm:py-6 shadow-[0_14px_34px_-10px_rgba(4,78,200,0.42)]">
+          {/* Ảnh nền biển & cảng hòa sắc xanh dịu */}
+          <img
+            src={heroSeaportImg}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            className="hidden sm:block absolute inset-0 w-full h-full object-cover object-center opacity-20 mix-blend-luminosity pointer-events-none select-none"
+          />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-r from-[#0044b5]/95 via-[#0766e3]/80 to-[#0050c8]/85 pointer-events-none"
+          />
+
+          {/* Hình bóng tàu khách & núi đảo biển Quảng Ngãi phía bên phải */}
+          <svg
+            className="hidden md:block absolute inset-y-0 right-[12%] lg:right-[18%] h-full w-[420px] lg:w-[500px] opacity-30 pointer-events-none select-none"
+            viewBox="0 0 520 180"
+            preserveAspectRatio="xMidYMax slice"
+            aria-hidden="true"
+          >
+            <path
+              d="M0,145 Q95,70 195,112 T395,78 Q460,55 520,96 L520,180 L0,180 Z"
+              fill="#93c5fd"
+              fillOpacity="0.45"
+            />
+            <path
+              d="M40,162 Q155,105 265,134 T520,115 L520,180 L40,180 Z"
+              fill="#0a2d73"
+              fillOpacity="0.4"
+            />
+            {/* Hình bóng tàu khách cao tốc chạy trên vịnh */}
+            <g fill="#08286b" fillOpacity="0.65">
+              <path d="M168,128 L314,128 L334,112 L340,136 L156,136 Z" />
+              <rect x="192" y="106" width="98" height="22" rx="3" />
+              <rect x="210" y="90" width="62" height="16" rx="2.5" />
+              <rect x="234" y="70" width="5" height="20" />
+              <rect x="243" y="78" width="12" height="12" rx="1.5" />
+            </g>
+            {/* Gợn sóng phản chiếu dưới thân tàu */}
+            <path
+              d="M120,144 C180,138 250,148 345,142 C395,139 435,144 480,141"
+              stroke="#dbeafe"
+              strokeWidth="2"
+              strokeOpacity="0.45"
+              fill="none"
+            />
+            <path
+              d="M150,154 C215,150 285,158 375,152"
+              stroke="#bfdbfe"
+              strokeWidth="1.5"
+              strokeOpacity="0.35"
+              fill="none"
+            />
+          </svg>
+
+          <div className="relative z-10 flex flex-col xl:flex-row xl:items-center justify-between gap-4 sm:gap-5">
+            {/* Biểu tượng tàu tròn nổi + Tiêu đề & mô tả */}
+            <div className="flex items-start sm:items-center gap-4 sm:gap-5 min-w-0 flex-1">
+              <div
+                aria-hidden="true"
+                className="hidden sm:flex w-16 h-16 lg:w-[72px] lg:h-[72px] rounded-full bg-gradient-to-b from-[#2c93ff] via-[#0e6be8] to-[#0044b5] border border-white/30 shadow-[0_8px_22px_rgba(0,25,85,0.42),inset_0_2px_6px_rgba(255,255,255,0.35)] items-center justify-center shrink-0"
+              >
+                <svg viewBox="0 0 80 80" className="w-11 h-11 lg:w-12 lg:h-12" fill="none">
+                  <rect x="35" y="13" width="10" height="7" rx="1.5" fill="white" />
+                  <path d="M24 24a4 4 0 0 1 4-4h24a4 4 0 0 1 4 4v11H24V24Z" fill="white" />
+                  <rect x="29" y="24" width="22" height="5.5" rx="1.5" fill="#0d6ce6" />
+                  <path d="M16 38l24-7 24 7-6.5 16c-5.8 2.8-11.6 3.8-17.5 3.8s-11.7-1-17.5-3.8L16 38Z" fill="white" />
+                  <path
+                    d="M10 61c7.5-4.5 15-4.5 22.5 0s15 4.5 22.5 0 10.5-3.5 15-1"
+                    stroke="white"
+                    strokeWidth="4.2"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </div>
+
+              <div className="space-y-1.5 min-w-0 flex-1">
+                <h1 className="text-xl sm:text-2xl lg:text-[27px] font-black tracking-tight leading-tight text-white text-balance">
+                  Xử lý hồ sơ Sở &amp; Trình ký Office
+                </h1>
+                <p className="w-full max-w-2xl text-xs sm:text-[13.5px] text-blue-50/95 italic font-medium leading-relaxed">
+                  Danh sách hồ sơ cần Phòng An toàn giao thông xử lý, tự động xếp theo thứ tự ưu tiên khẩn cấp, và gần hết hạn SLA trước. Nhấn xử lý để mở chi tiết hồ sơ.
+                </p>
+              </div>
             </div>
-          }
-        />
+
+            {/* 2 cụm chỉ số nhanh nổi bật bên phải banner */}
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 shrink-0 self-start xl:self-center">
+              <span aria-hidden="true" className="hidden xl:block w-px h-9 bg-white/30 mr-1" />
+              <button
+                type="button"
+                onClick={() => setListFilterTab('ACTIONABLE')}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#1070f2]/90 hover:bg-[#1d7dff] border border-white/45 text-white text-xs sm:text-[13px] font-extrabold shadow-[0_6px_16px_-4px_rgba(0,30,90,0.4)] transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums"
+              >
+                <FileText className="w-4 h-4 shrink-0 text-white" />
+                <span>{listSummary.actionableCount} hồ sơ cần xử lý</span>
+              </button>
+
+              <span aria-hidden="true" className="hidden sm:block w-px h-8 bg-white/30" />
+
+              <button
+                type="button"
+                onClick={() => setListFilterTab('ACTIONABLE')}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs sm:text-[13px] font-extrabold transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                  listSummary.urgentCount > 0
+                    ? 'bg-gradient-to-r from-[#ffbf24] to-[#f5a20a] hover:from-[#ffc93c] hover:to-[#fbaf1a] text-[#451a03] shadow-[0_6px_16px_-4px_rgba(245,158,11,0.55)]'
+                    : 'bg-white/15 hover:bg-white/25 border border-white/35 text-white'
+                }`}
+              >
+                <Clock className="w-4 h-4 shrink-0" />
+                <span>{listSummary.urgentCount} hồ sơ gấp / sắp hết hạn</span>
+              </button>
+            </div>
+          </div>
+        </section>
 
         {actionErrorMsg && (
           <div className="p-3.5 bg-red-50 border border-red-300 rounded-xl flex items-center justify-between gap-2 text-xs font-bold text-red-950">
@@ -455,99 +573,206 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
           </div>
         )}
 
-        {/* 4 CHỈ SỐ TỔNG QUAN HÀNG ĐỢI SỞ */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums text-xs">
-          <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-1">
-            <span className="text-slate-500 font-semibold">Hồ sơ cần Sở xử lý</span>
-            <p className="text-2xl font-black text-[#07244d]">{listSummary.actionableCount}</p>
-            <p className="text-[11px] text-slate-500">Định mức SLA: {deptLimit} phút / hồ sơ</p>
-          </div>
-          <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-1">
-            <span className="text-rose-700 font-semibold">Ưu tiên gấp / Gần hết hạn</span>
-            <p className={`text-2xl font-black ${listSummary.urgentCount > 0 ? 'text-rose-700' : 'text-slate-800'}`}>
-              {listSummary.urgentCount}
-            </p>
-            <p className="text-[11px] text-slate-500">Quá hạn, sắp quá hạn hoặc Office trả lại</p>
-          </div>
-          <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-1">
-            <span className="text-indigo-700 font-semibold">Quy trình trình ký Office</span>
-            <p className="text-2xl font-black text-indigo-900">{listSummary.officeCount}</p>
-            <p className="text-[11px] text-slate-500">Đã duyệt dự thảo · Đang trình · Trả lại</p>
-          </div>
-          <div className="bg-white p-4 rounded-xl border border-slate-200 flex flex-col justify-between gap-2">
-            <div className="space-y-0.5">
-              <span className="text-slate-500 font-semibold">Thời tiết tuyến thời gian thực</span>
-              <p className={`text-sm font-black ${weather.isRouteSuspended ? 'text-rose-700' : 'text-emerald-700'}`}>
+        {/* 4 THẺ CHỈ SỐ TỔNG QUAN HÀNG ĐỢI SỞ */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 tabular-nums">
+          {/* Card 1: Hồ sơ cần xử lý */}
+          <button
+            type="button"
+            onClick={() => setListFilterTab('ACTIONABLE')}
+            className="text-left bg-gradient-to-br from-[#eaf3ff] to-[#ddeaff] hover:from-[#e3efff] hover:to-[#d5e6ff] p-4 sm:p-5 rounded-2xl border border-[#c7dfff] border-b-[3.5px] border-b-[#1976f2] shadow-[0_6px_18px_-6px_rgba(13,98,232,0.14)] flex items-center gap-4 transition cursor-pointer"
+          >
+            <div className="w-12 h-12 rounded-full bg-[#b8d8ff] text-[#0c4a9c] flex items-center justify-center shrink-0 shadow-xs">
+              <FileCheck2 className="w-6 h-6" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-[13px] font-extrabold text-[#0c2d5c] leading-snug">
+                Hồ sơ cần xử lý
+              </p>
+              <p className="text-[30px] leading-none font-black text-[#0d62e8]">
+                {listSummary.actionableCount}
+              </p>
+              <p className="text-[11.5px] text-[#3a557c] font-medium truncate">
+                Định mức SLA: {deptLimit} phút / hồ sơ
+              </p>
+            </div>
+          </button>
+
+          {/* Card 2: Ưu tiên gấp / Gần hết hạn */}
+          <button
+            type="button"
+            onClick={() => setListFilterTab('ACTIONABLE')}
+            className="text-left bg-gradient-to-br from-[#fff4e2] to-[#ffebd1] hover:from-[#ffefd6] hover:to-[#ffe4c2] p-4 sm:p-5 rounded-2xl border border-[#faddb5] border-b-[3.5px] border-b-[#f59e0b] shadow-[0_6px_18px_-6px_rgba(217,119,6,0.14)] flex items-center gap-4 transition cursor-pointer"
+          >
+            <div className="w-12 h-12 rounded-full bg-[#ffc436] text-[#c81e1e] flex items-center justify-center shrink-0 shadow-xs">
+              <AlertCircle className="w-6 h-6" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-[13px] font-extrabold text-[#c81e1e] leading-snug">
+                Ưu tiên gấp / Gần hết hạn
+              </p>
+              <p className={`text-[30px] leading-none font-black ${listSummary.urgentCount > 0 ? 'text-[#dc2626]' : 'text-[#7c2d12]'}`}>
+                {listSummary.urgentCount}
+              </p>
+              <p className="text-[11.5px] text-[#5e4630] font-medium truncate">
+                Quá hạn, sắp quá hạn hoặc Office trả lại
+              </p>
+            </div>
+          </button>
+
+          {/* Card 3: Quy trình trình ký Office */}
+          <button
+            type="button"
+            onClick={() => setListFilterTab('ALL')}
+            className="text-left bg-gradient-to-br from-[#e0f8ee] to-[#d2f4e6] hover:from-[#d7f5e9] hover:to-[#c8f0e0] p-4 sm:p-5 rounded-2xl border border-[#b4e8d3] border-b-[3.5px] border-b-[#10b981] shadow-[0_6px_18px_-6px_rgba(16,185,129,0.14)] flex items-center gap-4 transition cursor-pointer"
+          >
+            <div className="w-12 h-12 rounded-full bg-[#6ee7b7] text-[#065f46] flex items-center justify-center shrink-0 shadow-xs">
+              <Building2 className="w-6 h-6" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-[13px] font-extrabold text-[#065f46] leading-snug">
+                Quy trình trình ký Office
+              </p>
+              <p className="text-[30px] leading-none font-black text-[#047857]">
+                {listSummary.officeCount}
+              </p>
+              <p className="text-[11.5px] text-[#2b5e4c] font-medium truncate">
+                Đã duyệt dự thảo - Đang trình - Trả lại
+              </p>
+            </div>
+          </button>
+
+          {/* Card 4: Thời tiết tuyến thời gian thực */}
+          <div className="bg-gradient-to-br from-[#f1ebff] to-[#e7ddff] p-4 sm:p-5 rounded-2xl border border-[#d6c6fa] border-b-[3.5px] border-b-[#8b5cf6] shadow-[0_6px_18px_-6px_rgba(124,58,237,0.14)] flex items-center gap-4">
+            <div className="w-12 h-12 rounded-full bg-[#d6c5ff] text-[#3b2577] flex items-center justify-center shrink-0 shadow-xs">
+              <CalendarDays className="w-6 h-6" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <p className="text-[13px] font-extrabold text-[#2e1e6b] leading-snug">
+                Thời tiết tuyến thời gian thực
+              </p>
+              <p
+                className={`text-[17px] leading-tight font-black ${
+                  weather.isRouteSuspended ? 'text-[#b91c1c]' : 'text-[#065f46]'
+                }`}
+              >
                 {weather.isRouteSuspended
                   ? 'Đang tạm dừng toàn tuyến'
                   : `Gió cấp ${weather.windForceBeaufort} · Sóng ${weather.waveHeightMeters}m`}
               </p>
+              {isOfficerOrAdmin ? (
+                <button
+                  type="button"
+                  onClick={handleToggleWeatherSuspension}
+                  disabled={!canEditDept}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-extrabold text-[11.5px] transition cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                    weather.isRouteSuspended
+                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                      : 'bg-[#ffd8dd] hover:bg-[#ffc3cb] text-[#b91c1c]'
+                  }`}
+                >
+                  {weather.isRouteSuspended ? (
+                    <Sun className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{weather.isRouteSuspended ? 'Mở lại tuyến' : 'Tạm dừng toàn tuyến'}</span>
+                </button>
+              ) : (
+                <p className="text-[11.5px] text-[#4c3a7d] font-medium">
+                  {weather.isRouteSuspended
+                    ? `Gió cấp ${weather.windForceBeaufort} · Sóng ${weather.waveHeightMeters}m`
+                    : 'Tuyến hoạt động bình thường'}
+                </p>
+              )}
             </div>
-            {isOfficerOrAdmin && (
-              <button
-                type="button"
-                onClick={handleToggleWeatherSuspension}
-                disabled={!canEditDept}
-                className={`self-start px-3 py-1.5 rounded-lg font-bold text-[11px] cursor-pointer disabled:opacity-50 ${
-                  weather.isRouteSuspended
-                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                    : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
-                }`}
-              >
-                {weather.isRouteSuspended ? 'Mở lại tuyến' : 'Tạm dừng toàn tuyến'}
-              </button>
-            )}
           </div>
         </div>
 
         {/* THANH BỘ LỌC & TÌM KIẾM */}
-        <div className="bg-white p-4 rounded-xl border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
+        <div className="bg-white/95 px-4 py-3 rounded-2xl border border-[#dce8f7] shadow-[0_4px_16px_-6px_rgba(12,62,136,0.08)] flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 self-start">
             <button
               type="button"
               onClick={() => setListFilterTab('ACTIONABLE')}
-              className={`px-3.5 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs sm:text-[13px] font-extrabold transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                 listFilterTab === 'ACTIONABLE'
-                  ? 'bg-white text-[#07244d] shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-gradient-to-r from-[#0b66e4] to-[#1474f5] text-white shadow-[0_6px_14px_-4px_rgba(13,98,232,0.5)]'
+                  : 'bg-[#f1f5fb] hover:bg-[#e5eefb] text-[#1e3a5f] border border-[#dbe6f5]'
               }`}
             >
-              Cần xử lý ({listSummary.actionableCount})
+              <List className="w-4 h-4 shrink-0" />
+              <span>Cần xử lý ({listSummary.actionableCount})</span>
+              <span
+                className={`w-4 h-4 rounded-full inline-flex items-center justify-center ${
+                  listFilterTab === 'ACTIONABLE'
+                    ? 'bg-white text-[#0b66e4]'
+                    : 'bg-[#cbd8ec] text-[#355078]'
+                }`}
+              >
+                <ChevronRight className="w-3 h-3 stroke-[2.8]" />
+              </span>
             </button>
+
             <button
               type="button"
               onClick={() => setListFilterTab('ALL')}
-              className={`px-3.5 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs sm:text-[13px] font-extrabold transition cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                 listFilterTab === 'ALL'
-                  ? 'bg-white text-[#07244d] shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-gradient-to-r from-[#0b66e4] to-[#1474f5] text-white shadow-[0_6px_14px_-4px_rgba(13,98,232,0.5)]'
+                  : 'bg-[#f1f5fb] hover:bg-[#e5eefb] text-[#1e3a5f] border border-[#dbe6f5]'
               }`}
             >
-              Tất cả hồ sơ Sở ({listSummary.total})
+              <List className="w-4 h-4 shrink-0" />
+              <span>Tất cả hồ sơ Sở ({listSummary.total})</span>
+              <span
+                className={`w-4 h-4 rounded-full inline-flex items-center justify-center ${
+                  listFilterTab === 'ALL'
+                    ? 'bg-white text-[#0b66e4]'
+                    : 'bg-[#cbd8ec] text-[#355078]'
+                }`}
+              >
+                <ChevronRight className="w-3 h-3 stroke-[2.8]" />
+              </span>
             </button>
           </div>
 
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <div className="relative w-full md:w-[380px] lg:w-[440px]">
+            <Search className="w-4 h-4 text-[#4b678f] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={listSearch}
               onChange={(e) => setListSearch(e.target.value)}
               placeholder="Tìm mã hồ sơ, tên tàu, số đăng ký, thuyền trưởng..."
-              className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+              className="w-full pl-10 pr-8 py-2 text-xs sm:text-[13px] border border-[#c8d8ed] focus:border-[#0d62e8] focus:ring-2 focus:ring-blue-100 rounded-full bg-white text-slate-800 placeholder:text-slate-400 outline-none transition"
             />
+            {listSearch && (
+              <button
+                type="button"
+                onClick={() => setListSearch('')}
+                aria-label="Xóa từ khóa tìm kiếm"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
         {/* BẢNG DANH SÁCH HỒ SƠ CẦN XỬ LÝ THEO THỨ TỰ ƯU TIÊN */}
-        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden text-xs">
-          <div className="px-4 sm:px-6 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <span className="font-extrabold text-[#07244d]">
-              Danh sách hồ sơ ({filteredListItems.length} hồ sơ)
-            </span>
-            <span className="text-[11px] text-slate-500 font-medium">
-              Thứ tự ưu tiên: Khẩn cấp / Quá hạn → Gần hết hạn SLA → Giờ rời bến sớm nhất
-            </span>
+        <div className="bg-white rounded-2xl border border-[#d6e4f5] shadow-[0_8px_24px_-8px_rgba(12,62,136,0.10)] overflow-hidden text-xs">
+          {/* Thanh tiêu đề bảng màu xanh dương nổi bật */}
+          <div className="px-4 sm:px-5 py-3 bg-gradient-to-r from-[#0764df] via-[#0e71eb] to-[#1a7ef5] flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 text-white">
+              <List className="w-4 h-4 shrink-0" />
+              <span className="text-sm sm:text-[15px] font-extrabold tracking-tight tabular-nums">
+                Danh sách hồ sơ ({filteredListItems.length} hồ sơ)
+              </span>
+            </div>
+
+            <div className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-[#dbeeff] text-[#0b3975] text-[11.5px] font-bold">
+              <Zap className="w-3.5 h-3.5 text-[#1a7cf2] shrink-0" />
+              <span>Thứ tự ưu tiên: Khẩn cấp / Quá hạn → Gần hết hạn SLA → Giờ rời bến sớm nhất</span>
+            </div>
           </div>
 
           {filteredListItems.length === 0 ? (
@@ -561,7 +786,7 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setListFilterTab('ALL')}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-bold text-xs cursor-pointer"
+                  className="px-4 py-2 bg-[#eff6ff] hover:bg-[#dbeafe] text-[#0c4a9c] border border-[#bfdbfe] rounded-full font-bold text-xs cursor-pointer transition"
                 >
                   Xem toàn bộ {listSummary.total} hồ sơ Sở
                 </button>
@@ -569,85 +794,143 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[820px]">
-                <thead className="bg-slate-50/80 text-slate-600 font-bold text-[11px] border-b border-slate-200">
+              <table className="w-full text-left border-collapse min-w-[880px]">
+                <thead className="bg-[#eef5ff] text-[#0c2d5c] font-extrabold text-[12px] border-b border-[#d9e6f7]">
                   <tr>
-                    <th className="py-3 px-4">Mức ưu tiên &amp; Hạn SLA</th>
-                    <th className="py-3 px-4">Hồ sơ &amp; Phương tiện</th>
-                    <th className="py-3 px-4">Hành trình &amp; Tải trọng</th>
-                    <th className="py-3 px-4">Trạng thái &amp; Thời tiết R7</th>
-                    <th className="py-3 px-4 text-right">Thao tác</th>
+                    <th className="py-3 px-4">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Ship className="w-3.5 h-3.5 text-[#174b8c] shrink-0" />
+                        <span>Mức ưu tiên &amp; Hạn SLA</span>
+                      </span>
+                    </th>
+                    <th className="py-3 px-4">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Tag className="w-3.5 h-3.5 text-[#174b8c] shrink-0" />
+                        <span>Hồ sơ &amp; Phương tiện</span>
+                      </span>
+                    </th>
+                    <th className="py-3 px-4">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Settings className="w-3.5 h-3.5 text-[#174b8c] shrink-0" />
+                        <span>Hành trình &amp; Tải trọng</span>
+                      </span>
+                    </th>
+                    <th className="py-3 px-4">
+                      <span className="inline-flex items-center gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 text-[#174b8c] shrink-0" />
+                        <span>Trạng thái &amp; Thời tiết R7</span>
+                      </span>
+                    </th>
+                    <th className="py-3 px-4 text-right">
+                      <span className="inline-flex items-center justify-end gap-1.5">
+                        <LayoutGrid className="w-3.5 h-3.5 text-[#174b8c] shrink-0" />
+                        <span>Thao tác</span>
+                      </span>
+                    </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 tabular-nums">
+                <tbody className="divide-y divide-[#e6effa] tabular-nums">
                   {listPagination.pageItems.map((item) => {
                     const { trip: t, st, clock, remainingMinutes, isOverdue, isUrgentNearExpiry } = item;
                     const stInfo = getStatusInfo(t.status);
                     const pct = Math.min(100, Math.max(0, roundMetric1((clock.netMinutes / deptLimit) * 100)));
                     const wxRec = t.weatherCheckRecord;
 
+                    const slaCellBg = isOverdue
+                      ? 'bg-[#fff2f3]'
+                      : isUrgentNearExpiry
+                      ? 'bg-[#fffbeb]'
+                      : st === 'DA_CAP_PHEP'
+                      ? 'bg-emerald-50/40'
+                      : 'bg-white';
+
+                    const statusBadgeTone =
+                      st === 'DA_CAP_PHEP'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : st === 'OFFICE_TRA_LAI' || st === 'TAM_GIU_BIEN_PHONG'
+                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                        : st === 'TAM_DUNG_THOI_TIET'
+                        ? 'bg-slate-100 text-slate-700 border-slate-200'
+                        : st === 'DANG_TRINH_OFFICE' || st === 'DA_DUYET'
+                        ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                        : 'bg-[#e9f0ff] text-[#1755cc] border-[#d0e0ff]';
+
                     return (
                       <tr
                         key={t.id}
-                        className={`transition-colors ${
-                          isOverdue
-                            ? 'bg-rose-50/45 hover:bg-rose-50/80'
-                            : isUrgentNearExpiry
-                            ? 'bg-amber-50/35 hover:bg-amber-50/70'
-                            : 'hover:bg-slate-50/80'
-                        }`}
+                        className="bg-white hover:bg-[#f6faff] transition-colors"
                       >
-                        <td className="py-3.5 px-4 align-top w-52">
-                          <div className="space-y-1.5">
+                        {/* Cột 1: Mức ưu tiên & Hạn SLA */}
+                        <td className={`py-4 px-4 align-middle w-56 border-r border-[#eef3fa] ${slaCellBg}`}>
+                          <div className="space-y-2">
                             {st === 'DA_CAP_PHEP' ? (
-                              <span className="font-bold text-emerald-700">Đã cấp phép</span>
-                            ) : st === 'TAM_DUNG_THOI_TIET' ? (
-                              <span className="font-bold text-slate-600">Tạm dừng SLA (Thời tiết)</span>
-                            ) : isOverdue ? (
                               <div className="space-y-0.5">
-                                <span className="font-black text-rose-700 flex items-center gap-1">
-                                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                                  {st === 'TAM_GIU_BIEN_PHONG'
-                                    ? 'Khẩn cấp · BP tạm giữ'
-                                    : `Quá hạn +${clock.overdueMinutes || roundOverdueMinutes(clock.netMinutes - deptLimit)} phút`}
+                                <span className="font-extrabold text-[13px] text-emerald-700 inline-flex items-center gap-1.5">
+                                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                                  <span>Đã cấp phép</span>
                                 </span>
-                                <span className="text-[11px] text-rose-700/90 font-medium block">
-                                  Đã xử lý {formatMetric1(clock.netMinutes)}/{deptLimit}p
+                                <span className="text-[11.5px] text-emerald-700/80 font-medium block">
+                                  Hoàn tất quy trình Sở
+                                </span>
+                              </div>
+                            ) : st === 'TAM_DUNG_THOI_TIET' ? (
+                              <div className="space-y-0.5">
+                                <span className="font-extrabold text-[13px] text-slate-700 inline-flex items-center gap-1.5">
+                                  <CloudRain className="w-4 h-4 shrink-0 text-slate-500" />
+                                  <span>Tạm dừng SLA</span>
+                                </span>
+                                <span className="text-[11.5px] text-slate-500 font-medium block">
+                                  Đang tạm dừng do thời tiết
+                                </span>
+                              </div>
+                            ) : isOverdue ? (
+                              <div className="space-y-1">
+                                <span className="font-black text-[13.5px] text-[#d9162d] flex items-center gap-1.5">
+                                  <AlertTriangle className="w-4 h-4 shrink-0 fill-[#d9162d] text-white" />
+                                  <span>
+                                    {st === 'TAM_GIU_BIEN_PHONG'
+                                      ? 'Khẩn cấp · BP tạm giữ'
+                                      : `Quá hạn +${clock.overdueMinutes || roundOverdueMinutes(clock.netMinutes - deptLimit)} phút`}
+                                  </span>
+                                </span>
+                                <span className="text-[12px] text-[#c81e1e] font-semibold flex items-center gap-1.5">
+                                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Đã xử lý {formatMetric1(clock.netMinutes)}/{deptLimit}p</span>
                                 </span>
                               </div>
                             ) : isUrgentNearExpiry ? (
-                              <div className="space-y-0.5">
-                                <span className="font-black text-amber-800 flex items-center gap-1">
-                                  <Clock className="w-3.5 h-3.5 shrink-0" />
-                                  Gấp · Còn {formatMetric1(Math.max(0, remainingMinutes))} phút
+                              <div className="space-y-1">
+                                <span className="font-black text-[13px] text-amber-800 flex items-center gap-1.5">
+                                  <Clock className="w-4 h-4 shrink-0 text-amber-600" />
+                                  <span>Gấp · Còn {formatMetric1(Math.max(0, remainingMinutes))} phút</span>
                                 </span>
-                                <span className="text-[11px] text-amber-800/90 font-medium block">
+                                <span className="text-[12px] text-amber-800/90 font-semibold block">
                                   {st === 'OFFICE_TRA_LAI'
                                     ? 'Office trả lại cần xử lý ngay'
                                     : `Đã qua ${formatMetric1(clock.netMinutes)}/${deptLimit}p`}
                                 </span>
                               </div>
                             ) : (
-                              <div className="space-y-0.5">
-                                <span className="font-bold text-[#07244d] flex items-center gap-1">
-                                  <Clock className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                                  Còn {formatMetric1(Math.max(0, remainingMinutes))} phút
+                              <div className="space-y-1">
+                                <span className="font-extrabold text-[13px] text-[#07244d] flex items-center gap-1.5">
+                                  <Clock className="w-4 h-4 text-[#0d62e8] shrink-0" />
+                                  <span>Còn {formatMetric1(Math.max(0, remainingMinutes))} phút</span>
                                 </span>
-                                <span className="text-[11px] text-slate-500 block">
+                                <span className="text-[12px] text-slate-500 font-medium block">
                                   Đã qua {formatMetric1(clock.netMinutes)}/{deptLimit}p
                                 </span>
                               </div>
                             )}
 
                             {st !== 'DA_CAP_PHEP' && st !== 'TAM_DUNG_THOI_TIET' && (
-                              <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                              <div className="w-full h-2 bg-slate-200/80 rounded-full overflow-hidden">
                                 <div
                                   className={`h-full rounded-full ${
                                     isOverdue
-                                      ? 'bg-rose-600'
+                                      ? 'bg-gradient-to-r from-[#dc2626] to-[#e11d48]'
                                       : isUrgentNearExpiry
                                       ? 'bg-amber-500'
-                                      : 'bg-blue-600'
+                                      : 'bg-[#0d62e8]'
                                   }`}
                                   style={{ width: `${pct}%` }}
                                 />
@@ -656,67 +939,93 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-4 align-top">
-                          <div className="space-y-0.5">
-                            <p className="font-black text-[#07244d] text-xs font-mono">{t.tripNumber}</p>
-                            <p className="font-bold text-slate-900">
-                              Tàu {t.vesselName}{' '}
-                              <span className="font-mono text-slate-500 font-semibold">({t.vesselRegNumber})</span>
-                            </p>
-                            <p className="text-[11px] text-slate-500">
-                              Thuyền trưởng: {t.captainName}
-                              {t.orderNumber ? ` · GP: ${t.orderNumber}` : ''}
-                            </p>
-                          </div>
-                        </td>
-
-                        <td className="py-3.5 px-4 align-top">
-                          <div className="space-y-0.5">
-                            <p className="font-semibold text-slate-800">{t.routeName}</p>
-                            <p className="text-[11px] text-slate-600">
-                              Rời {t.departurePortName} · {formatDateTime(t.scheduledDepartureTime)}
-                            </p>
-                            <p className="text-[11px] text-slate-500">
-                              {t.passengerCount} hành khách · {t.crewMembers.length} thuyền viên · {t.cargoTons} tấn
-                            </p>
-                          </div>
-                        </td>
-
-                        <td className="py-3.5 px-4 align-top">
+                        {/* Cột 2: Hồ sơ & Phương tiện */}
+                        <td className="py-4 px-4 align-middle border-r border-[#eef3fa]">
                           <div className="space-y-1">
-                            <p className={`font-extrabold ${stInfo.badgeText}`}>{stInfo.label}</p>
-                            <p className="text-[11px] text-slate-600">
-                              {wxRec ? (
-                                <>
-                                  Thời tiết R7:{' '}
-                                  <strong className={wxRec.isSafe ? 'text-emerald-700' : 'text-rose-700'}>
-                                    {wxRec.isSafe ? 'Đạt' : 'Nguy hiểm'}
-                                  </strong>{' '}
-                                  (Gió c.{wxRec.windForceBeaufort}, sóng {wxRec.waveHeightMeters}m)
-                                </>
-                              ) : (
-                                <span className="text-slate-500">
-                                  Thời tiết R7: Tự động chốt khi mở xử lý
-                                </span>
-                              )}
+                            <p className="font-extrabold text-[#1266e3] text-[12.5px] font-mono tracking-tight">
+                              {t.tripNumber}
+                            </p>
+                            <p className="font-black text-[#0b2144] text-[14px] leading-snug">
+                              Tàu {t.vesselName}{' '}
+                              <span className="font-mono text-[#334e75] font-semibold text-[12.5px]">
+                                ({t.vesselRegNumber})
+                              </span>
+                            </p>
+                            <p className="text-[12px] text-[#3a5377] font-medium flex items-center gap-1.5">
+                              <User className="w-3.5 h-3.5 text-[#5b77a3] shrink-0" />
+                              <span>
+                                Thuyền trưởng: {t.captainName}
+                                {t.orderNumber ? ` · GP: ${t.orderNumber}` : ''}
+                              </span>
                             </p>
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-4 align-middle text-right">
+                        {/* Cột 3: Hành trình & Tải trọng */}
+                        <td className="py-4 px-4 align-middle border-r border-[#eef3fa]">
+                          <div className="space-y-1">
+                            <p className="font-bold text-[#0f294d] text-[13px] flex items-center gap-1.5">
+                              <Anchor className="w-3.5 h-3.5 text-[#254573] shrink-0" />
+                              <span>{t.routeName}</span>
+                            </p>
+                            <p className="text-[12px] text-[#28456e] font-medium flex items-center gap-1.5">
+                              <Calendar className="w-3.5 h-3.5 text-[#4a6996] shrink-0" />
+                              <span>
+                                Rời {t.departurePortName} : {formatDateTime(t.scheduledDepartureTime)}
+                              </span>
+                            </p>
+                            <p className="text-[12px] text-[#385378] font-medium flex items-center gap-1.5">
+                              <Users className="w-3.5 h-3.5 text-[#4a6996] shrink-0" />
+                              <span>
+                                {t.passengerCount} hành khách · {t.crewMembers.length} thuyền viên · {t.cargoTons} tấn
+                              </span>
+                            </p>
+                          </div>
+                        </td>
+
+                        {/* Cột 4: Trạng thái & Thời tiết R7 */}
+                        <td className="py-4 px-4 align-middle border-r border-[#eef3fa]">
+                          <div className="space-y-2">
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[12px] font-extrabold ${statusBadgeTone}`}
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>{stInfo.label}</span>
+                            </span>
+                            <p className="text-[12px] text-[#334e75] font-medium flex items-center gap-1.5">
+                              <Cloud className="w-3.5 h-3.5 text-[#4c94e6] shrink-0 fill-[#8cc3fa]" />
+                              <span>
+                                {wxRec ? (
+                                  <>
+                                    Thời tiết R7:{' '}
+                                    <strong className={wxRec.isSafe ? 'text-emerald-700' : 'text-rose-700'}>
+                                      {wxRec.isSafe ? 'Đạt' : 'Nguy hiểm'}
+                                    </strong>{' '}
+                                    (Gió c.{wxRec.windForceBeaufort}, sóng {wxRec.waveHeightMeters}m)
+                                  </>
+                                ) : (
+                                  <span>Thời tiết R7: Tự động chốt khi mở xử lý</span>
+                                )}
+                              </span>
+                            </p>
+                          </div>
+                        </td>
+
+                        {/* Cột 5: Thao tác */}
+                        <td className="py-4 px-4 align-middle text-right">
                           <button
                             type="button"
                             onClick={() => handleOpenProcessTrip(t)}
-                            className={`px-4 py-2 rounded-lg font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
+                            className={`px-5 py-2.5 rounded-xl font-extrabold text-[13px] inline-flex items-center justify-center gap-2 cursor-pointer transition whitespace-nowrap ${
                               st === 'DA_CAP_PHEP'
-                                ? 'bg-white hover:bg-slate-100 text-[#07244d] border border-slate-300'
+                                ? 'bg-white hover:bg-[#eff6ff] text-[#0c3572] border border-[#c6daf5]'
                                 : isOverdue
-                                ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                                : 'bg-[#072b61] hover:bg-[#0c4a9c] text-white'
+                                ? 'bg-gradient-to-r from-[#e11d2f] to-[#dc1428] hover:from-[#c81425] hover:to-[#b91020] text-white shadow-[0_6px_14px_-4px_rgba(220,20,40,0.55)]'
+                                : 'bg-gradient-to-r from-[#0a5fd6] to-[#1474f5] hover:from-[#084db3] hover:to-[#0d62d6] text-white shadow-[0_6px_14px_-4px_rgba(13,98,232,0.45)]'
                             }`}
                           >
                             <span>{st === 'DA_CAP_PHEP' ? 'Chi tiết' : 'Xử lý'}</span>
-                            <ArrowRight className="w-3.5 h-3.5" />
+                            <ArrowRight className="w-4 h-4 shrink-0" />
                           </button>
                         </td>
                       </tr>
@@ -861,12 +1170,83 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
     );
   };
 
+  const handleSaveDraftOrderNumber = (
+    customNumber?: string,
+    showInModal = false
+  ) => {
+    setActionErrorMsg(null);
+    const targetValue = (customNumber ?? permitOrderNumber).trim();
+    if (!targetValue) {
+      const msg = 'Vui lòng nhập Số Giấy phép dự thảo hợp lệ.';
+      setActionErrorMsg(msg);
+      if (showInModal) setDraftModalNotice(msg);
+      return;
+    }
+    const res = repository.updateDraftPermitOrderNumber(trip.id, currentUser, targetValue);
+    if (!res.success || !res.trip) {
+      const msg = res.error || 'Không thể lưu Số Giấy phép dự thảo.';
+      setActionErrorMsg(msg);
+      if (showInModal) setDraftModalNotice(msg);
+      return;
+    }
+    setPermitOrderNumber(res.trip.orderNumber || targetValue);
+    const okMsg = `Đã cập nhật Số Giấy phép dự thảo: ${res.trip.orderNumber || targetValue}.`;
+    setActionSuccessMsg(okMsg);
+    if (showInModal) {
+      setDraftModalNotice(okMsg);
+      window.setTimeout(() => setDraftModalNotice(null), 4000);
+    }
+  };
+
+  const handleUseAutoPermitNumber = (showInModal = false) => {
+    const nextNum = repository.getSuggestedNextPermitNumber(trip.departurePortId);
+    setPermitOrderNumber(nextNum);
+    if (canEditDept) {
+      handleSaveDraftOrderNumber(nextNum, showInModal);
+    } else if (showInModal) {
+      setDraftModalNotice(`Số đề xuất tự động: ${nextNum}`);
+    }
+  };
+
+  const handleApplyAutoNumberingConfig = (
+    closePanels: () => void,
+    showInModal = false
+  ) => {
+    const savedCfg = repository.savePermitNumberingConfig(
+      {
+        autoIncrement: autoIncrementPermitNext,
+        nextSequence: cfgNextSeq,
+        seqPadding: cfgSeqPadding,
+        pattern: cfgPattern,
+      },
+      currentUser
+    );
+    const freshSuggested = repository.formatPermitNumber(
+      savedCfg.nextSequence,
+      trip.departurePortId
+    );
+    setPermitOrderNumber(freshSuggested);
+    if (canEditDept) {
+      repository.updateDraftPermitOrderNumber(trip.id, currentUser, freshSuggested);
+    }
+    closePanels();
+    const okMsg = `Đã thiết lập đánh số tự động và cập nhật số dự thảo thành ${freshSuggested}.`;
+    setActionSuccessMsg(okMsg);
+    if (showInModal) {
+      setDraftModalNotice(okMsg);
+      window.setTimeout(() => setDraftModalNotice(null), 4000);
+    }
+  };
+
   const handleApproveDraft = async () => {
     setActionErrorMsg(null);
-    const res = repository.approveDeptDraft(trip.id, currentUser);
+    const res = repository.approveDeptDraft(trip.id, currentUser, new Date(), permitOrderNumber);
     if (!res.success || !res.trip) {
       setActionErrorMsg(res.error || 'Không thể duyệt dự thảo Giấy phép.');
       return;
+    }
+    if (res.trip.orderNumber) {
+      setPermitOrderNumber(res.trip.orderNumber);
     }
     const linkedIncoming = repository
       .getIncomingDossiers()
@@ -879,8 +1259,8 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
     });
     setActionSuccessMsg(
       archiveRes.success
-        ? `Đã duyệt dự thảo Giấy phép cho ${trip.tripNumber} và tự động lưu trữ vào Server (CAPLENHVAORA/${archiveRes.folderPath} — thời hạn 5 năm). Chuyên viên có thể xuất Word/PDF trình ký Office.`
-        : `Đã duyệt dự thảo Giấy phép cho ${trip.tripNumber}. Chuyên viên có thể xem/tải bản trình Office (chưa có dấu đỏ) và đánh dấu Đã trình Office.`
+        ? `Đã duyệt dự thảo Giấy phép số ${res.trip.orderNumber} cho ${trip.tripNumber} và tự động lưu trữ vào Server (CAPLENHVAORA/${archiveRes.folderPath} — thời hạn 5 năm). Chuyên viên có thể xuất Word/PDF trình ký Office.`
+        : `Đã duyệt dự thảo Giấy phép số ${res.trip.orderNumber} cho ${trip.tripNumber}. Chuyên viên có thể xem/tải bản trình Office (chưa có dấu đỏ) và đánh dấu Đã trình Office.`
     );
   };
 
@@ -1040,9 +1420,11 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
   };
 
   const handleDownloadWordOrder = () => {
-    downloadOrderWord(trip, vessel);
+    downloadOrderWord(trip, vessel, permitOrderNumber);
     setActionSuccessMsg(
-      `Đã xuất tệp Word (.doc) dự thảo Giấy phép (chưa đóng dấu đỏ) để Chuyên viên trình ký trên phần mềm Office.`
+      `Đã xuất tệp Word (.doc) dự thảo Giấy phép số ${
+        permitOrderNumber.trim() || trip.orderNumber || repository.getSuggestedNextPermitNumber(trip.departurePortId)
+      } (chưa đóng dấu đỏ) để Chuyên viên trình ký trên phần mềm Office.`
     );
   };
 
@@ -1279,18 +1661,22 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
         {/* CỘT 1-2: ĐỐI CHIẾU HỒ SƠ CHỦ TÀU VS THÔNG BÁO BQL CẢNG + THỜI TIẾT */}
         <div className="xl:col-span-2 space-y-5">
           {/* KHỐI 1: ĐỐI CHIẾU CHÉO CHỦ TÀU & THÔNG BÁO CHẤP THUẬN BQL CẢNG */}
-          <div className="bg-white rounded-[20px] border border-[#dce8f7] p-5 shadow-xs space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
-              <div>
-                <h2 className="text-sm font-black text-slate-900 uppercase flex items-center gap-2">
-                  <ClipboardCheck className="w-4 h-4 text-blue-600" />
-                  1. Đối chiếu hồ sơ Chủ tàu &amp; Thông báo chấp thuận của BQL Cảng
-                </h2>
-                <p className="text-[11px] text-slate-500">
-                  {notice
-                    ? `Thông báo ${notice.noticeNumber} cấp lúc ${formatDateTime(notice.issuedAt)} bởi ${notice.issuerName}`
-                    : 'Chưa có Thông báo chấp thuận từ BQL Cảng'}
-                </p>
+          <section className="bg-white rounded-[20px] border border-[#d4e4f7] shadow-[0_6px_20px_-8px_rgba(12,62,136,0.10)] overflow-hidden">
+            <header className="px-5 py-3.5 bg-gradient-to-r from-[#e3f0ff] via-[#edf5ff] to-[#e5f3f8] border-b border-[#c5ddf8] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-[#cfe3ff] text-[#0c4a9c] flex items-center justify-center shrink-0 mt-0.5">
+                  <ClipboardCheck className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 space-y-0.5">
+                  <h2 className="text-sm font-black text-[#082c61] uppercase leading-snug">
+                    1. Đối chiếu hồ sơ Chủ tàu &amp; Thông báo chấp thuận của BQL Cảng
+                  </h2>
+                  <p className="text-[11px] font-medium text-[#3b5a82]">
+                    {notice
+                      ? `Thông báo ${notice.noticeNumber} cấp lúc ${formatDateTime(notice.issuedAt)} bởi ${notice.issuerName}`
+                      : 'Chưa có Thông báo chấp thuận từ BQL Cảng'}
+                  </p>
+                </div>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {(['GENERAL', 'CREW', 'PASSENGER', 'APPENDIX01'] as OfficialFormTab[]).map((tab) => (
@@ -1298,7 +1684,7 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                     key={tab}
                     type="button"
                     onClick={() => handleOpenDocModal(tab)}
-                    className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 font-bold text-[11px] cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-lg bg-white/95 hover:bg-white text-[#0c4a9c] border border-[#b9d4f7] font-bold text-[11px] cursor-pointer shadow-2xs transition whitespace-nowrap"
                   >
                     {tab === 'GENERAL'
                       ? 'Bản khai chung'
@@ -1310,8 +1696,9 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                   </button>
                 ))}
               </div>
-            </div>
+            </header>
 
+            <div className="p-5 space-y-4">
             <div className="overflow-x-auto border border-slate-200 rounded-xl">
               <table className="w-full text-left border-collapse">
                 <thead className="bg-slate-100 text-slate-700 font-bold uppercase text-[10px]">
@@ -1435,7 +1822,8 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                 </div>
               </div>
             )}
-          </div>
+            </div>
+          </section>
 
           {/* KHỐI 2: KIỂM TRA THỜI TIẾT TẠI THỜI ĐIỂM CẤP PHÉP (R7 — TỰ ĐỘNG THỜI GIAN THỰC, CHỈ ĐỌC) */}
           {(() => {
@@ -1456,36 +1844,41 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
             const displayActor = wxRec ? wxRec.checkedByName : currentUser.fullName;
 
             return (
-              <div className="bg-white rounded-[20px] border border-[#dce8f7] p-5 shadow-xs space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 pb-3">
-                  <div className="space-y-1">
-                    <h2 className="text-sm font-black text-slate-900 uppercase flex items-center gap-2">
-                      <CloudRain className="w-4 h-4 text-blue-600 shrink-0" />
-                      2. Ghi nhận kiểm tra thời tiết tại thời điểm xét cấp phép (Quy tắc R7)
-                    </h2>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600 tabular-nums">
-                      <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
-                        <UserCheck className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                        Người thực hiện: <strong>{displayActor}</strong>
-                      </span>
-                      <span aria-hidden="true" className="text-slate-300">·</span>
-                      <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
-                        <Clock className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                        Thời điểm: <strong>{displayTime}</strong>
-                      </span>
+              <section className="bg-white rounded-[20px] border border-[#cde3ea] shadow-[0_6px_20px_-8px_rgba(12,62,136,0.10)] overflow-hidden">
+                <header className="px-5 py-3.5 bg-gradient-to-r from-[#dff4f5] via-[#eaf8f9] to-[#e4f0ff] border-b border-[#bedfe5] flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-[#c2eaf0] text-[#0b5c6e] flex items-center justify-center shrink-0 mt-0.5">
+                      <CloudRain className="w-4 h-4 shrink-0" />
+                    </div>
+                    <div className="space-y-1 min-w-0">
+                      <h2 className="text-sm font-black text-[#083344] uppercase leading-snug">
+                        2. Ghi nhận kiểm tra thời tiết tại thời điểm xét cấp phép (Quy tắc R7)
+                      </h2>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#2c5263] tabular-nums">
+                        <span className="inline-flex items-center gap-1 font-semibold text-[#0f3d4d]">
+                          <UserCheck className="w-3.5 h-3.5 text-[#0b7285] shrink-0" />
+                          Người thực hiện: <strong>{displayActor}</strong>
+                        </span>
+                        <span aria-hidden="true" className="text-[#8cb5c2]">·</span>
+                        <span className="inline-flex items-center gap-1 font-semibold text-[#0f3d4d]">
+                          <Clock className="w-3.5 h-3.5 text-[#0b7285] shrink-0" />
+                          Thời điểm: <strong>{displayTime}</strong>
+                        </span>
+                      </div>
                     </div>
                   </div>
                   <span
-                    className={`px-3 py-1 rounded-full text-[11px] font-black shrink-0 ${
+                    className={`px-3 py-1 rounded-full text-[11px] font-black shrink-0 border ${
                       displaySafe
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-rose-100 text-rose-800'
+                        ? 'bg-emerald-100/95 text-emerald-900 border-emerald-200'
+                        : 'bg-rose-100/95 text-rose-900 border-rose-200'
                     }`}
                   >
                     {displaySafe ? '✓ Đạt điều kiện an toàn' : '✕ Thời tiết không đạt'}
                   </span>
-                </div>
+                </header>
 
+                <div className="p-5 space-y-4">
                 {/* Thông báo tự động lấy thời gian thực & khóa không chỉnh sửa */}
                 <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-700">
                   <span className="inline-flex items-center gap-1.5 font-semibold">
@@ -1540,7 +1933,8 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                   </span>
                   <p className="text-xs text-slate-800 leading-relaxed">{displayNote}</p>
                 </div>
-              </div>
+                </div>
+              </section>
             );
           })()}
         </div>
@@ -1548,11 +1942,16 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
         {/* CỘT 3: HÀNH ĐỘNG CHUYÊN VIÊN & QUY TRÌNH OFFICE */}
         <div className="space-y-5">
           {/* 3A: XÁC ĐỊNH BÊN SAI (CẢNG HAY CHỦ TÀU) & TRẢ HỒ SƠ KHÔNG ĐẠT */}
-          <div className="bg-white rounded-[20px] border border-[#dce8f7] p-5 shadow-xs space-y-3">
-            <h3 className="font-black text-slate-900 uppercase flex items-center gap-2">
-              <RotateCcw className="w-4 h-4 text-amber-600" />
-              3A. Hồ sơ không đạt — Xác định bên sai &amp; Trả hồ sơ
-            </h3>
+          <section className="bg-white rounded-[20px] border border-[#f5d8a8] shadow-[0_6px_20px_-8px_rgba(180,83,9,0.10)] overflow-hidden">
+            <header className="px-5 py-3.5 bg-gradient-to-r from-[#fff3dc] via-[#fff7e8] to-[#ffefe0] border-b border-[#f5d8a8] flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-[#fde0a3] text-[#9a3412] flex items-center justify-center shrink-0">
+                <RotateCcw className="w-4 h-4" />
+              </div>
+              <h3 className="text-xs sm:text-[13px] font-black text-[#7c2d12] uppercase leading-snug">
+                3A. Hồ sơ không đạt — Xác định bên sai &amp; Trả hồ sơ
+              </h3>
+            </header>
+            <div className="p-5 space-y-3">
             <p className="text-[11px] text-slate-600 leading-relaxed">
               Khi kiểm tra phát hiện hồ sơ không đạt yêu cầu, Chuyên viên Phòng ATGT xác định nguyên nhân sai do{' '}
               <strong>Ban Quản lý Cảng</strong> hay do <strong>Chủ tàu / Thuyền trưởng</strong> để trả về đúng nơi sai tương ứng.
@@ -1631,17 +2030,187 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                 </span>
               </button>
             </div>
-          </div>
+            </div>
+          </section>
 
           {/* DUYỆT DỰ THẢO & TRÌNH OFFICE (KHÔNG KÝ TRONG APP) */}
-          <div className="bg-white rounded-[20px] border border-[#dce8f7] p-5 shadow-xs space-y-3">
-            <h3 className="font-black text-slate-900 uppercase flex items-center gap-2">
-              <FileText className="w-4 h-4 text-blue-600" />
-              3B. Duyệt dự thảo &amp; Trình ký trên Office
-            </h3>
+          <section className="bg-white rounded-[20px] border border-[#cddbfa] shadow-[0_6px_20px_-8px_rgba(37,99,235,0.10)] overflow-hidden">
+            <header className="px-5 py-3.5 bg-gradient-to-r from-[#e8eeff] via-[#f0f4ff] to-[#e6f0ff] border-b border-[#c9d7fa] flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-[#cfdcfb] text-[#2845a8] flex items-center justify-center shrink-0">
+                <FileText className="w-4 h-4" />
+              </div>
+              <h3 className="text-xs sm:text-[13px] font-black text-[#1e3275] uppercase leading-snug">
+                3B. Duyệt dự thảo &amp; Trình ký trên Office
+              </h3>
+            </header>
+            <div className="p-5 space-y-3">
             <p className="text-[11px] text-slate-500">
               Trưởng phòng &amp; Lãnh đạo Sở ký trên phần mềm Office (ngoài ứng dụng). Bản xuất trình ký KHÔNG có dấu đỏ.
             </p>
+
+            {/* Số Giấy phép trên bản dự thảo: cho phép sửa trực tiếp hoặc thiết lập tự động */}
+            <div className="p-3 bg-slate-50/90 border border-[#d6e4f5] rounded-xl space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <label className="font-bold text-[#0c2d5c] text-[11px]">
+                  Giấy phép số (dự thảo):
+                </label>
+                {canEditDept && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleUseAutoPermitNumber(false)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer"
+                      title="Gán số Giấy phép tự động theo cấu hình hiện tại"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      Lấy số tự động
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const latest = repository.getPermitNumberingConfig();
+                        setCfgNextSeq(latest.nextSequence);
+                        setCfgSeqPadding(latest.seqPadding);
+                        setCfgPattern(latest.pattern);
+                        setAutoIncrementPermitNext(latest.autoIncrement);
+                        setShowDraftPermitNumberConfig((prev) => !prev);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3 h-3" />
+                      {showDraftPermitNumberConfig ? 'Đóng thiết lập' : 'Thiết lập tự động'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={permitOrderNumber}
+                  disabled={!canEditDept}
+                  onChange={(e) => setPermitOrderNumber(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && canEditDept) {
+                      handleSaveDraftOrderNumber(undefined, false);
+                    }
+                  }}
+                  placeholder={repository.getSuggestedNextPermitNumber(trip.departurePortId)}
+                  className="flex-1 min-w-0 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono font-bold text-slate-900 disabled:bg-slate-100"
+                />
+                {canEditDept && (
+                  <button
+                    type="button"
+                    onClick={() => handleSaveDraftOrderNumber(undefined, false)}
+                    className="px-2.5 py-1.5 bg-[#0d62e8] hover:bg-[#0a52c4] text-white rounded-lg font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                    title="Lưu Số Giấy phép vào bản dự thảo"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Lưu số
+                  </button>
+                )}
+              </div>
+
+              {showDraftPermitNumberConfig && canEditDept && (
+                <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl space-y-2 text-[11px]">
+                  <p className="font-extrabold text-blue-950 uppercase text-[10px]">
+                    Thiết lập đánh số Giấy phép tự động
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[10px] font-semibold text-slate-600">Mẫu nhanh:</span>
+                    {['{seq}/GP-SXD', '{seq}/{year}/GP-SXD', '{seq}/{year}/{route}'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setCfgPattern(preset)}
+                        className={`px-2 py-0.5 rounded border font-mono text-[10px] font-bold cursor-pointer ${
+                          cfgPattern === preset
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-100'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-0.5 text-[10px]">
+                        Số thứ tự kế tiếp
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={cfgNextSeq}
+                        onChange={(e) => setCfgNextSeq(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full px-2 py-1 border border-slate-300 rounded-lg bg-white font-mono font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-0.5 text-[10px]">
+                        Số chữ số đệm (1 = 59, 3 = 059)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={6}
+                        value={cfgSeqPadding}
+                        onChange={(e) =>
+                          setCfgSeqPadding(Math.min(6, Math.max(1, Number(e.target.value) || 1)))
+                        }
+                        className="w-full px-2 py-1 border border-slate-300 rounded-lg bg-white font-mono font-bold"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-0.5 text-[10px]">
+                      Mẫu số (<code className="font-mono">{'{seq}'}</code>,{' '}
+                      <code className="font-mono">{'{year}'}</code>,{' '}
+                      <code className="font-mono">{'{route}'}</code>)
+                    </label>
+                    <input
+                      type="text"
+                      value={cfgPattern}
+                      onChange={(e) => setCfgPattern(e.target.value)}
+                      placeholder="{seq}/GP-SXD"
+                      className="w-full px-2 py-1 border border-slate-300 rounded-lg bg-white font-mono font-bold"
+                    />
+                  </div>
+                  <label className="flex items-center gap-1.5 text-[10px] text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoIncrementPermitNext}
+                      onChange={(e) => setAutoIncrementPermitNext(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-blue-600 cursor-pointer"
+                    />
+                    <span>Tự động tăng số thứ tự sau mỗi lần phát hành Giấy phép</span>
+                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <span className="text-[10px] text-blue-900">
+                      Xem trước:{' '}
+                      <strong className="font-mono">
+                        {repository.formatPermitNumber(cfgNextSeq, trip.departurePortId, {
+                          seqPadding: cfgSeqPadding,
+                          pattern: cfgPattern,
+                        })}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleApplyAutoNumberingConfig(
+                          () => setShowDraftPermitNumberConfig(false),
+                          false
+                        )
+                      }
+                      className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold cursor-pointer"
+                    >
+                      Áp dụng vào dự thảo
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
@@ -1659,7 +2228,11 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
             <div className="grid grid-cols-3 gap-1.5">
               <button
                 type="button"
-                onClick={() => setShowDraftOrderModal(true)}
+                onClick={() => {
+                  setDraftModalNotice(null);
+                  setShowModalPermitNumberConfig(false);
+                  setShowDraftOrderModal(true);
+                }}
                 className="py-2 px-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-bold flex items-center justify-center gap-1 cursor-pointer text-[11px]"
               >
                 <Eye className="w-3.5 h-3.5" />
@@ -1732,21 +2305,26 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                 ))}
               </div>
             )}
-          </div>
+            </div>
+          </section>
 
           {/* TẢI GIẤY PHÉP ĐÃ KÝ SỐ TỪ OFFICE LÊN APP */}
-          <div className="bg-white rounded-[20px] border border-[#dce8f7] p-5 shadow-xs space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-black text-slate-900 uppercase flex items-center gap-2">
-                <UploadCloud className="w-4 h-4 text-emerald-600" />
-                3C. Tải Giấy phép có dấu đỏ từ Office lên app
-              </h3>
+          <section className="bg-white rounded-[20px] border border-[#bfe8d6] shadow-[0_6px_20px_-8px_rgba(5,150,105,0.10)] overflow-hidden">
+            <header className="px-5 py-3.5 bg-gradient-to-r from-[#dff7ec] via-[#eafaf3] to-[#e2f5f1] border-b border-[#b7e6d1] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-[#b9edd6] text-[#066045] flex items-center justify-center shrink-0">
+                  <UploadCloud className="w-4 h-4" />
+                </div>
+                <h3 className="text-xs sm:text-[13px] font-black text-[#064e3b] uppercase leading-snug">
+                  3C. Tải Giấy phép có dấu đỏ từ Office lên app
+                </h3>
+              </div>
               {officeUploadMinutes !== null && (
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums border ${
                     officeUploadMinutes > adminConfig.officeUploadSlaMinutes
-                      ? 'bg-rose-100 text-rose-800'
-                      : 'bg-emerald-100 text-emerald-800'
+                      ? 'bg-rose-100 text-rose-800 border-rose-200'
+                      : 'bg-white/90 text-emerald-800 border-emerald-200'
                   }`}
                 >
                   {officeUploadMinutes > adminConfig.officeUploadSlaMinutes
@@ -1756,8 +2334,9 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                     : `Thời gian tải: ${formatMetric1(officeUploadMinutes)}/${adminConfig.officeUploadSlaMinutes}p`}
                 </span>
               )}
-            </div>
+            </header>
 
+            <div className="p-5 space-y-3">
             <div className="space-y-2.5">
               {(() => {
                 const duplicatePermitTrip = repository.findDuplicatePermitTrip(
@@ -1896,11 +2475,27 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                             <code className="font-mono">{'{year}'}</code>,{' '}
                             <code className="font-mono">{'{route}'}</code>)
                           </label>
+                          <div className="flex flex-wrap items-center gap-1 mb-1.5">
+                            {['{seq}/GP-SXD', '{seq}/{year}/GP-SXD', '{seq}/{year}/{route}'].map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => setCfgPattern(preset)}
+                                className={`px-2 py-0.5 rounded border font-mono text-[10px] font-bold cursor-pointer ${
+                                  cfgPattern === preset
+                                    ? 'bg-blue-600 text-white border-blue-600'
+                                    : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-100'
+                                }`}
+                              >
+                                {preset}
+                              </button>
+                            ))}
+                          </div>
                           <input
                             type="text"
                             value={cfgPattern}
                             onChange={(e) => setCfgPattern(e.target.value)}
-                            placeholder="{seq}/{year}/{route}"
+                            placeholder="{seq}/GP-SXD"
                             className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono font-bold"
                           />
                         </div>
@@ -2118,7 +2713,8 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                 </button>
               </div>
             )}
-          </div>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -2478,11 +3074,188 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                   </button>
                 </div>
               </div>
+              {/* Thanh chỉnh sửa Số Giấy phép dự thảo & thiết lập đánh số tự động ngay trên bản xem dự thảo */}
+              {canEditDept && (
+                <div className="px-3 sm:px-5 py-2.5 bg-[#edf4ff] border-b border-[#c9ddf8] space-y-2 text-xs shrink-0 print:hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                      <label className="font-extrabold text-[#082c61] whitespace-nowrap">
+                        Giấy phép số:
+                      </label>
+                      <input
+                        type="text"
+                        value={permitOrderNumber}
+                        onChange={(e) => setPermitOrderNumber(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            handleSaveDraftOrderNumber(undefined, true);
+                          }
+                        }}
+                        placeholder={repository.getSuggestedNextPermitNumber(trip.departurePortId)}
+                        className="px-2.5 py-1.5 border border-[#a9c6f0] focus:border-[#0d62e8] focus:ring-2 focus:ring-blue-100 rounded-lg bg-white font-mono font-bold text-[#0b2144] w-48 sm:w-56 outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleSaveDraftOrderNumber(undefined, true)}
+                        className="px-3 py-1.5 bg-[#0d62e8] hover:bg-[#0a52c4] text-white rounded-lg font-bold inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Lưu số dự thảo
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleUseAutoPermitNumber(true)}
+                        className="px-2.5 py-1.5 bg-white hover:bg-blue-50 text-[#0c4a9c] border border-[#b9d4f7] rounded-lg font-bold inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-[#0d62e8]" />
+                        Lấy số tự động
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const latest = repository.getPermitNumberingConfig();
+                          setCfgNextSeq(latest.nextSequence);
+                          setCfgSeqPadding(latest.seqPadding);
+                          setCfgPattern(latest.pattern);
+                          setAutoIncrementPermitNext(latest.autoIncrement);
+                          setShowModalPermitNumberConfig((prev) => !prev);
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg font-bold inline-flex items-center gap-1 cursor-pointer border transition whitespace-nowrap ${
+                          showModalPermitNumberConfig
+                            ? 'bg-[#082c61] text-white border-[#082c61]'
+                            : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'
+                        }`}
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5" />
+                        {showModalPermitNumberConfig ? 'Đóng thiết lập tự động' : 'Thiết lập tự động'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {draftModalNotice && (
+                    <p className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1">
+                      {draftModalNotice}
+                    </p>
+                  )}
+
+                  {showModalPermitNumberConfig && (
+                    <div className="p-3 bg-white border border-[#c5ddf8] rounded-xl space-y-2.5 shadow-2xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-extrabold text-[#082c61] uppercase text-[11px]">
+                          Thiết lập quy tắc cấp số Giấy phép tự động
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-[10px] font-semibold text-slate-500">Mẫu nhanh:</span>
+                          {['{seq}/GP-SXD', '{seq}/{year}/GP-SXD', '{seq}/{year}/{route}'].map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => setCfgPattern(preset)}
+                              className={`px-2 py-0.5 rounded border font-mono text-[10px] font-bold cursor-pointer ${
+                                cfgPattern === preset
+                                  ? 'bg-blue-600 text-white border-blue-600'
+                                  : 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100'
+                              }`}
+                            >
+                              {preset}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-0.5 text-[11px]">
+                            Số thứ tự kế tiếp
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={cfgNextSeq}
+                            onChange={(e) => setCfgNextSeq(Math.max(1, Number(e.target.value) || 1))}
+                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-0.5 text-[11px]">
+                            Số chữ số đệm (1 = 59, 3 = 059)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={6}
+                            value={cfgSeqPadding}
+                            onChange={(e) =>
+                              setCfgSeqPadding(Math.min(6, Math.max(1, Number(e.target.value) || 1)))
+                            }
+                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-0.5 text-[11px]">
+                            Mẫu số (<code className="font-mono">{'{seq}'}</code>,{' '}
+                            <code className="font-mono">{'{year}'}</code>,{' '}
+                            <code className="font-mono">{'{route}'}</code>)
+                          </label>
+                          <input
+                            type="text"
+                            value={cfgPattern}
+                            onChange={(e) => setCfgPattern(e.target.value)}
+                            placeholder="{seq}/GP-SXD"
+                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold bg-white"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                        <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={autoIncrementPermitNext}
+                            onChange={(e) => setAutoIncrementPermitNext(e.target.checked)}
+                            className="w-3.5 h-3.5 accent-blue-600 cursor-pointer"
+                          />
+                          <span>Tự động tăng số thứ tự sau mỗi lần phát hành Giấy phép</span>
+                        </label>
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-[11px] text-blue-900">
+                            Xem trước:{' '}
+                            <strong className="font-mono text-[#0d62e8]">
+                              {repository.formatPermitNumber(cfgNextSeq, trip.departurePortId, {
+                                seqPadding: cfgSeqPadding,
+                                pattern: cfgPattern,
+                              })}
+                            </strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleApplyAutoNumberingConfig(
+                                () => setShowModalPermitNumberConfig(false),
+                                true
+                              )
+                            }
+                            className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold cursor-pointer transition"
+                          >
+                            Áp dụng ngay
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto bg-slate-100 p-2 sm:p-4 print:overflow-visible print:bg-white print:p-0">
                 <DigitalOrderA4
                   trip={trip}
                   vessel={vessel}
                   isDraftForSignature={normalizeStatus(trip.status) !== 'DA_CAP_PHEP'}
+                  orderNumberOverride={permitOrderNumber}
+                  canEditOrderNumber={canEditDept}
+                  onSaveOrderNumber={(nextNum) => handleSaveDraftOrderNumber(nextNum, true)}
                 />
               </div>
             </div>

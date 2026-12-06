@@ -105,7 +105,8 @@ export function triggerPrintOrder(): void {
  */
 export function buildOrderWordDocument(
   trip: TripRecord,
-  vessel?: Vessel
+  vessel?: Vessel,
+  overrideOrderNumber?: string
 ): { fileName: string; blob: Blob } {
   const now = new Date();
   const signRefDate = trip.issuedAt ? new Date(trip.issuedAt) : trip.approvedAt ? new Date(trip.approvedAt) : now;
@@ -129,7 +130,9 @@ export function buildOrderWordDocument(
   const valMonth = String(validDate.getMonth() + 1).padStart(2, '0');
   const valYear = validDate.getFullYear();
 
-  const permitNo = trip.orderNumber || '(Chờ cấp số trên phần mềm Office)';
+  const permitNo =
+    (overrideOrderNumber || trip.orderNumber || '').trim() ||
+    repository.getSuggestedNextPermitNumber(trip.departurePortId);
 
   const crewCountStr = String(trip.crewMembers?.length ?? 0).padStart(2, '0');
   const passengerCountVal = trip.passengerCount ?? trip.passengers?.length ?? 0;
@@ -413,8 +416,12 @@ table {
   };
 }
 
-export function downloadOrderWord(trip: TripRecord, vessel?: Vessel): void {
-  const { fileName, blob } = buildOrderWordDocument(trip, vessel);
+export function downloadOrderWord(
+  trip: TripRecord,
+  vessel?: Vessel,
+  overrideOrderNumber?: string
+): void {
+  const { fileName, blob } = buildOrderWordDocument(trip, vessel, overrideOrderNumber);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

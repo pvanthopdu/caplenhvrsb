@@ -3217,7 +3217,8 @@ class Repository {
   public approveDeptDraft(
     tripId: string,
     actor: UserAccount,
-    now: Date = new Date()
+    now: Date = new Date(),
+    draftOrderNumber?: string
   ): { success: boolean; trip?: TripRecord; error?: string } {
     const trip = this.getTripById(tripId);
     if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
@@ -3252,8 +3253,15 @@ class Repository {
       return { success: false, error: r7.message };
     }
 
+    const resolvedDraftOrderNumber =
+      (draftOrderNumber || '').trim() ||
+      (trip.orderNumber || '').trim() ||
+      this.getSuggestedNextPermitNumber(trip.departurePortId);
+
     const nowIso = now.toISOString();
     trip.status = 'DA_DUYET';
+    trip.orderNumber = resolvedDraftOrderNumber;
+    trip.qrPayloadUrl = `/#/xac-thuc-lenh/${encodeURIComponent(resolvedDraftOrderNumber)}`;
     trip.deptApprovedById = actor.id;
     trip.deptApprovedByName = actor.fullName;
     trip.deptApprovedAt = nowIso;
@@ -3265,7 +3273,7 @@ class Repository {
         changedAt: nowIso,
         changedById: actor.id,
         changedByName: actor.fullName,
-        reason: 'Chuyên viên kiểm tra chéo & thời tiết đạt — duyệt dự thảo Giấy phép để in/tải trình ký trên Office.',
+        reason: `Chuyên viên kiểm tra chéo & thời tiết đạt — duyệt dự thảo Giấy phép (Số dự thảo: ${resolvedDraftOrderNumber}) để in/tải trình ký trên Office.`,
       },
     ];
     const saved = this.saveTrip(trip);
@@ -3279,7 +3287,7 @@ class Repository {
       targetType: 'TRIP',
       beforeValue: st,
       afterValue: 'DA_DUYET',
-      details: `Duyệt dự thảo hồ sơ ${saved.tripNumber} để trình Office.`,
+      details: `Duyệt dự thảo hồ sơ ${saved.tripNumber} (Số GP dự thảo: ${resolvedDraftOrderNumber}) để trình Office.`,
     });
     return { success: true, trip: saved };
   }
@@ -3540,6 +3548,68 @@ class Repository {
       beforeValue: st,
       afterValue: 'DA_CAP_PHEP',
       details: `Tải Giấy phép ${orderNumber} (${params.pdfName}) lên hệ thống cho hồ sơ ${saved.tripNumber}.`,
+    });
+
+    return { success: true, trip: saved };
+  }
+
+  public updateDraftPermitOrderNumber(
+    tripId: string,
+    actor: UserAccount,
+    newOrderNumber: string
+  ): { success: boolean; trip?: TripRecord; error?: string } {
+    const trip = this.getTripById(tripId);
+    if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
+
+    if (!['OFFICER', 'ADMIN', 'DEPT_HEAD'].includes(actor.role)) {
+      return { success: false, error: 'Bạn không có quyền chỉnh sửa Số Giấy phép dự thảo.' };
+    }
+
+    const st = normalizeStatus(trip.status);
+    if (['DA_CAP_PHEP', 'TAM_GIU_BIEN_PHONG'].includes(st)) {
+      return this.updateIssuedPermitOrderNumber(tripId, actor, newOrderNumber, false);
+    }
+
+    if (
+      ![
+        'CHO_SO_XU_LY',
+        'DA_CHAP_THUAN',
+        'DA_DUYET',
+        'DANG_TRINH_OFFICE',
+        'OFFICE_TRA_LAI',
+        'TAM_DUNG_THOI_TIET',
+      ].includes(st)
+    ) {
+      return {
+        success: false,
+        error: 'Chỉ được chỉnh sửa Số Giấy phép dự thảo khi hồ sơ đang ở khâu Phòng ATGT xử lý.',
+      };
+    }
+
+    const trimmed = (newOrderNumber || '').trim();
+    if (!trimmed) {
+      return { success: false, error: 'Vui lòng nhập Số Giấy phép dự thảo hợp lệ.' };
+    }
+
+    const prevOrderNumber = trip.orderNumber || '';
+    if (trimmed === prevOrderNumber) {
+      return { success: true, trip };
+    }
+
+    trip.orderNumber = trimmed;
+    trip.qrPayloadUrl = `/#/xac-thuc-lenh/${encodeURIComponent(trimmed)}`;
+    const saved = this.saveTrip(trip);
+
+    this.addAuditLog({
+      userId: actor.id,
+      userName: actor.fullName,
+      userRole: actor.role,
+      action: 'CẬP_NHẬT_SỐ_DỰ_THẢO_GIẤY_PHÉP',
+      targetId: saved.id,
+      targetType: 'TRIP',
+      beforeValue: prevOrderNumber || '(tự động)',
+      afterValue: trimmed,
+      details: `Cập nhật Số Giấy phép dự thảo cho hồ sơ ${saved.tripNumber} thành "${trimmed}".`,
     });
 
     return { success: true, trip: saved };

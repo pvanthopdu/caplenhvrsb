@@ -350,6 +350,24 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
     ? repository.validateShiftAndPortForAction(currentUser, selectedTrip.departurePortId, nowTick)
     : { allowed: canConcludeRole, reason: '' };
   const canConclude = canConcludeRole && shiftPortValidation.allowed;
+  const isActionableStatus = canonicalStatus === 'CHO_KIEM_TRA' || canonicalStatus === 'TRA_BQL_CANG';
+  const isSubmittedToDept = Boolean(
+    canonicalStatus &&
+      [
+        'CHO_SO_XU_LY',
+        'DA_CHAP_THUAN',
+        'DA_DUYET',
+        'DANG_TRINH_OFFICE',
+        'OFFICE_TRA_LAI',
+        'DA_CAP_PHEP',
+        'DA_XUAT_BEN',
+        'DA_CAP_BEN',
+        'TAM_DUNG_THOI_TIET',
+        'TAM_GIU_BIEN_PHONG',
+      ].includes(canonicalStatus)
+  );
+  // Hồ sơ đã gửi lên Sở Xây dựng (hoặc không còn ở trạng thái chờ BQL Cảng xử lý / khác bến phụ trách) chỉ được xem lại, không được chỉnh sửa
+  const isFormReadOnly = !isActionableStatus || !canConclude;
   const bqlClock = selectedTrip ? repository.computeBqlClockMinutes(selectedTrip, nowTick) : null;
 
   // Thông tin bổ sung theo mẫu Xác nhận kết quả kiểm tra thực tế (Phụ lục 01)
@@ -438,6 +456,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
   } | null>(null);
 
   const handlePhotoFilesSelected = async (fileList: FileList | null) => {
+    if (isFormReadOnly) return;
     if (!fileList || fileList.length === 0) return;
     const validFiles = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
     if (validFiles.length === 0) {
@@ -459,6 +478,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
   };
 
   const handleRemovePhoto = (indexToRemove: number) => {
+    if (isFormReadOnly) return;
     setPhotos((prev) => prev.filter((_, idx) => idx !== indexToRemove));
     setPhotoUploadNotice(null);
   };
@@ -1033,10 +1053,10 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
     !checkOverloadAndPassengers ||
     !checkBerthPositionSafe;
   const hasAnyFailure = hasSafetyFailure || !feeVerified;
-  const isActionableStatus = canonicalStatus === 'CHO_KIEM_TRA' || canonicalStatus === 'TRA_BQL_CANG';
 
   // Kết luận kiểm tra tại bến: Cấp Xác nhận & Chuyển Sở HOẶC Không chấp thuận (Đóng hồ sơ & gửi email Chủ tàu)
   const handleConclusion = async (conclusion: 'ELIGIBLE' | 'INELIGIBLE') => {
+    if (isFormReadOnly) return;
     setPermissionNotice(null);
     if (!canConcludeRole) {
       setPermissionNotice('Chỉ tài khoản Ban Quản lý Cảng (hoặc Quản trị viên) mới có quyền thực hiện nghiệp vụ này.');
@@ -1093,6 +1113,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
 
   // Mở modal trả lại cho chủ tàu (tự gợi ý lý do từ các mục chưa đạt nếu chưa nhập)
   const openReturnCaptainModal = () => {
+    if (isFormReadOnly) return;
     setPermissionNotice(null);
     setReturnModalError(null);
     if (!returnReasonText.trim()) {
@@ -1117,6 +1138,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
 
   // Chuyển hồ sơ trực tiếp về tài khoản Chủ tàu để sửa / bổ sung (không gửi email)
   const handleReturnToCaptain = () => {
+    if (isFormReadOnly) return;
     setPermissionNotice(null);
     setReturnModalError(null);
     const trimmedReason = returnReasonText.trim();
@@ -1148,6 +1170,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
 
   // Gửi lại Sở Xây dựng sau khi xử lý TRA_BQL_CANG
   const handleResubmitToDept = () => {
+    if (isFormReadOnly) return;
     setPermissionNotice(null);
     if (hasSafetyFailure || !feeVerified) {
       setPermissionNotice('Vui lòng đảm bảo các mục kiểm tra đạt yêu cầu trước khi gửi lại Sở Xây dựng.');
@@ -1433,9 +1456,26 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
             XÁC NHẬN KẾT QUẢ KIỂM TRA THỰC TẾ VỀ ĐIỀU KIỆN AN TOÀN PHƯƠNG TIỆN VÀ CÁC ĐIỀU KIỆN KHÁC THEO QUY ĐỊNH
           </h2>
           <p className="text-[11px] text-slate-600 font-medium">
-            Hoàn tất đánh giá các mục kiểm tra bên dưới: Đạt yêu cầu sẽ gửi lên Sở Xây dựng; Chưa đạt sẽ trả lại hồ sơ về tài khoản Chủ tàu để bổ sung.
+            {isFormReadOnly
+              ? isSubmittedToDept
+                ? 'Hồ sơ đã được gửi lên Sở Xây dựng — Nhóm tài khoản Ban Quản lý Cảng chỉ được xem lại, không được chỉnh sửa.'
+                : 'Biểu mẫu đang ở chế độ chỉ xem, không thể chỉnh sửa.'
+              : 'Hoàn tất đánh giá các mục kiểm tra bên dưới: Đạt yêu cầu sẽ gửi lên Sở Xây dựng; Chưa đạt sẽ trả lại hồ sơ về tài khoản Chủ tàu để bổ sung.'}
           </p>
         </header>
+
+        {isFormReadOnly && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex items-center gap-2.5 text-xs">
+            <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+            <p className="font-semibold leading-snug">
+              {isSubmittedToDept
+                ? `Hồ sơ ${selectedTrip.tripNumber} đã được gửi lên Sở Xây dựng (${getStatusInfo(selectedTrip.status).label}). Tài khoản Ban Quản lý Cảng chỉ được xem lại thông tin, không được chỉnh sửa.`
+                : !isActionableStatus
+                ? `Hồ sơ ${selectedTrip.tripNumber} đang ở trạng thái "${getStatusInfo(selectedTrip.status).label}" — chế độ chỉ xem, không được chỉnh sửa.`
+                : shiftPortValidation.reason || 'Tài khoản chỉ có quyền xem hồ sơ này, không được chỉnh sửa.'}
+            </p>
+          </div>
+        )}
 
         {/* Thông tin chung phương tiện & hồ sơ Chủ tàu gửi lên (Chỉ xem — không chỉnh sửa) */}
         <div className="rounded-2xl border border-[#cde0e6] overflow-hidden bg-white shadow-2xs">
@@ -1646,18 +1686,32 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
               <div className="flex gap-1.5 shrink-0">
                 <button
                   type="button"
+                  disabled={isFormReadOnly}
                   onClick={() => setCheckCrewRosterMatch(true)}
-                  className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                    checkCrewRosterMatch ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                  className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                    isFormReadOnly ? 'cursor-not-allowed' : 'cursor-pointer'
+                  } ${
+                    checkCrewRosterMatch
+                      ? 'bg-emerald-600 text-white'
+                      : isFormReadOnly
+                      ? 'bg-slate-200/70 text-slate-400'
+                      : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                   }`}
                 >
                   [X] Đạt
                 </button>
                 <button
                   type="button"
+                  disabled={isFormReadOnly}
                   onClick={() => setCheckCrewRosterMatch(false)}
-                  className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                    !checkCrewRosterMatch ? 'bg-red-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                  className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                    isFormReadOnly ? 'cursor-not-allowed' : 'cursor-pointer'
+                  } ${
+                    !checkCrewRosterMatch
+                      ? 'bg-red-600 text-white'
+                      : isFormReadOnly
+                      ? 'bg-slate-200/70 text-slate-400'
+                      : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                   }`}
                 >
                   [X] Không đạt
@@ -1725,26 +1779,42 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                     <input
                       type="text"
                       value={row.note}
+                      disabled={isFormReadOnly}
+                      readOnly={isFormReadOnly}
                       onChange={(e) => row.setNote(e.target.value)}
-                      placeholder="Ghi chú kiểm tra mục này (nếu có)..."
-                      className="w-full sm:max-w-lg px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 text-[11px] focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                      placeholder={isFormReadOnly ? 'Không có ghi chú' : 'Ghi chú kiểm tra mục này (nếu có)...'}
+                      className="w-full sm:max-w-lg px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 text-[11px] focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 disabled:cursor-default disabled:text-slate-800"
                     />
                   </div>
                   <div className="flex gap-1.5 shrink-0">
                     <button
                       type="button"
+                      disabled={isFormReadOnly}
                       onClick={() => row.setChecked(true)}
-                      className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                        row.checked ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                      className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                        isFormReadOnly ? 'cursor-not-allowed' : 'cursor-pointer'
+                      } ${
+                        row.checked
+                          ? 'bg-emerald-600 text-white'
+                          : isFormReadOnly
+                          ? 'bg-slate-200/70 text-slate-400'
+                          : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                       }`}
                     >
                       [X] Đạt
                     </button>
                     <button
                       type="button"
+                      disabled={isFormReadOnly}
                       onClick={() => row.setChecked(false)}
-                      className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                        !row.checked ? 'bg-red-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                      className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                        isFormReadOnly ? 'cursor-not-allowed' : 'cursor-pointer'
+                      } ${
+                        !row.checked
+                          ? 'bg-red-600 text-white'
+                          : isFormReadOnly
+                          ? 'bg-slate-200/70 text-slate-400'
+                          : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                       }`}
                     >
                       [X] Không đạt
@@ -1851,9 +1921,11 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                     <input
                       type="text"
                       value={feeVerifyNote}
+                      disabled={isFormReadOnly}
+                      readOnly={isFormReadOnly}
                       onChange={(e) => setFeeVerifyNote(e.target.value)}
-                      placeholder="Ghi chú đối chiếu biên lai / giao dịch chuyển khoản..."
-                      className="w-full sm:max-w-lg px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 text-[11px] focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                      placeholder={isFormReadOnly ? 'Không có ghi chú' : 'Ghi chú đối chiếu biên lai / giao dịch chuyển khoản...'}
+                      className="w-full sm:max-w-lg px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 text-[11px] focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 disabled:cursor-default disabled:text-slate-800"
                     />
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -1867,18 +1939,32 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                     </button>
                     <button
                       type="button"
+                      disabled={isFormReadOnly}
                       onClick={() => setFeeVerified(true)}
-                      className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                        feeVerified ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                      className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                        isFormReadOnly ? 'cursor-not-allowed' : 'cursor-pointer'
+                      } ${
+                        feeVerified
+                          ? 'bg-emerald-600 text-white'
+                          : isFormReadOnly
+                          ? 'bg-slate-200/70 text-slate-400'
+                          : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                       }`}
                     >
                       [X] Đã nộp đủ phí
                     </button>
                     <button
                       type="button"
+                      disabled={isFormReadOnly}
                       onClick={() => setFeeVerified(false)}
-                      className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                        !feeVerified ? 'bg-red-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                      className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                        isFormReadOnly ? 'cursor-not-allowed' : 'cursor-pointer'
+                      } ${
+                        !feeVerified
+                          ? 'bg-red-600 text-white'
+                          : isFormReadOnly
+                          ? 'bg-slate-200/70 text-slate-400'
+                          : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                       }`}
                     >
                       [X] Thiếu / Sai phí
@@ -1916,8 +2002,10 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 <input
                   type="number"
                   value={windForce}
+                  disabled={isFormReadOnly}
+                  readOnly={isFormReadOnly}
                   onChange={(e) => setWindForce(Number(e.target.value))}
-                  className="w-16 p-1.5 font-bold text-center border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                  className="w-16 p-1.5 font-bold text-center border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 disabled:cursor-default disabled:text-slate-800"
                 />
               </div>
               <div className="flex items-center gap-1.5">
@@ -1926,25 +2014,41 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                   type="number"
                   step="0.1"
                   value={waveHeight}
+                  disabled={isFormReadOnly}
+                  readOnly={isFormReadOnly}
                   onChange={(e) => setWaveHeight(Number(e.target.value))}
-                  className="w-16 p-1.5 font-bold text-center border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                  className="w-16 p-1.5 font-bold text-center border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 disabled:cursor-default disabled:text-slate-800"
                 />
               </div>
               <div className="flex gap-1.5">
                 <button
                   type="button"
+                  disabled={isFormReadOnly}
                   onClick={() => setCheckBerthPositionSafe(true)}
-                  className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                    checkBerthPositionSafe ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                  className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                    isFormReadOnly ? 'cursor-not-allowed' : 'cursor-pointer'
+                  } ${
+                    checkBerthPositionSafe
+                      ? 'bg-emerald-600 text-white'
+                      : isFormReadOnly
+                      ? 'bg-slate-200/70 text-slate-400'
+                      : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                   }`}
                 >
                   [X] Đủ ĐK rời cảng/bến
                 </button>
                 <button
                   type="button"
+                  disabled={isFormReadOnly}
                   onClick={() => setCheckBerthPositionSafe(false)}
-                  className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                    !checkBerthPositionSafe ? 'bg-red-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                  className={`px-3 py-1.5 rounded-lg font-bold transition ${
+                    isFormReadOnly ? 'cursor-not-allowed' : 'cursor-pointer'
+                  } ${
+                    !checkBerthPositionSafe
+                      ? 'bg-red-600 text-white'
+                      : isFormReadOnly
+                      ? 'bg-slate-200/70 text-slate-400'
+                      : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                   }`}
                 >
                   [X] Không đủ ĐK
@@ -1972,8 +2076,10 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 type="number"
                 step="0.1"
                 value={actualCargoTons}
+                disabled={isFormReadOnly}
+                readOnly={isFormReadOnly}
                 onChange={(e) => setActualCargoTons(Number(e.target.value))}
-                className="w-full p-2 font-bold border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                className="w-full p-2 font-bold border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 disabled:cursor-default disabled:text-slate-800"
               />
             </div>
 
@@ -1984,8 +2090,10 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
               <input
                 type="number"
                 value={actualPaxCount}
+                disabled={isFormReadOnly}
+                readOnly={isFormReadOnly}
                 onChange={(e) => setActualPaxCount(Number(e.target.value))}
-                className="w-full p-2 font-bold border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                className="w-full p-2 font-bold border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 disabled:cursor-default disabled:text-slate-800"
               />
             </div>
 
@@ -1994,8 +2102,10 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
               <input
                 type="number"
                 value={actualLifeJackets}
+                disabled={isFormReadOnly}
+                readOnly={isFormReadOnly}
                 onChange={(e) => setActualLifeJackets(Number(e.target.value))}
-                className="w-full p-2 font-bold border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                className="w-full p-2 font-bold border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 disabled:cursor-default disabled:text-slate-800"
               />
             </div>
 
@@ -2006,18 +2116,32 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
               <div className="flex gap-2">
                 <button
                   type="button"
+                  disabled={isFormReadOnly}
                   onClick={() => setCrewOrDocChanged(false)}
-                  className={`flex-1 py-2 rounded-lg font-bold cursor-pointer transition ${
-                    !crewOrDocChanged ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                  className={`flex-1 py-2 rounded-lg font-bold transition ${
+                    isFormReadOnly ? 'cursor-not-allowed' : 'cursor-pointer'
+                  } ${
+                    !crewOrDocChanged
+                      ? 'bg-emerald-600 text-white'
+                      : isFormReadOnly
+                      ? 'bg-slate-200/70 text-slate-400'
+                      : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                   }`}
                 >
                   Không
                 </button>
                 <button
                   type="button"
+                  disabled={isFormReadOnly}
                   onClick={() => setCrewOrDocChanged(true)}
-                  className={`flex-1 py-2 rounded-lg font-bold cursor-pointer transition ${
-                    crewOrDocChanged ? 'bg-amber-600 text-white' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                  className={`flex-1 py-2 rounded-lg font-bold transition ${
+                    isFormReadOnly ? 'cursor-not-allowed' : 'cursor-pointer'
+                  } ${
+                    crewOrDocChanged
+                      ? 'bg-amber-600 text-white'
+                      : isFormReadOnly
+                      ? 'bg-slate-200/70 text-slate-400'
+                      : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
                   }`}
                 >
                   Có
@@ -2027,9 +2151,11 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 <input
                   type="text"
                   value={crewOrDocChangedDetails}
+                  disabled={isFormReadOnly}
+                  readOnly={isFormReadOnly}
                   onChange={(e) => setCrewOrDocChangedDetails(e.target.value)}
-                  placeholder="Ghi rõ nội dung thay đổi..."
-                  className="w-full mt-2 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 text-[11px] focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                  placeholder={isFormReadOnly ? 'Không có ghi chú' : 'Ghi rõ nội dung thay đổi...'}
+                  className="w-full mt-2 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 text-[11px] focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 disabled:cursor-default disabled:text-slate-800"
                 />
               )}
             </div>
@@ -2038,29 +2164,36 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
 
         {/* ẢNH CHỤP HIỆN TRƯỜNG & GHI CHÚ KIỂM TRA */}
         <div
-          onDragOver={(e) => e.preventDefault()}
+          onDragOver={(e) => {
+            if (!isFormReadOnly) e.preventDefault();
+          }}
           onDrop={(e) => {
             e.preventDefault();
+            if (isFormReadOnly) return;
             handlePhotoFilesSelected(e.dataTransfer.files);
           }}
           className="rounded-2xl border border-[#cde0e6] overflow-hidden bg-white shadow-2xs"
         >
-          <input
-            ref={photoInputRef}
-            type="file"
-            accept="image/*"
-            multiple
-            onChange={(e) => handlePhotoFilesSelected(e.target.files)}
-            className="hidden"
-          />
-          <input
-            ref={cameraPhotoInputRef}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            onChange={(e) => handlePhotoFilesSelected(e.target.files)}
-            className="hidden"
-          />
+          {!isFormReadOnly && (
+            <>
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                onChange={(e) => handlePhotoFilesSelected(e.target.files)}
+                className="hidden"
+              />
+              <input
+                ref={cameraPhotoInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={(e) => handlePhotoFilesSelected(e.target.files)}
+                className="hidden"
+              />
+            </>
+          )}
 
           <div className="px-4 py-3 bg-gradient-to-r from-[#eaf4f4] via-[#f2f8f9] to-[#f8fafc] border-b border-[#cfe0e6] border-l-4 border-l-[#0f766e] flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-black text-xs uppercase tracking-wider text-[#0f3d4c] flex items-center gap-2">
@@ -2073,22 +2206,26 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
               <span className="text-[11px] text-slate-600 font-semibold">
                 {photos.length} ảnh đã ghi nhận
               </span>
-              <button
-                type="button"
-                onClick={() => cameraPhotoInputRef.current?.click()}
-                className="px-3 py-1.5 bg-[#0f766e] hover:bg-[#0d5f59] text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
-              >
-                <Camera className="w-3.5 h-3.5" />
-                <span>Chụp ảnh hiện trường</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => photoInputRef.current?.click()}
-                className="px-3 py-1.5 bg-white hover:bg-teal-50 text-[#0f3d4c] border border-[#b5d4dc] rounded-lg text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5 text-[#0f766e]" />
-                <span>Tải ảnh lên</span>
-              </button>
+              {!isFormReadOnly && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => cameraPhotoInputRef.current?.click()}
+                    className="px-3 py-1.5 bg-[#0f766e] hover:bg-[#0d5f59] text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Chụp ảnh hiện trường</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => photoInputRef.current?.click()}
+                    className="px-3 py-1.5 bg-white hover:bg-teal-50 text-[#0f3d4c] border border-[#b5d4dc] rounded-lg text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#0f766e]" />
+                    <span>Tải ảnh lên</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -2122,17 +2259,19 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                     <div className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/25 transition flex items-center justify-center">
                       <ZoomIn className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition drop-shadow" />
                     </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleRemovePhoto(i);
-                      }}
-                      title="Xóa ảnh này"
-                      className="absolute top-1 right-1 p-1 rounded-md bg-red-600/90 hover:bg-red-700 text-white shadow-xs transition cursor-pointer sm:opacity-0 sm:group-hover:opacity-100"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
+                    {!isFormReadOnly && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemovePhoto(i);
+                        }}
+                        title="Xóa ảnh này"
+                        className="absolute top-1 right-1 p-1 rounded-md bg-red-600/90 hover:bg-red-700 text-white shadow-xs transition cursor-pointer sm:opacity-0 sm:group-hover:opacity-100"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
                     <span className="absolute bottom-1 left-1 bg-slate-900/75 text-white text-[9px] px-1.5 py-0.5 rounded font-mono">
                       #{i + 1}
                     </span>
@@ -2148,10 +2287,12 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
               </label>
               <textarea
                 value={notes}
+                disabled={isFormReadOnly}
+                readOnly={isFormReadOnly}
                 onChange={(e) => setNotes(e.target.value)}
                 rows={2}
-                className="w-full p-2.5 border border-slate-300 rounded-xl bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
-                placeholder="Ghi nhận hiện trường..."
+                className="w-full p-2.5 border border-slate-300 rounded-xl bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 disabled:cursor-default disabled:text-slate-800"
+                placeholder={isFormReadOnly ? 'Không có ghi chú' : 'Ghi nhận hiện trường...'}
               />
             </div>
           </div>
@@ -2169,8 +2310,9 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 <label className="block font-semibold text-slate-700 mb-1">Nhóm lý do từ chối:</label>
                 <select
                   value={rejectReasonCategory}
+                  disabled={isFormReadOnly}
                   onChange={(e) => setRejectReasonCategory(e.target.value)}
-                  className="w-full p-2 border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                  className="w-full p-2 border border-slate-300 rounded-lg bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 disabled:cursor-default disabled:text-slate-800"
                 >
                   <option value="SỐ_NGƯỜI_VƯỢT_QUY_ĐỊNH">Số người thực tế vượt quá sức chở</option>
                   <option value="THIẾU_ÁO_PHAO">Thiếu trang thiết bị cứu sinh / Áo phao</option>
@@ -2184,9 +2326,11 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                 <input
                   type="text"
                   value={rejectDetails}
+                  disabled={isFormReadOnly}
+                  readOnly={isFormReadOnly}
                   onChange={(e) => setRejectDetails(e.target.value)}
-                  placeholder="Ghi rõ nội dung cần khắc phục trước khi rời cảng/bến..."
-                  className="w-full p-2 border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                  placeholder={isFormReadOnly ? 'Không có ghi chú' : 'Ghi rõ nội dung cần khắc phục trước khi rời cảng/bến...'}
+                  className="w-full p-2 border border-slate-300 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 disabled:cursor-default disabled:text-slate-800"
                 />
               </div>
             </div>
@@ -2223,39 +2367,50 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
             <span>Quay lại danh sách hồ sơ cần xử lý</span>
           </button>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              disabled={!canConclude || !isActionableStatus || isSubmittingReturn}
-              onClick={openReturnCaptainModal}
-              className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs"
-            >
-              <RotateCcw className="w-4 h-4" />
-              <span>Trả lại cho chủ tàu</span>
-            </button>
+          {isFormReadOnly ? (
+            <div className="px-3.5 py-2 rounded-xl bg-white/10 border border-white/20 text-slate-100 font-bold flex items-center gap-2">
+              <Lock className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>
+                {isSubmittedToDept
+                  ? `Chế độ chỉ xem — Hồ sơ đã gửi lên Sở (${getStatusInfo(selectedTrip.status).label})`
+                  : `Chế độ chỉ xem (${getStatusInfo(selectedTrip.status).label})`}
+              </span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                disabled={isSubmittingReturn}
+                onClick={openReturnCaptainModal}
+                className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Trả lại cho chủ tàu</span>
+              </button>
 
-            {canonicalStatus === 'TRA_BQL_CANG' ? (
-              <button
-                type="button"
-                disabled={!canConclude || !isActionableStatus || isSubmittingReturn}
-                onClick={handleResubmitToDept}
-                className="px-5 py-2.5 bg-[#0d62e8] hover:bg-[#0951c4] disabled:opacity-50 text-white rounded-xl font-black flex items-center gap-2 transition cursor-pointer shadow-sm"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Gửi lại Sở Xây dựng →</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={!canConclude || !isActionableStatus || isSubmittingReturn}
-                onClick={() => void handleConclusion('ELIGIBLE')}
-                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-black flex items-center gap-2 transition cursor-pointer shadow-sm"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Xác nhận đạt &amp; Gửi lên Sở Xây dựng →</span>
-              </button>
-            )}
-          </div>
+              {canonicalStatus === 'TRA_BQL_CANG' ? (
+                <button
+                  type="button"
+                  disabled={isSubmittingReturn}
+                  onClick={handleResubmitToDept}
+                  className="px-5 py-2.5 bg-[#0d62e8] hover:bg-[#0951c4] disabled:opacity-50 text-white rounded-xl font-black flex items-center gap-2 transition cursor-pointer shadow-sm"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Gửi lại Sở Xây dựng →</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isSubmittingReturn}
+                  onClick={() => void handleConclusion('ELIGIBLE')}
+                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-black flex items-center gap-2 transition cursor-pointer shadow-sm"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Xác nhận đạt &amp; Gửi lên Sở Xây dựng →</span>
+                </button>
+              )}
+            </div>
+          )}
         </footer>
       </div>
 

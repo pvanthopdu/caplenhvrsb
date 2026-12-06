@@ -18,6 +18,9 @@ import {
   ShieldCheck,
   Server,
   CheckCircle2,
+  Pencil,
+  Check,
+  X,
 } from 'lucide-react';
 import {
   triggerPrintOrder,
@@ -41,6 +44,15 @@ interface DigitalOrderA4Props {
    * Hiển thị trước con dấu đỏ & chữ ký ngay cả khi chưa hoàn tất Khâu 3 (VD: màn hình Lãnh đạo xem trước để ký).
    */
   forceShowStamp?: boolean;
+  /**
+   * Ghi đè hiển thị Số Giấy phép theo giá trị Chuyên viên đang nhập ở bản dự thảo.
+   */
+  orderNumberOverride?: string;
+  /**
+   * Cho phép Chuyên viên ATGT sửa trực tiếp Số Giấy phép ngay trên bản dự thảo A4.
+   */
+  canEditOrderNumber?: boolean;
+  onSaveOrderNumber?: (nextOrderNumber: string) => void;
 }
 
 export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
@@ -49,17 +61,24 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
   showActions = true,
   isDraftForSignature = false,
   forceShowStamp = false,
+  orderNumberOverride,
+  canEditOrderNumber = false,
+  onSaveOrderNumber,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
   const [isArchivingServer, setIsArchivingServer] = useState<boolean>(false);
   const [serverArchiveNotice, setServerArchiveNotice] = useState<string | null>(null);
   const [signerCfg, setSignerCfg] = useState(() => repository.getPermitSignerConfig());
+  const [, setConfigVersion] = useState<number>(0);
+  const [inlineEditingPermitNo, setInlineEditingPermitNo] = useState<boolean>(false);
+  const [inlinePermitNoDraft, setInlinePermitNoDraft] = useState<string>('');
   const stampIdPrefix = useId().replace(/:/g, '');
 
   useEffect(() => {
     return repository.subscribe(() => {
       setSignerCfg(repository.getPermitSignerConfig());
+      setConfigVersion((v) => v + 1);
     });
   }, []);
 
@@ -69,9 +88,12 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
       .getVessels()
       .find((v) => v.id === trip.vesselId || v.regNumber === trip.vesselRegNumber);
 
+  const suggestedAutoPermitNo = repository.getSuggestedNextPermitNumber(trip.departurePortId);
+  const permitNo = (orderNumberOverride ?? trip.orderNumber)?.trim() || suggestedAutoPermitNo;
+
   useEffect(() => {
     const verifyUrl = `${window.location.origin}/#/xac-thuc-lenh/${encodeURIComponent(
-      trip.orderNumber || trip.tripNumber
+      permitNo || trip.tripNumber
     )}`;
     QRCode.toDataURL(verifyUrl, {
       width: 140,
@@ -83,7 +105,7 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
     })
       .then((url) => setQrDataUrl(url))
       .catch((err) => console.error('Lỗi tạo mã QR:', err));
-  }, [trip.orderNumber, trip.tripNumber]);
+  }, [permitNo, trip.tripNumber]);
 
   const nowDate = new Date();
   const signRefDate = trip.approvedAt ? new Date(trip.approvedAt) : nowDate;
@@ -108,11 +130,6 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
   const valD = String(validDate.getDate()).padStart(2, '0');
   const valM = String(validDate.getMonth() + 1).padStart(2, '0');
   const valY = validDate.getFullYear();
-
-  const rawSeq = trip.tripNumber?.split('-').pop();
-  const seqInt = rawSeq ? parseInt(rawSeq, 10) : NaN;
-  const permitNo =
-    trip.orderNumber || (!isNaN(seqInt) ? `${seqInt}/GP-SXD` : `${trip.tripNumber}/GP-SXD`);
 
   const crewCountStr = String(trip.crewMembers?.length ?? 0).padStart(2, '0');
   const passengerCountVal = trip.passengerCount ?? trip.passengers?.length ?? 0;
@@ -154,7 +171,11 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
     }
     try {
       const actorName = repository.getCurrentUser()?.fullName;
-      const { fileName: docFileName, blob: wordBlob } = buildOrderWordDocument(trip, vesselObj);
+      const { fileName: docFileName, blob: wordBlob } = buildOrderWordDocument(
+        trip,
+        vesselObj,
+        permitNo
+      );
       await dossierArchiveService.uploadBlobToDossier(
         trip.tripNumber,
         'lenh-cap-phep',
@@ -238,7 +259,7 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
   };
 
   const handleDownloadWord = () => {
-    downloadOrderWord(trip, vesselObj);
+    downloadOrderWord(trip, vesselObj, permitNo);
     void archiveOrderFilesToServer(false, false);
   };
 
@@ -483,9 +504,67 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
 
               {/* Dòng 10: Giấy phép số */}
               <div>
-                <p>
-                  Giấy phép số: <strong>{permitNo}</strong>
-                </p>
+                {inlineEditingPermitNo && canEditOrderNumber && onSaveOrderNumber ? (
+                  <div className="flex flex-wrap items-center gap-1.5 font-sans text-xs print:hidden">
+                    <span className="font-serif text-[12pt]">Giấy phép số:</span>
+                    <input
+                      type="text"
+                      value={inlinePermitNoDraft}
+                      onChange={(e) => setInlinePermitNoDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && inlinePermitNoDraft.trim()) {
+                          onSaveOrderNumber(inlinePermitNoDraft.trim());
+                          setInlineEditingPermitNo(false);
+                        } else if (e.key === 'Escape') {
+                          setInlineEditingPermitNo(false);
+                        }
+                      }}
+                      autoFocus
+                      className="px-2 py-0.5 border border-blue-400 rounded bg-blue-50/40 font-mono font-bold text-slate-900 w-44 outline-none focus:ring-2 focus:ring-blue-200"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (inlinePermitNoDraft.trim()) {
+                          onSaveOrderNumber(inlinePermitNoDraft.trim());
+                          setInlineEditingPermitNo(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-600 hover:bg-blue-700 text-white rounded font-bold cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      Lưu
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInlineEditingPermitNo(false)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded font-bold cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                      Hủy
+                    </button>
+                  </div>
+                ) : (
+                  <p className="flex flex-wrap items-center gap-2">
+                    <span>
+                      Giấy phép số: <strong>{permitNo}</strong>
+                    </span>
+                    {canEditOrderNumber && onSaveOrderNumber && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInlinePermitNoDraft(permitNo);
+                          setInlineEditingPermitNo(true);
+                        }}
+                        title="Sửa trực tiếp Số Giấy phép dự thảo"
+                        className="print:hidden font-sans inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-bold cursor-pointer transition"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>Sửa số</span>
+                      </button>
+                    )}
+                  </p>
+                )}
                 <p className="text-[11pt] sm:text-[11.5pt]">
                   N<sup>o</sup>
                 </p>

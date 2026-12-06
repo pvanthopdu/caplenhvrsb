@@ -654,7 +654,7 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
             )}
 
             {['DA_CAP_PHEP', 'DA_CHAP_THUAN', 'CHO_SO_XU_LY'].includes(st) &&
-              ['CAPTAIN', 'OFFICER', 'PORT_STAFF', 'ADMIN'].includes(currentUser.role) && (
+              ['CAPTAIN', 'OFFICER', 'ADMIN'].includes(currentUser.role) && (
                 <button
                   onClick={() => setModModalOpen(true)}
                   className="px-3.5 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
@@ -1176,150 +1176,154 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={isSyncingServer}
-                      onClick={async () => {
-                        setIsSyncingServer(true);
-                        setServerActionNotice(null);
-                        try {
-                          const linkedIncoming = repository
-                            .getIncomingDossiers()
-                            .find((d) => d.tripId === trip.id || d.tripNumber === trip.tripNumber);
-                          const res = await dossierArchiveService.syncTripToServer(trip, {
-                            incomingDossier: linkedIncoming || null,
-                            actorName: currentUser.fullName,
-                            syncPendingAttachments: true,
-                          });
-                          if (res.dossier) {
-                            setServerArchive(res.dossier);
-                            repository.saveTrip({ ...trip });
-                            setServerActionNotice({
-                              type: 'success',
-                              text: `Đã đồng bộ hồ sơ ${trip.tripNumber} lên Server${
-                                res.uploadedCount > 0 ? ` (kèm ${res.uploadedCount} tệp đính kèm)` : ''
-                              }.`,
-                            });
-                          } else {
-                            setServerActionNotice({
-                              type: 'error',
-                              text: 'Chưa thể kết nối phiên máy chủ. Vui lòng đăng nhập hợp lệ để đồng bộ.',
-                            });
-                          }
-                        } catch (err: any) {
-                          setServerActionNotice({
-                            type: 'error',
-                            text: err?.message || 'Lỗi khi đồng bộ hồ sơ lên Server.',
-                          });
-                        } finally {
-                          setIsSyncingServer(false);
-                        }
-                      }}
-                      className="px-3 py-1.5 bg-[#0d62e8] hover:bg-[#084fc0] disabled:opacity-60 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer transition shadow-xs"
-                    >
-                      {isSyncingServer ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="w-3.5 h-3.5" />
-                      )}
-                      <span>{isSyncingServer ? 'Đang đồng bộ...' : 'Đồng bộ lên Server'}</span>
-                    </button>
-
-                    <div className="flex items-center gap-1.5">
-                      <select
-                        value={serverUploadFolder}
-                        onChange={(e) => setServerUploadFolder(e.target.value as ServerDossierSubFolder)}
-                        className="px-2 py-1.5 border border-slate-300 rounded-xl bg-white text-[11px] font-bold text-slate-700"
-                      >
-                        <option value="giay-to">Thư mục: giay-to/</option>
-                        <option value="lenh-cap-phep">Thư mục: lenh-cap-phep/</option>
-                      </select>
-                      <input
-                        ref={serverFileInputRef}
-                        type="file"
-                        accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
-                        className="hidden"
-                        onChange={async (e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = '';
-                          if (!file) return;
-                          setIsUploadingServerFile(true);
-                          setServerActionNotice(null);
-                          try {
-                            const saved = await dossierArchiveService.uploadBlobToDossier(
-                              trip.tripNumber,
-                              serverUploadFolder,
-                              file,
-                              {
-                                fileName: file.name,
-                                mimeType: file.type,
-                                category: serverUploadFolder === 'lenh-cap-phep' ? 'ISSUED_ORDER_PDF' : 'OTHER',
-                                categoryName:
-                                  serverUploadFolder === 'lenh-cap-phep'
-                                    ? 'Giấy phép rời cảng có dấu đỏ (Office)'
-                                    : 'Giấy tờ hồ sơ bổ sung',
-                                uploadedByName: currentUser.fullName,
-                              }
-                            );
-                            if (
-                              serverUploadFolder === 'giay-to' &&
-                              (saved.mimeType === 'application/pdf' || saved.mimeType.startsWith('image/'))
-                            ) {
-                              const nextDocs = [
-                                ...(trip.uploadedDocuments || []),
-                                {
-                                  id: saved.id,
-                                  category: 'OTHER' as const,
-                                  categoryName: 'Giấy tờ lưu trên Server',
-                                  fileName: saved.originalFileName,
-                                  fileType: (saved.mimeType === 'application/pdf' ? 'PDF' : 'IMAGE') as 'PDF' | 'IMAGE',
-                                  fileSize: `${Math.max(1, Math.round(saved.sizeBytes / 1024))} KB`,
-                                  uploadedAt: new Date().toLocaleDateString('vi-VN'),
-                                  serverUrl: saved.downloadUrl,
-                                  serverPath: saved.relativePath,
-                                  serverStoredName: saved.storedFileName,
-                                  mimeType: saved.mimeType,
-                                  note: `Tải trực tiếp vào thư mục ${trip.tripNumber}/giay-to`,
-                                },
-                              ];
-                              repository.saveTrip({ ...trip, uploadedDocuments: nextDocs });
-                            } else if (serverUploadFolder === 'lenh-cap-phep') {
-                              repository.saveTrip({
-                                ...trip,
-                                issuedPdfUrl: saved.downloadUrl,
-                                issuedPdfName: saved.storedFileName,
-                                issuedPdfServerPath: saved.relativePath,
+                    {!(currentUser.role === 'PORT_STAFF' && !['CHO_KIEM_TRA', 'TRA_BQL_CANG'].includes(st)) && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isSyncingServer}
+                          onClick={async () => {
+                            setIsSyncingServer(true);
+                            setServerActionNotice(null);
+                            try {
+                              const linkedIncoming = repository
+                                .getIncomingDossiers()
+                                .find((d) => d.tripId === trip.id || d.tripNumber === trip.tripNumber);
+                              const res = await dossierArchiveService.syncTripToServer(trip, {
+                                incomingDossier: linkedIncoming || null,
+                                actorName: currentUser.fullName,
+                                syncPendingAttachments: true,
                               });
+                              if (res.dossier) {
+                                setServerArchive(res.dossier);
+                                repository.saveTrip({ ...trip });
+                                setServerActionNotice({
+                                  type: 'success',
+                                  text: `Đã đồng bộ hồ sơ ${trip.tripNumber} lên Server${
+                                    res.uploadedCount > 0 ? ` (kèm ${res.uploadedCount} tệp đính kèm)` : ''
+                                  }.`,
+                                });
+                              } else {
+                                setServerActionNotice({
+                                  type: 'error',
+                                  text: 'Chưa thể kết nối phiên máy chủ. Vui lòng đăng nhập hợp lệ để đồng bộ.',
+                                });
+                              }
+                            } catch (err: any) {
+                              setServerActionNotice({
+                                type: 'error',
+                                text: err?.message || 'Lỗi khi đồng bộ hồ sơ lên Server.',
+                              });
+                            } finally {
+                              setIsSyncingServer(false);
                             }
-                            await loadServerArchive(trip.tripNumber);
-                            setServerActionNotice({
-                              type: 'success',
-                              text: `Đã lưu tệp "${saved.storedFileName}" vào thư mục ${saved.relativePath}`,
-                            });
-                          } catch (err: any) {
-                            setServerActionNotice({
-                              type: 'error',
-                              text: err?.message || 'Không thể tải tệp lên thư mục Server.',
-                            });
-                          } finally {
-                            setIsUploadingServerFile(false);
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        disabled={isUploadingServerFile}
-                        onClick={() => serverFileInputRef.current?.click()}
-                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer transition"
-                      >
-                        {isUploadingServerFile ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Upload className="w-3.5 h-3.5" />
-                        )}
-                        <span>Tải tệp lên Server</span>
-                      </button>
-                    </div>
+                          }}
+                          className="px-3 py-1.5 bg-[#0d62e8] hover:bg-[#084fc0] disabled:opacity-60 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer transition shadow-xs"
+                        >
+                          {isSyncingServer ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isSyncingServer ? 'Đang đồng bộ...' : 'Đồng bộ lên Server'}</span>
+                        </button>
+
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={serverUploadFolder}
+                            onChange={(e) => setServerUploadFolder(e.target.value as ServerDossierSubFolder)}
+                            className="px-2 py-1.5 border border-slate-300 rounded-xl bg-white text-[11px] font-bold text-slate-700"
+                          >
+                            <option value="giay-to">Thư mục: giay-to/</option>
+                            <option value="lenh-cap-phep">Thư mục: lenh-cap-phep/</option>
+                          </select>
+                          <input
+                            ref={serverFileInputRef}
+                            type="file"
+                            accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              setIsUploadingServerFile(true);
+                              setServerActionNotice(null);
+                              try {
+                                const saved = await dossierArchiveService.uploadBlobToDossier(
+                                  trip.tripNumber,
+                                  serverUploadFolder,
+                                  file,
+                                  {
+                                    fileName: file.name,
+                                    mimeType: file.type,
+                                    category: serverUploadFolder === 'lenh-cap-phep' ? 'ISSUED_ORDER_PDF' : 'OTHER',
+                                    categoryName:
+                                      serverUploadFolder === 'lenh-cap-phep'
+                                        ? 'Giấy phép rời cảng có dấu đỏ (Office)'
+                                        : 'Giấy tờ hồ sơ bổ sung',
+                                    uploadedByName: currentUser.fullName,
+                                  }
+                                );
+                                if (
+                                  serverUploadFolder === 'giay-to' &&
+                                  (saved.mimeType === 'application/pdf' || saved.mimeType.startsWith('image/'))
+                                ) {
+                                  const nextDocs = [
+                                    ...(trip.uploadedDocuments || []),
+                                    {
+                                      id: saved.id,
+                                      category: 'OTHER' as const,
+                                      categoryName: 'Giấy tờ lưu trên Server',
+                                      fileName: saved.originalFileName,
+                                      fileType: (saved.mimeType === 'application/pdf' ? 'PDF' : 'IMAGE') as 'PDF' | 'IMAGE',
+                                      fileSize: `${Math.max(1, Math.round(saved.sizeBytes / 1024))} KB`,
+                                      uploadedAt: new Date().toLocaleDateString('vi-VN'),
+                                      serverUrl: saved.downloadUrl,
+                                      serverPath: saved.relativePath,
+                                      serverStoredName: saved.storedFileName,
+                                      mimeType: saved.mimeType,
+                                      note: `Tải trực tiếp vào thư mục ${trip.tripNumber}/giay-to`,
+                                    },
+                                  ];
+                                  repository.saveTrip({ ...trip, uploadedDocuments: nextDocs });
+                                } else if (serverUploadFolder === 'lenh-cap-phep') {
+                                  repository.saveTrip({
+                                    ...trip,
+                                    issuedPdfUrl: saved.downloadUrl,
+                                    issuedPdfName: saved.storedFileName,
+                                    issuedPdfServerPath: saved.relativePath,
+                                  });
+                                }
+                                await loadServerArchive(trip.tripNumber);
+                                setServerActionNotice({
+                                  type: 'success',
+                                  text: `Đã lưu tệp "${saved.storedFileName}" vào thư mục ${saved.relativePath}`,
+                                });
+                              } catch (err: any) {
+                                setServerActionNotice({
+                                  type: 'error',
+                                  text: err?.message || 'Không thể tải tệp lên thư mục Server.',
+                                });
+                              } finally {
+                                setIsUploadingServerFile(false);
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            disabled={isUploadingServerFile}
+                            onClick={() => serverFileInputRef.current?.click()}
+                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer transition"
+                          >
+                            {isUploadingServerFile ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Upload className="w-3.5 h-3.5" />
+                            )}
+                            <span>Tải tệp lên Server</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
 
