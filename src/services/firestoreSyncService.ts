@@ -103,12 +103,28 @@ SHARED_BUCKETS.forEach((b) => {
 });
 
 const SCHEMA_VERSION = 3;
-const WRITE_DEBOUNCE_MS = 220;
+const WRITE_DEBOUNCE_MS = 1000;
 const MAX_INLINE_DATA_URL_CHARS = 120_000;
 const MAX_QR_IMAGE_CHARS = 240_000;
+const MAX_BUCKET_JSON_CHARS = 900_000;
 const MAX_AUDIT_LOGS_SYNCED = 250;
 const MAX_NOTIFICATIONS_SYNCED = 150;
 const MAX_BP_ACCESS_LOGS_SYNCED = 250;
+
+function computePayloadDigest(payload: Record<string, unknown>): string {
+  try {
+    const serialized = JSON.stringify(payload);
+    // FNV-1a 32-bit hash + length for fast, collision-resistant no-op write detection
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < serialized.length; i += 1) {
+      hash ^= serialized.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return `${serialized.length}:${(hash >>> 0).toString(16)}`;
+  } catch {
+    return `${Date.now()}:${Math.random()}`;
+  }
+}
 
 function logStructuredFirestoreError(
   error: unknown,
@@ -185,10 +201,48 @@ class FirestoreSyncService {
   private bucketExistsMap = new Map<SharedStateBucketId, boolean>();
   private bucketRevisionMap = new Map<SharedStateBucketId, number>();
   private lastSentWriteId = new Map<SharedStateBucketId, string>();
+  private lastSyncedDigestMap = new Map<SharedStateBucketId, string>();
   private pendingWriteTimers = new Map<SharedStateBucketId, number>();
   private pendingDirtyBeforeHydration = new Set<SharedStateBucketId>();
   private writeCounter = 0;
   private tabPrefix = `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  private flushListenerAttached = false;
+
+  private readonly handleFlushOnHide = (): void => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') return;
+    this.flushPendingWrites();
+  };
+
+  private readonly handlePageHide = (): void => {
+    this.flushPendingWrites();
+  };
+
+  private attachFlushListeners(): void {
+    if (this.flushListenerAttached || typeof window === 'undefined') return;
+    this.flushListenerAttached = true;
+    document.addEventListener('visibilitychange', this.handleFlushOnHide);
+    window.addEventListener('pagehide', this.handlePageHide);
+  }
+
+  private detachFlushListeners(): void {
+    if (!this.flushListenerAttached || typeof window === 'undefined') return;
+    this.flushListenerAttached = false;
+    document.removeEventListener('visibilitychange', this.handleFlushOnHide);
+    window.removeEventListener('pagehide', this.handlePageHide);
+  }
+
+  private flushPendingWrites(): void {
+    if (this.pendingWriteTimers.size === 0) return;
+    const dueBuckets = Array.from(this.pendingWriteTimers.keys());
+    for (const bucketId of dueBuckets) {
+      const timerId = this.pendingWriteTimers.get(bucketId);
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+        this.pendingWriteTimers.delete(bucketId);
+      }
+      void this.pushBucketToFirestore(bucketId);
+    }
+  }
 
   private canWriteBucket(bucketId: SharedStateBucketId): boolean {
     if (!this.activeUid || !this.activeEmail || !this.activeRole) return false;
@@ -229,6 +283,29 @@ class FirestoreSyncService {
         payload[fieldName] = sanitized;
       }
     }
+
+    // Guard against Firestore 1 MiB document ceiling by trimming high-volume log arrays if needed
+    try {
+      let serializedLen = JSON.stringify(payload).length;
+      if (serializedLen > MAX_BUCKET_JSON_CHARS) {
+        const trimTargets: Array<[string, number]> = [
+          ['auditLogs', 80],
+          ['notifications', 60],
+          ['bpAccessLogs', 80],
+          ['kpiAuditLogs', 80],
+        ];
+        for (const [key, limit] of trimTargets) {
+          if (serializedLen <= MAX_BUCKET_JSON_CHARS) break;
+          if (Array.isArray(payload[key]) && (payload[key] as unknown[]).length > limit) {
+            payload[key] = (payload[key] as unknown[]).slice(0, limit);
+            serializedLen = JSON.stringify(payload).length;
+          }
+        }
+      }
+    } catch {
+      // ignore size check serialization errors
+    }
+
     return payload;
   }
 
@@ -249,9 +326,10 @@ class FirestoreSyncService {
     if (Object.keys(entries).length > 0) {
       repository.applyRemoteKeyValues(entries);
     }
+    this.lastSyncedDigestMap.set(bucketId, computePayloadDigest(this.buildBucketData(bucketId)));
   }
 
-  private async pushBucketToFirestore(bucketId: SharedStateBucketId): Promise<void> {
+  private async pushBucketToFirestore(bucketId: SharedStateBucketId, force = false): Promise<void> {
     if (!this.canWriteBucket(bucketId)) return;
     const uid = this.activeUid;
     const email = this.activeEmail;
@@ -261,6 +339,11 @@ class FirestoreSyncService {
     const docRef = doc(db, 'shared_state', bucketId);
     const bucketData = this.buildBucketData(bucketId);
     if (Object.keys(bucketData).length === 0) return;
+
+    const digest = computePayloadDigest(bucketData);
+    if (!force && this.bucketExistsMap.get(bucketId) === true && this.lastSyncedDigestMap.get(bucketId) === digest) {
+      return;
+    }
 
     const writeId = this.nextWriteId(bucketId);
     const currentRev = this.bucketRevisionMap.get(bucketId) || 0;
@@ -295,6 +378,7 @@ class FirestoreSyncService {
           await updateDoc(docRef, updateFields);
           this.bucketExistsMap.set(bucketId, true);
           this.bucketRevisionMap.set(bucketId, updateFields.revision);
+          this.lastSyncedDigestMap.set(bucketId, digest);
           return;
         } catch (updateErr: any) {
           if (updateErr?.code !== 'not-found') {
@@ -310,6 +394,7 @@ class FirestoreSyncService {
       });
       this.bucketExistsMap.set(bucketId, true);
       this.bucketRevisionMap.set(bucketId, updateFields.revision);
+      this.lastSyncedDigestMap.set(bucketId, digest);
     } catch (error) {
       logStructuredFirestoreError(error, OperationType.WRITE, docPath);
     }
@@ -363,6 +448,7 @@ class FirestoreSyncService {
     this.activeUid = uid;
     this.activeEmail = email;
     this.activeRole = profile.role;
+    this.attachFlushListeners();
 
     // Hook all local repository writes into debounced Firestore pushes
     repository.setStorageWriteHook((storageKey) => {
@@ -460,12 +546,13 @@ class FirestoreSyncService {
   public async forcePushAllWritableBuckets(): Promise<void> {
     for (const bucket of SHARED_BUCKETS) {
       if (this.canWriteBucket(bucket.id)) {
-        await this.pushBucketToFirestore(bucket.id);
+        await this.pushBucketToFirestore(bucket.id, true);
       }
     }
   }
 
   public stop(): void {
+    this.detachFlushListeners();
     repository.setStorageWriteHook(null);
     this.unsubscribers.forEach((u) => {
       try {
@@ -482,6 +569,7 @@ class FirestoreSyncService {
     this.bucketExistsMap.clear();
     this.bucketRevisionMap.clear();
     this.lastSentWriteId.clear();
+    this.lastSyncedDigestMap.clear();
     this.activeUid = null;
     this.activeEmail = null;
     this.activeRole = null;

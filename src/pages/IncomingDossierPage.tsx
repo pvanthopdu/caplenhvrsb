@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { UserAccount, IncomingDossier, IncomingDossierStatus, IncomingDossierSource } from '../types';
+import { UserAccount, IncomingDossier, IncomingDossierStatus, IncomingDossierSource, TripRecord } from '../types';
 import { repository } from '../services/repository';
 import { formatDateTime, formatMetric1, getStatusInfo } from '../utils/formatters';
 import { normalizeStatus } from '../utils/userPermissions';
@@ -49,11 +49,22 @@ export const IncomingDossierPage: React.FC<IncomingDossierPageProps> = ({
   onNavigate,
 }) => {
   const [dossiers, setDossiers] = useState<IncomingDossier[]>(() => repository.getIncomingDossiers());
-  const [currentTime, setCurrentTime] = useState<Date>(new Date());
-  const deptLimit = repository.getAdminConfig().deptProcessingSlaMinutes || 60;
+  const [trips, setTrips] = useState<TripRecord[]>(() => repository.getTrips());
+  const [deptLimit, setDeptLimit] = useState<number>(
+    () => repository.getAdminConfig().deptProcessingSlaMinutes || 60
+  );
+  const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [sourceFilter, setSourceFilter] = useState<string>('ALL');
+
+  const tripsById = useMemo(() => {
+    const map = new Map<string, TripRecord>();
+    for (const t of trips) {
+      map.set(t.id, t);
+    }
+    return map;
+  }, [trips]);
 
   // Modal tiếp nhận / vào sổ
   const [intakeModalDossier, setIntakeModalDossier] = useState<IncomingDossier | null>(null);
@@ -64,15 +75,17 @@ export const IncomingDossierPage: React.FC<IncomingDossierPageProps> = ({
   // Thông báo toast phản hồi
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Đăng ký lắng nghe repository và đồng hồ thời gian thực mỗi 1 giây
+  // Đăng ký lắng nghe repository và đồng hồ SLA (hiển thị theo phút -> cập nhật mỗi 15 giây)
   useEffect(() => {
     const unsubscribe = repository.subscribe(() => {
       setDossiers(repository.getIncomingDossiers());
+      setTrips(repository.getTrips());
+      setDeptLimit(repository.getAdminConfig().deptProcessingSlaMinutes || 60);
     });
 
     const interval = setInterval(() => {
       setCurrentTime(new Date());
-    }, 1000);
+    }, 15_000);
 
     return () => {
       unsubscribe();
@@ -87,7 +100,7 @@ export const IncomingDossierPage: React.FC<IncomingDossierPageProps> = ({
 
   const isDossierOverdueLive = (d: IncomingDossier): boolean => {
     if (d.status === 'APPROVED') return false;
-    const linkedTrip = repository.getTripById(d.tripId);
+    const linkedTrip = tripsById.get(d.tripId);
     if (linkedTrip) {
       const clk = repository.computeDeptClockMinutes(linkedTrip, currentTime);
       return Boolean(d.isOverdue || clk.isRed);
@@ -104,7 +117,7 @@ export const IncomingDossierPage: React.FC<IncomingDossierPageProps> = ({
     const overdue = dossiers.filter((d) => isDossierOverdueLive(d)).length;
 
     return { total, pendingIntake, processing, approved, overdue };
-  }, [dossiers, currentTime]);
+  }, [dossiers, tripsById, currentTime]);
 
   // Lọc danh sách
   const filteredDossiers = useMemo(() => {
@@ -531,7 +544,7 @@ export const IncomingDossierPage: React.FC<IncomingDossierPageProps> = ({
             </div>
           ) : (
             pagination.pageItems.map((dossier) => {
-              const linkedTrip = repository.getTripById(dossier.tripId);
+              const linkedTrip = tripsById.get(dossier.tripId);
               const deptClock = linkedTrip
                 ? repository.computeDeptClockMinutes(linkedTrip, currentTime)
                 : null;
@@ -695,7 +708,7 @@ export const IncomingDossierPage: React.FC<IncomingDossierPageProps> = ({
                 </tr>
               ) : (
                 pagination.pageItems.map((dossier) => {
-                  const linkedTrip = repository.getTripById(dossier.tripId);
+                  const linkedTrip = tripsById.get(dossier.tripId);
                   const deptClock = linkedTrip
                     ? repository.computeDeptClockMinutes(linkedTrip, currentTime)
                     : null;
@@ -1023,7 +1036,7 @@ export const IncomingDossierPage: React.FC<IncomingDossierPageProps> = ({
             </div>
 
             {(() => {
-              const trip = repository.getTripById(timelineTripId);
+              const trip = tripsById.get(timelineTripId);
               if (!trip) return <p className="text-xs text-slate-500">Không tìm thấy hồ sơ chuyến</p>;
               return <TripTimelineTree trip={trip} viewerRole={currentUser.role} />;
             })()}
@@ -1033,7 +1046,7 @@ export const IncomingDossierPage: React.FC<IncomingDossierPageProps> = ({
 
       {/* Modal xem Biên bản kiểm tra BQL Cảng & 5 Biểu mẫu */}
       {formsModalTripId && (() => {
-        const previewTrip = repository.getTripById(formsModalTripId);
+        const previewTrip = tripsById.get(formsModalTripId);
         if (!previewTrip) return null;
         const previewVessel =
           repository.getVesselById(previewTrip.vesselId) ||

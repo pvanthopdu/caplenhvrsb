@@ -61,20 +61,24 @@ interface TripListPageProps {
 
 export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavigate }) => {
   const [trips, setTrips] = useState<TripRecord[]>(() => repository.getTrips());
-  const [currentTime, setCurrentTime] = useState<Date>(new Date());
-  const vessels = repository.getVessels();
-  const ports = repository.getPorts();
-  const crewCatalog = repository.getCrew();
-  const adminConfig = repository.getAdminConfig();
+  const [vessels, setVessels] = useState(() => repository.getVessels());
+  const [ports, setPorts] = useState(() => repository.getPorts());
+  const [crewCatalog, setCrewCatalog] = useState(() => repository.getCrew());
+  const [adminConfig, setAdminConfig] = useState(() => repository.getAdminConfig());
+  const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
 
-  // Đăng ký lắng nghe repository và đồng hồ đếm lùi SLA thời gian thực
+  // Đăng ký lắng nghe repository và đồng hồ đếm lùi SLA (hiển thị theo phút -> cập nhật mỗi 15 giây)
   useEffect(() => {
     const unsubscribe = repository.subscribe(() => {
       setTrips(repository.getTrips());
+      setVessels(repository.getVessels());
+      setPorts(repository.getPorts());
+      setCrewCatalog(repository.getCrew());
+      setAdminConfig(repository.getAdminConfig());
     });
     const interval = setInterval(() => {
       setCurrentTime(new Date());
-    }, 1000);
+    }, 15_000);
     return () => {
       unsubscribe();
       clearInterval(interval);
@@ -524,15 +528,21 @@ export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavig
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-[#526c93] pt-0.5">
-                    <div className="space-y-0.5">
-                      <div>
-                        Người khai: <strong className="text-[#07244d]">{trip.createdByName}</strong>
+                  <div
+                    className={`flex flex-wrap items-center gap-2 text-xs sm:text-sm text-[#526c93] pt-0.5 ${
+                      currentUser.role === 'CAPTAIN' ? 'justify-end' : 'justify-between'
+                    }`}
+                  >
+                    {currentUser.role !== 'CAPTAIN' && (
+                      <div className="space-y-0.5">
+                        <div>
+                          Người khai: <strong className="text-[#07244d]">{trip.createdByName}</strong>
+                        </div>
+                        <div className="text-[11px] text-indigo-700 font-semibold">
+                          Người xử lý: <strong className="text-indigo-900">{handler.handlerName}</strong> ({handler.unitLabel})
+                        </div>
                       </div>
-                      <div className="text-[11px] text-indigo-700 font-semibold">
-                        Người xử lý: <strong className="text-indigo-900">{handler.handlerName}</strong> ({handler.unitLabel})
-                      </div>
-                    </div>
+                    )}
                     <div className="flex flex-wrap items-center gap-1.5">
                       {ISSUED_PERMIT_STATUSES.includes(st) && (
                         <button
@@ -595,7 +605,9 @@ export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavig
                 <th className="py-4 px-4">Tuyến hành trình</th>
                 <th className="py-4 px-4">Giờ dự kiến rời</th>
                 <th className="py-4 px-4">Khách / Hàng</th>
-                <th className="py-4 px-4">Người khai / Người xử lý</th>
+                {currentUser.role !== 'CAPTAIN' && (
+                  <th className="py-4 px-4">Người khai / Người xử lý</th>
+                )}
                 <th className="py-4 px-4">Trạng thái lệnh (Theo tài khoản)</th>
                 <th className="py-4 px-4 text-right">Thao tác / Tiến độ</th>
               </tr>
@@ -603,7 +615,10 @@ export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavig
             <tbody className="divide-y divide-slate-200/80">
               {filteredTrips.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-500 text-sm font-medium">
+                  <td
+                    colSpan={currentUser.role === 'CAPTAIN' ? 7 : 8}
+                    className="py-12 text-center text-slate-500 text-sm font-medium"
+                  >
                     Không tìm thấy hồ sơ nào khớp với bộ lọc
                   </td>
                 </tr>
@@ -669,25 +684,27 @@ export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavig
                         <span className="text-xs font-semibold text-slate-600">khách</span>
                         {trip.cargoTons > 0 && <span className="text-slate-500 text-xs font-medium ml-1">({trip.cargoTons}T)</span>}
                       </td>
-                      <td className="py-4 px-4">
-                        <div className="font-bold text-slate-800 text-sm">{trip.createdByName}</div>
-                        {trip.isDeclaredByPortStaff && (
-                          <span className="text-[10px] font-black text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded border border-amber-300">
-                            Khai thay
-                          </span>
-                        )}
-                        <div className="mt-1 pt-1 border-t border-slate-100">
-                          <div className="text-[11px] font-bold text-indigo-800 flex items-center gap-1">
-                            <span>Xử lý: {handler.handlerName}</span>
-                            {isMyTask && (
-                              <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[9px] font-extrabold uppercase">
-                                Của tôi
-                              </span>
-                            )}
+                      {currentUser.role !== 'CAPTAIN' && (
+                        <td className="py-4 px-4">
+                          <div className="font-bold text-slate-800 text-sm">{trip.createdByName}</div>
+                          {trip.isDeclaredByPortStaff && (
+                            <span className="text-[10px] font-black text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded border border-amber-300">
+                              Khai thay
+                            </span>
+                          )}
+                          <div className="mt-1 pt-1 border-t border-slate-100">
+                            <div className="text-[11px] font-bold text-indigo-800 flex items-center gap-1">
+                              <span>Xử lý: {handler.handlerName}</span>
+                              {isMyTask && (
+                                <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[9px] font-extrabold uppercase">
+                                  Của tôi
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-500 font-medium">{handler.unitLabel}</div>
                           </div>
-                          <div className="text-[10px] text-slate-500 font-medium">{handler.unitLabel}</div>
-                        </div>
-                      </td>
+                        </td>
+                      )}
                       <td className="py-4 px-4">
                         <div className="space-y-1">
                           <span

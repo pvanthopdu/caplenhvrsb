@@ -19,7 +19,11 @@ import {
   setSessionCookie,
   verifyFirebaseIdToken,
 } from './server/sessionService.ts';
-import { DossierStorageService, resolveDossierStorageRoot } from './server/dossierStorageService.ts';
+import {
+  DossierStorageService,
+  IssuedPermitLockedError,
+  resolveDossierStorageRoot,
+} from './server/dossierStorageService.ts';
 import { EmailNotificationService } from './server/emailNotificationService.ts';
 import {
   compareCrewCertificateName,
@@ -159,6 +163,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     windowMs: 5 * 60 * 1000,
     maxRequests: 30,
     message: 'Hệ thống thông báo email đang xử lý quá nhiều yêu cầu. Vui lòng thử lại sau.',
+  });
+  const dutyShiftRateLimiter = createRateLimiter({
+    windowMs: 5 * 60 * 1000,
+    maxRequests: 60,
+    message: 'Quá nhiều yêu cầu cập nhật lịch ca trực. Vui lòng thử lại sau ít phút.',
   });
 
   // Health check endpoint (không gia hạn session)
@@ -345,14 +354,49 @@ export async function createApp(options: CreateAppOptions = {}) {
     next();
   };
 
-  app.use('/api/ai', requireActiveSession, aiRateLimiter);
+  const requireMutationCsrfCheck = (req: Request, res: Response, next: NextFunction) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      return next();
+    }
+    const hasSessionHeader =
+      typeof req.headers['x-session-token'] === 'string' && req.headers['x-session-token'].trim().length > 0;
+    const hasRequestedWith = req.headers['x-requested-with'] === 'XMLHttpRequest';
+    if (hasSessionHeader || hasRequestedWith) {
+      return next();
+    }
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    const forwardedHost =
+      typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : '';
+    const hostHeader = forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host : '');
+    if (originHeader && hostHeader) {
+      try {
+        const originHost = new URL(originHeader).host;
+        if (originHost === hostHeader) {
+          return next();
+        }
+      } catch {
+        // invalid origin header
+      }
+    }
+    return res.status(403).json({
+      success: false,
+      error: 'CSRF_VALIDATION_FAILED',
+      message: 'Yêu cầu thay đổi dữ liệu thiếu thông tin xác thực nguồn gốc hợp lệ.',
+    });
+  };
+
+  app.use('/api/ai', requireActiveSession, requireMutationCsrfCheck, aiRateLimiter);
 
   // 1. Endpoint rà soát bất thường hồ sơ (Cross-check 3 biểu mẫu)
   app.post('/api/ai/anomalies', async (req: Request, res: Response) => {
     try {
-      const { tripData } = req.body;
-      if (!tripData) {
+      const { tripData } = req.body || {};
+      if (!tripData || typeof tripData !== 'object') {
         return res.status(400).json({ error: 'Thiếu dữ liệu chuyến đi (tripData)' });
+      }
+      const serializedTrip = JSON.stringify(tripData, null, 2);
+      if (serializedTrip.length > 150_000) {
+        return res.status(400).json({ error: 'Dữ liệu chuyến đi vượt quá giới hạn phân tích cho phép.' });
       }
 
       if (!ai) {
@@ -365,7 +409,7 @@ export async function createApp(options: CreateAppOptions = {}) {
 
       const prompt = [
         'Bạn là chuyên gia an toàn hàng hải đường thủy nội địa Việt Nam. Hãy rà soát bất thường giữa các biểu mẫu hồ sơ cấp lệnh VR-SB (tuyến Đảo Lớn - Đảo Bé, Lý Sơn) dựa trên dữ liệu sau:',
-        JSON.stringify(tripData, null, 2),
+        serializedTrip,
         '',
         'Hãy so sánh:',
         '1. Số người ở Bản khai chung và số dòng trong Danh sách hành khách.',
@@ -404,21 +448,26 @@ export async function createApp(options: CreateAppOptions = {}) {
         return res.json({ success: true, data: parsed });
       } catch (parseError) {
         console.warn('Lỗi phân tích JSON từ phản hồi của Gemini:', parseError);
-        return res.json({ success: false, fallback: true, raw: responseText });
+        return res.json({ success: false, fallback: true });
       }
     } catch (err: any) {
       console.error('Lỗi khi gọi Gemini API trên máy chủ (/api/ai/anomalies):', err?.message || err);
-      return res.status(500).json({ success: false, error: err?.message || 'Lỗi xử lý server' });
+      return res.status(500).json({ success: false, error: 'Không thể xử lý yêu cầu phân tích hồ sơ lúc này.' });
     }
   });
 
   // 2. Endpoint tư vấn thủ tục cho Thuyền trưởng
   app.post('/api/ai/guidance', async (req: Request, res: Response) => {
     try {
-      const { userQuestion, currentStepContext } = req.body;
-      if (!userQuestion) {
+      const rawQuestion = typeof req.body?.userQuestion === 'string' ? req.body.userQuestion.trim() : '';
+      const currentStepContext =
+        req.body?.currentStepContext && typeof req.body.currentStepContext === 'object'
+          ? req.body.currentStepContext
+          : {};
+      if (!rawQuestion) {
         return res.status(400).json({ error: 'Thiếu câu hỏi của người dùng' });
       }
+      const userQuestion = rawQuestion.slice(0, 2000);
 
       if (!ai) {
         return res.json({
@@ -428,11 +477,19 @@ export async function createApp(options: CreateAppOptions = {}) {
         });
       }
 
+      const stepIndex = Number.isFinite(Number(currentStepContext.stepIndex))
+        ? Number(currentStepContext.stepIndex)
+        : 1;
+      const stepName = String(currentStepContext.stepName || 'Khai hồ sơ').slice(0, 120);
+      const rejectionReason = currentStepContext.rejectionReason
+        ? String(currentStepContext.rejectionReason).slice(0, 500)
+        : '';
+
       const prompt = [
         'Bạn là trợ lý nghiệp vụ an toàn giao thông đường thủy nội địa thuộc Sở Xây dựng tỉnh Quảng Ngãi, hỗ trợ thuyền trưởng khai hồ sơ điện tử cấp lệnh vào/rời bến VR-SB tuyến Đảo Lớn - Đảo Bé.',
         'Ngữ cảnh hiện tại của thuyền trưởng:',
-        `- Đang ở bước ${currentStepContext?.stepIndex || 1}: "${currentStepContext?.stepName || 'Khai hồ sơ'}"`,
-        currentStepContext?.rejectionReason ? `- Hồ sơ bị trả lại với lý do: "${currentStepContext.rejectionReason}"` : '',
+        `- Đang ở bước ${stepIndex}: "${stepName}"`,
+        rejectionReason ? `- Hồ sơ bị trả lại với lý do: "${rejectionReason}"` : '',
         '',
         `Câu hỏi của thuyền trưởng: "${userQuestion}"`,
         '',
@@ -450,16 +507,21 @@ export async function createApp(options: CreateAppOptions = {}) {
       return res.json({ success: true, text: response.text || '' });
     } catch (err: any) {
       console.error('Lỗi khi gọi Gemini API (/api/ai/guidance):', err?.message || err);
-      return res.status(500).json({ success: false, error: err?.message || 'Lỗi máy chủ' });
+      return res.status(500).json({ success: false, error: 'Không thể tạo gợi ý hướng dẫn lúc này.' });
     }
   });
 
   // 3. Endpoint tóm tắt thời tiết và khuyến nghị an toàn
   app.post('/api/ai/weather', async (req: Request, res: Response) => {
     try {
-      const { weatherData } = req.body;
+      const { weatherData } = req.body || {};
       if (!weatherData) {
         return res.status(400).json({ error: 'Thiếu dữ liệu thời tiết' });
+      }
+      const serializedWeather =
+        typeof weatherData === 'string' ? weatherData : JSON.stringify(weatherData, null, 2);
+      if (serializedWeather.length > 50_000) {
+        return res.status(400).json({ error: 'Dữ liệu thời tiết vượt quá kích thước cho phép.' });
       }
 
       if (!ai) {
@@ -468,7 +530,7 @@ export async function createApp(options: CreateAppOptions = {}) {
 
       const prompt = [
         'Bạn là chuyên gia khí tượng hàng hải vùng biển Quảng Ngãi - Lý Sơn. Hãy đánh giá rủi ro an toàn cho tuyến phương tiện VR-SB Đảo Lớn - Đảo Bé dựa trên thông tin thời tiết sau:',
-        typeof weatherData === 'string' ? weatherData : JSON.stringify(weatherData, null, 2),
+        serializedWeather,
         '',
         'Tiêu chuẩn đánh giá an toàn VR-SB:',
         '- Gió cấp 6 trở lên hoặc sóng cao >= 2.0m: Cân nhắc tạm dừng xuất bến (HIGH risk).',
@@ -497,23 +559,28 @@ export async function createApp(options: CreateAppOptions = {}) {
       return res.json({ success: true, data: parsed });
     } catch (err: any) {
       console.error('Lỗi khi gọi Gemini API (/api/ai/weather):', err?.message || err);
-      return res.status(500).json({ success: false, error: err?.message || 'Lỗi máy chủ' });
+      return res.status(500).json({ success: false, error: 'Không thể phân tích dữ liệu thời tiết lúc này.' });
     }
   });
 
   // 4. Endpoint soạn thảo báo cáo hành chính định kỳ
   app.post('/api/ai/report', async (req: Request, res: Response) => {
     try {
-      const { period, stats } = req.body;
+      const period = String(req.body?.period || 'ĐỊNH KỲ').trim().slice(0, 120);
+      const stats = req.body?.stats && typeof req.body.stats === 'object' ? req.body.stats : {};
+      const serializedStats = JSON.stringify(stats, null, 2);
+      if (serializedStats.length > 100_000) {
+        return res.status(400).json({ error: 'Dữ liệu thống kê vượt quá kích thước cho phép.' });
+      }
 
       if (!ai) {
         return res.json({ success: false, fallback: true });
       }
 
       const prompt = [
-        `Bạn là chuyên viên Phòng An toàn giao thông - Sở Xây dựng tỉnh Quảng Ngãi. Hãy soạn thảo dự thảo Báo cáo hành chính phục vụ công tác cấp lệnh điện tử phương tiện VR-SB tuyến Đảo Lớn - Đảo Bé kỳ: ${period || 'ĐỊNH KỲ'}.`,
+        `Bạn là chuyên viên Phòng An toàn giao thông - Sở Xây dựng tỉnh Quảng Ngãi. Hãy soạn thảo dự thảo Báo cáo hành chính phục vụ công tác cấp lệnh điện tử phương tiện VR-SB tuyến Đảo Lớn - Đảo Bé kỳ: ${period}.`,
         'Số liệu thống kê:',
-        JSON.stringify(stats || {}, null, 2),
+        serializedStats,
         '',
         'Yêu cầu thể thức văn bản hành chính Việt Nam:',
         '- Tiêu đề in hoa, kính gửi Lãnh đạo Sở.',
@@ -529,17 +596,22 @@ export async function createApp(options: CreateAppOptions = {}) {
       return res.json({ success: true, text: response.text || '' });
     } catch (err: any) {
       console.error('Lỗi khi gọi Gemini API (/api/ai/report):', err?.message || err);
-      return res.status(500).json({ success: false, error: err?.message || 'Lỗi máy chủ' });
+      return res.status(500).json({ success: false, error: 'Không thể soạn thảo báo cáo lúc này.' });
     }
   });
 
   // 5. Endpoint truyền dữ liệu trực tuyến dạng dòng (Server-Sent Events streaming)
   app.post('/api/ai/chat-stream', async (req: Request, res: Response) => {
-    const { prompt, systemInstruction } = req.body;
+    const rawPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    const rawSystemInstruction =
+      typeof req.body?.systemInstruction === 'string'
+        ? req.body.systemInstruction.trim().slice(0, 2000)
+        : undefined;
 
-    if (!prompt) {
+    if (!rawPrompt) {
       return res.status(400).json({ error: 'Thiếu nội dung prompt' });
     }
+    const prompt = rawPrompt.slice(0, 8000);
 
     if (!ai) {
       return res.status(503).json({ error: 'Server chưa được cấu hình GEMINI_API_KEY' });
@@ -549,51 +621,87 @@ export async function createApp(options: CreateAppOptions = {}) {
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
 
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+
     try {
       const streamResponse = await ai.models.generateContentStream({
         model: 'gemini-4-hydrogen',
         contents: prompt,
-        config: systemInstruction ? { systemInstruction } : undefined,
+        config: rawSystemInstruction ? { systemInstruction: rawSystemInstruction } : undefined,
       });
 
       for await (const chunk of streamResponse) {
+        if (clientClosed || res.writableEnded) break;
         const text = chunk.text || '';
         if (text) {
           res.write(`data: ${JSON.stringify({ chunk: text })}\n\n`);
         }
       }
 
-      res.write('data: [DONE]\n\n');
-      res.end();
+      if (!clientClosed && !res.writableEnded) {
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
     } catch (err: any) {
       console.error('Lỗi streaming Gemini API:', err?.message || err);
-      res.write(`data: ${JSON.stringify({ error: err?.message || 'Lỗi streaming' })}\n\n`);
-      res.end();
+      if (!clientClosed && !res.writableEnded) {
+        res.write(
+          `data: ${JSON.stringify({ error: 'Không thể duy trì luồng phản hồi AI lúc này.' })}\n\n`
+        );
+        res.end();
+      }
     }
   });
 
-  // 6. Generic generate content proxy
+  // 6. Generic generate content proxy (với allowlist cấu hình an toàn)
   app.post('/api/ai/generate', async (req: Request, res: Response) => {
     try {
-      const { prompt, config } = req.body;
-      if (!prompt) {
+      const rawPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+      if (!rawPrompt) {
         return res.status(400).json({ error: 'Thiếu prompt' });
       }
+      const prompt = rawPrompt.slice(0, 8000);
 
       if (!ai) {
         return res.status(503).json({ error: 'Thiếu GEMINI_API_KEY trên server' });
       }
 
+      const rawConfig = req.body?.config && typeof req.body.config === 'object' ? req.body.config : null;
+      const safeConfig: Record<string, unknown> = {};
+      if (rawConfig) {
+        if (typeof rawConfig.temperature === 'number' && Number.isFinite(rawConfig.temperature)) {
+          safeConfig.temperature = Math.min(2, Math.max(0, rawConfig.temperature));
+        }
+        if (typeof rawConfig.topP === 'number' && Number.isFinite(rawConfig.topP)) {
+          safeConfig.topP = Math.min(1, Math.max(0, rawConfig.topP));
+        }
+        if (typeof rawConfig.topK === 'number' && Number.isFinite(rawConfig.topK)) {
+          safeConfig.topK = Math.min(100, Math.max(1, Math.floor(rawConfig.topK)));
+        }
+        if (typeof rawConfig.maxOutputTokens === 'number' && Number.isFinite(rawConfig.maxOutputTokens)) {
+          safeConfig.maxOutputTokens = Math.min(4096, Math.max(16, Math.floor(rawConfig.maxOutputTokens)));
+        }
+        if (typeof rawConfig.systemInstruction === 'string' && rawConfig.systemInstruction.trim()) {
+          safeConfig.systemInstruction = rawConfig.systemInstruction.trim().slice(0, 2000);
+        }
+        if (rawConfig.responseMimeType === 'application/json' || rawConfig.responseMimeType === 'text/plain') {
+          safeConfig.responseMimeType = rawConfig.responseMimeType;
+        }
+      }
+
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
         contents: prompt,
-        config,
+        config: Object.keys(safeConfig).length > 0 ? safeConfig : undefined,
       });
 
       return res.json({ success: true, text: response.text });
     } catch (err: any) {
       console.error('Lỗi Gemini Generate:', err?.message || err);
-      return res.status(500).json({ success: false, error: err?.message || 'Lỗi máy chủ' });
+      return res.status(500).json({ success: false, error: 'Không thể xử lý yêu cầu AI lúc này.' });
     }
   });
 
@@ -609,28 +717,6 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   app.post('/api/ai/analyze-certificate', async (req: Request, res: Response) => {
     try {
-      const hasSessionHeader =
-        typeof req.headers['x-session-token'] === 'string' && req.headers['x-session-token'].trim().length > 0;
-      const hasRequestedWith = req.headers['x-requested-with'] === 'XMLHttpRequest';
-      const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-      const forwardedHost = typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : '';
-      const hostHeader = forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host : '');
-      let sameOrigin = false;
-      if (originHeader && hostHeader) {
-        try {
-          sameOrigin = new URL(originHeader).host === hostHeader;
-        } catch {
-          sameOrigin = false;
-        }
-      }
-      if (!hasSessionHeader && !hasRequestedWith && !sameOrigin) {
-        return res.status(403).json({
-          success: false,
-          error: 'CSRF_VALIDATION_FAILED',
-          message: 'Yêu cầu phân tích AI thiếu thông tin xác thực nguồn gốc hợp lệ.',
-        });
-      }
-
       if (!ai) {
         return res.status(503).json({
           success: false,
@@ -879,35 +965,6 @@ export async function createApp(options: CreateAppOptions = {}) {
   // =========================================================================
   // LƯU TRỮ HỒ SƠ CHUYẾN, GIẤY TỜ & LỆNH CẤP PHÉP THEO MÃ HỒ SƠ TRÊN SERVER
   // =========================================================================
-
-  const requireMutationCsrfCheck = (req: Request, res: Response, next: NextFunction) => {
-    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
-      return next();
-    }
-    const hasSessionHeader = typeof req.headers['x-session-token'] === 'string' && req.headers['x-session-token'].trim().length > 0;
-    const hasRequestedWith = req.headers['x-requested-with'] === 'XMLHttpRequest';
-    if (hasSessionHeader || hasRequestedWith) {
-      return next();
-    }
-    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-    const forwardedHost = typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'] : '';
-    const hostHeader = forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host : '');
-    if (originHeader && hostHeader) {
-      try {
-        const originHost = new URL(originHeader).host;
-        if (originHost === hostHeader) {
-          return next();
-        }
-      } catch {
-        // invalid origin header
-      }
-    }
-    return res.status(403).json({
-      success: false,
-      error: 'CSRF_VALIDATION_FAILED',
-      message: 'Yêu cầu thay đổi dữ liệu thiếu thông tin xác thực nguồn gốc hợp lệ.',
-    });
-  };
 
   // =========================================================================
   // CẤU HÌNH THÔNG TIN LIÊN HỆ QUẢN TRỊ HỆ THỐNG (ĐỒNG BỘ TOÀN SERVER)
@@ -1273,10 +1330,16 @@ export async function createApp(options: CreateAppOptions = {}) {
       ? String(body.status)
       : 'SCHEDULED';
     const assigneeIds: string[] = Array.isArray(body?.assigneeIds)
-      ? body.assigneeIds.map((v: unknown) => String(v || '').trim()).filter(Boolean)
+      ? body.assigneeIds
+          .slice(0, 30)
+          .map((v: unknown) => String(v || '').trim().slice(0, 80))
+          .filter(Boolean)
       : [];
     const assigneeNames: string[] = Array.isArray(body?.assigneeNames)
-      ? body.assigneeNames.map((v: unknown) => String(v || '').trim()).filter(Boolean)
+      ? body.assigneeNames
+          .slice(0, 30)
+          .map((v: unknown) => String(v || '').trim().slice(0, 140))
+          .filter(Boolean)
       : [];
 
     if (!date) {
@@ -1333,6 +1396,7 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   app.post(
     '/api/system/duty-shifts',
+    dutyShiftRateLimiter,
     requireActiveSession,
     requireMutationCsrfCheck,
     (req: Request, res: Response) => {
@@ -1346,12 +1410,14 @@ export async function createApp(options: CreateAppOptions = {}) {
         const nextShifts = [...shifts];
         if (existingIdx >= 0) nextShifts[existingIdx] = result.shift;
         else nextShifts.unshift(result.shift);
-        writeServerDutyShifts(nextShifts);
-        return res.status(201).json({ success: true, shift: result.shift, shifts: nextShifts });
+        const boundedShifts = nextShifts.slice(0, 1000);
+        writeServerDutyShifts(boundedShifts);
+        return res.status(201).json({ success: true, shift: result.shift, shifts: boundedShifts });
       } catch (err: any) {
+        console.error('[DutyShifts] POST failed:', err?.message || err);
         return res.status(500).json({
           success: false,
-          message: err?.message || 'Không thể tạo ca trực trên máy chủ.',
+          message: 'Không thể tạo ca trực trên máy chủ.',
         });
       }
     }
@@ -1359,11 +1425,12 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   app.put(
     '/api/system/duty-shifts/:id',
+    dutyShiftRateLimiter,
     requireActiveSession,
     requireMutationCsrfCheck,
     (req: Request, res: Response) => {
       try {
-        const targetId = String(req.params.id || '').trim();
+        const targetId = String(req.params.id || '').trim().slice(0, 80);
         if (!targetId) {
           return res.status(400).json({ success: false, message: 'Thiếu mã ca trực cần cập nhật.' });
         }
@@ -1376,12 +1443,14 @@ export async function createApp(options: CreateAppOptions = {}) {
         const nextShifts = [...shifts];
         if (existingIdx >= 0) nextShifts[existingIdx] = result.shift;
         else nextShifts.unshift(result.shift);
-        writeServerDutyShifts(nextShifts);
-        return res.json({ success: true, shift: result.shift, shifts: nextShifts });
+        const boundedShifts = nextShifts.slice(0, 1000);
+        writeServerDutyShifts(boundedShifts);
+        return res.json({ success: true, shift: result.shift, shifts: boundedShifts });
       } catch (err: any) {
+        console.error('[DutyShifts] PUT failed:', err?.message || err);
         return res.status(500).json({
           success: false,
-          message: err?.message || 'Không thể cập nhật ca trực trên máy chủ.',
+          message: 'Không thể cập nhật ca trực trên máy chủ.',
         });
       }
     }
@@ -1389,11 +1458,12 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   app.delete(
     '/api/system/duty-shifts/:id',
+    dutyShiftRateLimiter,
     requireActiveSession,
     requireMutationCsrfCheck,
     (req: Request, res: Response) => {
       try {
-        const targetId = String(req.params.id || '').trim();
+        const targetId = String(req.params.id || '').trim().slice(0, 80);
         if (!targetId) {
           return res.status(400).json({ success: false, message: 'Thiếu mã ca trực cần xóa.' });
         }
@@ -1402,9 +1472,10 @@ export async function createApp(options: CreateAppOptions = {}) {
         writeServerDutyShifts(nextShifts);
         return res.json({ success: true, deletedId: targetId, shifts: nextShifts });
       } catch (err: any) {
+        console.error('[DutyShifts] DELETE failed:', err?.message || err);
         return res.status(500).json({
           success: false,
-          message: err?.message || 'Không thể xóa ca trực trên máy chủ.',
+          message: 'Không thể xóa ca trực trên máy chủ.',
         });
       }
     }
@@ -1527,6 +1598,13 @@ export async function createApp(options: CreateAppOptions = {}) {
 
       return res.json({ success: true, file: entry });
     } catch (err: any) {
+      if (err instanceof IssuedPermitLockedError) {
+        return res.status(409).json({
+          success: false,
+          error: err.code,
+          message: err.message,
+        });
+      }
       return res.status(400).json({
         success: false,
         error: err?.message || 'Không thể lưu tệp vào thư mục hồ sơ trên Server.',
@@ -1577,6 +1655,13 @@ export async function createApp(options: CreateAppOptions = {}) {
       }
       return res.json({ success: true });
     } catch (err: any) {
+      if (err instanceof IssuedPermitLockedError) {
+        return res.status(409).json({
+          success: false,
+          error: err.code,
+          message: err.message,
+        });
+      }
       return res.status(400).json({
         success: false,
         error: err?.message || 'Không thể xóa tệp trên Server.',

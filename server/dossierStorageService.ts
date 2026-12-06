@@ -70,6 +70,18 @@ export interface DossierFolderSummary {
 
 export const MAX_SERVER_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 
+export class IssuedPermitLockedError extends Error {
+  public readonly code = 'ISSUED_PERMIT_LOCKED';
+  constructor(
+    message = 'Giấy phép đã được phát hành chính thức và khóa bất biến. Không thể thay thế hoặc xóa tệp giấy phép.'
+  ) {
+    super(message);
+    this.name = 'IssuedPermitLockedError';
+  }
+}
+
+const ISSUED_LOCKED_STATUSES = new Set(['ISSUED', 'COMPLETED', 'EXPIRED']);
+
 const ALLOWED_EXTENSION_MIME: Record<string, string> = {
   '.pdf': 'application/pdf',
   '.jpg': 'image/jpeg',
@@ -176,7 +188,7 @@ export function resolveConfinedPath(baseDir: string, ...segments: string[]): str
 
 function validateUploadExtensionAndMime(
   fileName: string,
-  requestedMime?: string
+  _requestedMime?: string
 ): { ext: string; mimeType: string; isInlineSafe: boolean } {
   const ext = path.extname(fileName).toLowerCase();
   const mappedMime = ALLOWED_EXTENSION_MIME[ext];
@@ -185,13 +197,9 @@ function validateUploadExtensionAndMime(
       'Định dạng tệp không được hỗ trợ lưu trữ trên Server (chỉ hỗ trợ PDF, JPG, PNG, WEBP, DOC, DOCX).'
     );
   }
-  const safeMime =
-    requestedMime && Object.values(ALLOWED_EXTENSION_MIME).includes(requestedMime.toLowerCase())
-      ? requestedMime.toLowerCase()
-      : mappedMime;
   return {
     ext,
-    mimeType: safeMime,
+    mimeType: mappedMime,
     isInlineSafe: INLINE_SAFE_EXTENSIONS.has(ext),
   };
 }
@@ -289,6 +297,32 @@ export class DossierStorageService {
     };
   }
 
+  private async isIssuedPermitLocked(dirPath: string): Promise<boolean> {
+    const [tripWrap, orderInfo] = await Promise.all([
+      readJsonSafe<{ trip?: Record<string, any> }>(resolveConfinedPath(dirPath, 'ho-so-chuyen.json')),
+      readJsonSafe<Record<string, any>>(resolveConfinedPath(dirPath, 'lenh-cap-phep', 'thong-tin-lenh.json')),
+    ]);
+    const tripStatus = String(tripWrap?.trip?.status || orderInfo?.status || '').trim();
+    if (ISSUED_LOCKED_STATUSES.has(tripStatus)) {
+      return true;
+    }
+    return Boolean(
+      (tripWrap?.trip?.issuedAt && (tripWrap?.trip?.issuedPdfUrl || tripWrap?.trip?.issuedPdfName)) ||
+        (orderInfo?.issuedAt && (orderInfo?.signedPdfServerUrl || orderInfo?.signedPdfFileName))
+    );
+  }
+
+  private async hasPermitBinaryFiles(dirPath: string): Promise<boolean> {
+    const permitDir = resolveConfinedPath(dirPath, 'lenh-cap-phep');
+    const entries = await fs.readdir(permitDir).catch(() => []);
+    for (const name of entries) {
+      if (name.endsWith('.json') || name.startsWith('.')) continue;
+      const st = await fs.stat(resolveConfinedPath(permitDir, name)).catch(() => null);
+      if (st?.isFile()) return true;
+    }
+    return false;
+  }
+
   /**
    * Đồng bộ dữ liệu hồ sơ chuyến (JSON) + thông tin lệnh cấp phép vào thư mục <root>/<mã_hồ_sơ>/
    */
@@ -355,33 +389,86 @@ export class DossierStorageService {
     );
     if (hasPermitOrApproval) {
       const orderInfoPath = resolveConfinedPath(dirPath, 'lenh-cap-phep', 'thong-tin-lenh.json');
+      const existingOrder = await readJsonSafe<Record<string, any>>(orderInfoPath);
+      const existingLocked = Boolean(
+        existingOrder &&
+          (ISSUED_LOCKED_STATUSES.has(String(existingOrder.status || '')) ||
+            (existingOrder.issuedAt && (existingOrder.signedPdfServerUrl || existingOrder.signedPdfFileName)))
+      );
+
       await writeJsonAtomic(orderInfoPath, {
         tripNumber: trip.tripNumber || folderName,
-        orderNumber: trip.orderNumber || null,
-        status: trip.status || null,
-        vesselName: trip.vesselName || null,
-        vesselRegNumber: trip.vesselRegNumber || null,
-        captainName: trip.captainName || null,
-        departurePortName: trip.departurePortName || null,
-        arrivalPortName: trip.arrivalPortName || null,
-        scheduledDepartureTime: trip.scheduledDepartureTime || null,
-        deptApprovedById: trip.deptApprovedById || null,
-        deptApprovedByName: trip.deptApprovedByName || null,
-        deptApprovedAt: trip.deptApprovedAt || null,
-        approvedById: trip.approvedById || null,
-        approvedByName: trip.approvedByName || null,
-        approvedByTitle: trip.approvedByTitle || null,
-        approvedAt: trip.approvedAt || trip.issuedAt || null,
-        issuedAt: trip.issuedAt || null,
-        sealedAt: trip.sealedAt || null,
-        sealedByName: trip.sealedByName || null,
-        orderValidUntil: trip.orderValidUntil || null,
-        verificationCode: trip.verificationCode || null,
-        qrPayloadUrl: trip.qrPayloadUrl || null,
-        signedPdfFileName: trip.issuedPdfName || phase4Pdf?.uploadedPdfName || null,
-        signedPdfServerUrl: trip.issuedPdfUrl || phase4Pdf?.uploadedPdfUrl || null,
-        signedPdfServerPath: trip.issuedPdfServerPath || phase4Pdf?.uploadedPdfServerPath || null,
-        weatherCheckRecord: trip.weatherCheckRecord || null,
+        orderNumber: existingLocked && existingOrder?.orderNumber ? existingOrder.orderNumber : trip.orderNumber || null,
+        status: trip.status || existingOrder?.status || null,
+        vesselName: existingLocked && existingOrder?.vesselName ? existingOrder.vesselName : trip.vesselName || null,
+        vesselRegNumber:
+          existingLocked && existingOrder?.vesselRegNumber
+            ? existingOrder.vesselRegNumber
+            : trip.vesselRegNumber || null,
+        captainName: existingLocked && existingOrder?.captainName ? existingOrder.captainName : trip.captainName || null,
+        departurePortName:
+          existingLocked && existingOrder?.departurePortName
+            ? existingOrder.departurePortName
+            : trip.departurePortName || null,
+        arrivalPortName:
+          existingLocked && existingOrder?.arrivalPortName
+            ? existingOrder.arrivalPortName
+            : trip.arrivalPortName || null,
+        scheduledDepartureTime:
+          existingLocked && existingOrder?.scheduledDepartureTime
+            ? existingOrder.scheduledDepartureTime
+            : trip.scheduledDepartureTime || null,
+        deptApprovedById:
+          existingLocked && existingOrder?.deptApprovedById
+            ? existingOrder.deptApprovedById
+            : trip.deptApprovedById || null,
+        deptApprovedByName:
+          existingLocked && existingOrder?.deptApprovedByName
+            ? existingOrder.deptApprovedByName
+            : trip.deptApprovedByName || null,
+        deptApprovedAt:
+          existingLocked && existingOrder?.deptApprovedAt
+            ? existingOrder.deptApprovedAt
+            : trip.deptApprovedAt || null,
+        approvedById:
+          existingLocked && existingOrder?.approvedById ? existingOrder.approvedById : trip.approvedById || null,
+        approvedByName:
+          existingLocked && existingOrder?.approvedByName ? existingOrder.approvedByName : trip.approvedByName || null,
+        approvedByTitle:
+          existingLocked && existingOrder?.approvedByTitle
+            ? existingOrder.approvedByTitle
+            : trip.approvedByTitle || null,
+        approvedAt:
+          existingLocked && existingOrder?.approvedAt
+            ? existingOrder.approvedAt
+            : trip.approvedAt || trip.issuedAt || null,
+        issuedAt: existingLocked && existingOrder?.issuedAt ? existingOrder.issuedAt : trip.issuedAt || null,
+        sealedAt: existingLocked && existingOrder?.sealedAt ? existingOrder.sealedAt : trip.sealedAt || null,
+        sealedByName:
+          existingLocked && existingOrder?.sealedByName ? existingOrder.sealedByName : trip.sealedByName || null,
+        orderValidUntil:
+          existingLocked && existingOrder?.orderValidUntil
+            ? existingOrder.orderValidUntil
+            : trip.orderValidUntil || null,
+        verificationCode:
+          existingLocked && existingOrder?.verificationCode
+            ? existingOrder.verificationCode
+            : trip.verificationCode || null,
+        qrPayloadUrl:
+          existingLocked && existingOrder?.qrPayloadUrl ? existingOrder.qrPayloadUrl : trip.qrPayloadUrl || null,
+        signedPdfFileName:
+          existingLocked && existingOrder?.signedPdfFileName
+            ? existingOrder.signedPdfFileName
+            : trip.issuedPdfName || phase4Pdf?.uploadedPdfName || null,
+        signedPdfServerUrl:
+          existingLocked && existingOrder?.signedPdfServerUrl
+            ? existingOrder.signedPdfServerUrl
+            : trip.issuedPdfUrl || phase4Pdf?.uploadedPdfUrl || null,
+        signedPdfServerPath:
+          existingLocked && existingOrder?.signedPdfServerPath
+            ? existingOrder.signedPdfServerPath
+            : trip.issuedPdfServerPath || phase4Pdf?.uploadedPdfServerPath || null,
+        weatherCheckRecord: trip.weatherCheckRecord || existingOrder?.weatherCheckRecord || null,
         storagePolicy,
         updatedAt: now,
       });
@@ -425,6 +512,16 @@ export class DossierStorageService {
   ): Promise<ArchivedFileEntry> {
     const subFolder = sanitizeSubFolder(rawSubFolder);
     const { folderName, dirPath } = await this.ensureDossierFolder(rawTripNumber);
+
+    if (subFolder === 'lenh-cap-phep') {
+      const [locked, hasExistingPermit] = await Promise.all([
+        this.isIssuedPermitLocked(dirPath),
+        this.hasPermitBinaryFiles(dirPath),
+      ]);
+      if (locked && hasExistingPermit) {
+        throw new IssuedPermitLockedError();
+      }
+    }
 
     const safeOriginal = sanitizeStoredFileName(params.fileName);
     const { mimeType } = validateUploadExtensionAndMime(safeOriginal, params.mimeType);
@@ -532,6 +629,9 @@ export class DossierStorageService {
   ): Promise<boolean> {
     const subFolder = sanitizeSubFolder(rawSubFolder);
     const { folderName, dirPath } = this.getDossierDir(rawTripNumber);
+    if (subFolder === 'lenh-cap-phep' && (await this.isIssuedPermitLocked(dirPath))) {
+      throw new IssuedPermitLockedError();
+    }
     const safeFileName = sanitizeStoredFileName(rawFileName);
     const filePath = resolveConfinedPath(dirPath, subFolder, safeFileName);
 
