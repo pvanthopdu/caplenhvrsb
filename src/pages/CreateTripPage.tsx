@@ -16,6 +16,7 @@ import {
   normalizeStatus,
 } from '../types';
 import { repository } from '../services/repository';
+import { firestoreSyncService } from '../services/firestoreSyncService';
 import { fileStorageService } from '../services/fileStorageService';
 import { dossierArchiveService } from '../services/dossierArchiveService';
 import { dispatchNewDossierEmailNotification } from '../services/emailNotificationService';
@@ -118,6 +119,26 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     });
     return unsubscribe;
   }, []);
+
+  // Giữ cố định ID và Mã hồ sơ trong suốt vòng đời tạo mới (bước 1 -> 6) để tránh tạo 5-6 bản nháp trùng lặp gây đầy LocalStorage
+  const stableNewTripIdRef = useRef<string>(
+    `TRIP-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+  );
+  const stableNewTripNumberRef = useRef<string>('');
+  if (!stableNewTripNumberRef.current) {
+    const currentYear = new Date().getFullYear();
+    const prefix = `HS-${currentYear}-`;
+    let maxSeq = 0;
+    for (const t of existingTrips) {
+      const m = typeof t.tripNumber === 'string' ? t.tripNumber.match(/^HS-\d{4}-(\d+)/) : null;
+      if (m) {
+        const seq = Number(m[1]);
+        if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+      }
+    }
+    const nextSeq = Math.max(maxSeq, existingTrips.length) + 1;
+    stableNewTripNumberRef.current = `${prefix}${String(nextSeq).padStart(4, '0')}`;
+  }
 
   // Kiểm tra nếu đang sửa hồ sơ bị trả lại hoặc bản nháp
   const existingTrip = tripToEditId ? repository.getTripById(tripToEditId) : undefined;
@@ -849,8 +870,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
     return {
       ...(existingTrip || {}),
-      id: existingTrip?.id || `TRIP-${Date.now().toString().slice(-6)}`,
-      tripNumber: existingTrip?.tripNumber || `HS-2026-${String(existingTrips.length + 1).padStart(4, '0')}`,
+      id: existingTrip?.id || stableNewTripIdRef.current,
+      tripNumber: existingTrip?.tripNumber || stableNewTripNumberRef.current,
       vesselId: selectedVessel?.id,
       vesselName: selectedVessel?.name,
       vesselRegNumber: selectedVessel?.regNumber,
@@ -2233,7 +2254,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     const saved = repository.saveDraftTrip(
       {
         ...currentDraftTrip,
-        id: existingTrip?.id || currentDraftTrip.id || `TRIP-${Date.now()}`,
+        id: existingTrip?.id || stableNewTripIdRef.current,
+        tripNumber: existingTrip?.tripNumber || stableNewTripNumberRef.current,
         rulesCheckResults: evaluation.results,
         uploadedDocuments,
         feeTransactionCode: feeTransactionCode.trim() || undefined,
@@ -2311,7 +2333,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     const res = repository.submitTripDossier(
       {
         ...currentDraftTrip,
-        id: existingTrip?.id || currentDraftTrip.id || `TRIP-${Date.now()}`,
+        id: existingTrip?.id || stableNewTripIdRef.current,
+        tripNumber: existingTrip?.tripNumber || stableNewTripNumberRef.current,
         uploadedDocuments,
         feeTransactionCode: feeTransactionCode.trim() || undefined,
       } as TripRecord,
@@ -2325,6 +2348,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
     const submittedTrip = res.trip;
     syncTripCrewAndCertificatesToSystem(crewMembers, selectedVesselId, uploadedDocuments, currentUser);
+    void firestoreSyncService.flushBucketNow('trips');
     void dossierArchiveService
       .syncTripToServer(submittedTrip, {
         actorName: currentUser.fullName,

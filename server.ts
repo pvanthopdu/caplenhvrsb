@@ -5,6 +5,7 @@
 
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
+import http from 'node:http';
 import compression from 'compression';
 import fs from 'node:fs';
 import path from 'path';
@@ -117,6 +118,8 @@ export interface CreateAppOptions {
   verifyIdTokenFn?: typeof verifyFirebaseIdToken;
   enableStaticAndVite?: boolean;
   dossierStorageDir?: string;
+  httpServer?: http.Server;
+  deferViteInit?: boolean;
 }
 
 export async function createApp(options: CreateAppOptions = {}) {
@@ -1678,12 +1681,41 @@ export async function createApp(options: CreateAppOptions = {}) {
   const enableStaticAndVite = options.enableStaticAndVite ?? true;
   if (enableStaticAndVite) {
     if (process.env.NODE_ENV !== 'production') {
-      const { createServer: createViteServer } = await import('vite');
-      const vite = await createViteServer({
-        server: { middlewareMode: true },
-        appType: 'spa',
-      });
-      app.use(vite.middlewares);
+      const hmrDisabled = process.env.DISABLE_HMR === 'true';
+      let viteInstance: { middlewares: express.RequestHandler; close: () => Promise<void> } | null = null;
+      const initVite = async () => {
+        const { createServer: createViteServer } = await import('vite');
+        const vite = await createViteServer({
+          server: {
+            middlewareMode: true,
+            hmr: hmrDisabled ? false : options.httpServer ? { server: options.httpServer } : false,
+            ws: !hmrDisabled && options.httpServer ? undefined : false,
+          },
+          appType: 'spa',
+        });
+        viteInstance = vite;
+        (app as any).viteServer = vite;
+        return vite;
+      };
+
+      if (options.deferViteInit) {
+        const vitePromise = initVite().catch((err) => {
+          console.error('[Server] Lỗi khởi tạo Vite middleware:', err);
+          throw err;
+        });
+        (app as any).viteReadyPromise = vitePromise;
+        app.use(async (req: Request, res: Response, next: NextFunction) => {
+          try {
+            const vite = viteInstance || (await vitePromise);
+            return vite.middlewares(req, res, next);
+          } catch (err) {
+            return next(err);
+          }
+        });
+      } else {
+        const vite = await initVite();
+        app.use(vite.middlewares);
+      }
     } else {
       const distPath = path.resolve(__dirname, 'dist');
       const indexHtmlPath = path.join(distPath, 'index.html');
@@ -1721,11 +1753,31 @@ export async function createApp(options: CreateAppOptions = {}) {
   return app;
 }
 
-export async function startServer() {
-  const app = await createApp({ enableStaticAndVite: true });
-  const PORT = Number(process.env.PORT) || 3000;
+function resolveListenPort(): number {
+  if (process.env.PORT && Number(process.env.PORT) > 0) {
+    return Number(process.env.PORT);
+  }
+  const portFlagIdx = process.argv.indexOf('--port');
+  if (portFlagIdx >= 0 && process.argv[portFlagIdx + 1]) {
+    const cliPort = Number(process.argv[portFlagIdx + 1]);
+    if (Number.isFinite(cliPort) && cliPort > 0) {
+      return cliPort;
+    }
+  }
+  return 3000;
+}
 
-  const server = app.listen(PORT, '0.0.0.0', () => {
+export async function startServer() {
+  const server = http.createServer();
+  const app = await createApp({
+    enableStaticAndVite: true,
+    httpServer: server,
+    deferViteInit: process.env.NODE_ENV !== 'production',
+  });
+  server.on('request', app);
+
+  const PORT = resolveListenPort();
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server Quản lý Cấp lệnh VR-SB đang chạy tại http://0.0.0.0:${PORT}`);
   });
 
@@ -1734,13 +1786,21 @@ export async function startServer() {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`[Server] Nhận tín hiệu ${signal}, đang đóng kết nối an toàn...`);
-    server.close(() => {
-      process.exit(0);
-    });
     const forceTimer = setTimeout(() => {
-      process.exit(1);
-    }, 10_000);
+      process.exit(0);
+    }, 3_000);
     forceTimer.unref();
+
+    const viteServer = (app as any).viteServer as { close?: () => Promise<void> } | undefined;
+    Promise.resolve(viteServer?.close?.())
+      .catch(() => {})
+      .finally(() => {
+        server.closeAllConnections?.();
+        server.close(() => {
+          clearTimeout(forceTimer);
+          process.exit(0);
+        });
+      });
   };
 
   process.once('SIGTERM', () => handleShutdown('SIGTERM'));

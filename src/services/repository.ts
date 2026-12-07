@@ -172,12 +172,14 @@ class Repository {
   private storageWriteHook: ((storageKey: string) => void) | null = null;
   private isApplyingRemote = false;
   private lastStorageWarning: string | null = null;
+  private storageWriteFailedKeys = new Set<string>();
 
   constructor() {
     this.initializeStorage();
     if (typeof window !== 'undefined') {
       window.addEventListener('storage', (event) => {
         if (!event.key || !event.key.startsWith('vrsb_')) return;
+        this.storageWriteFailedKeys.delete(event.key);
         if (event.newValue) {
           try {
             this.memoryCache[event.key] = JSON.parse(event.newValue);
@@ -204,7 +206,145 @@ class Repository {
     this.storageWriteHook = hook;
   }
 
+  private cloneCachedValue<T>(value: T): T {
+    if (value === null || value === undefined || typeof value !== 'object') {
+      return value;
+    }
+    try {
+      return JSON.parse(JSON.stringify(value)) as T;
+    } catch {
+      return value;
+    }
+  }
+
+  private stripRedundantBase64PreviewsFromTrips(trips: TripRecord[], keepRecentPreviews = 0): TripRecord[] {
+    return trips.map((trip, idx) => {
+      const keepInline = idx < keepRecentPreviews;
+      const docs = Array.isArray(trip.uploadedDocuments)
+        ? trip.uploadedDocuments.map((doc) => {
+            if (
+              !keepInline &&
+              typeof doc.previewUrl === 'string' &&
+              doc.previewUrl.startsWith('data:') &&
+              (doc.storageKey || doc.serverUrl || doc.previewUrl.length > 20_000)
+            ) {
+              return { ...doc, previewUrl: undefined };
+            }
+            return doc;
+          })
+        : trip.uploadedDocuments;
+
+      const phases = Array.isArray(trip.internalPhases)
+        ? trip.internalPhases.map((p) => {
+            if (
+              !keepInline &&
+              typeof p.uploadedPdfUrl === 'string' &&
+              p.uploadedPdfUrl.startsWith('data:') &&
+              p.uploadedPdfServerPath
+            ) {
+              return { ...p, uploadedPdfUrl: `/api/dossiers/${encodeURIComponent(trip.tripNumber)}/files/${p.uploadedPdfServerPath.split('/').slice(1).map(encodeURIComponent).join('/')}` };
+            }
+            return p;
+          })
+        : trip.internalPhases;
+
+      return {
+        ...trip,
+        uploadedDocuments: docs,
+        internalPhases: phases,
+      };
+    });
+  }
+
+  private tryWriteLocalStorageWithCompaction<T>(key: string, value: T): boolean {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      this.storageWriteFailedKeys.delete(key);
+      this.lastStorageWarning = null;
+      return true;
+    } catch (e: any) {
+      const isQuota =
+        e?.name === 'QuotaExceededError' ||
+        String(e?.message || '').toLowerCase().includes('quota');
+      if (!isQuota) {
+        console.warn(`LocalStorage write error for ${key}:`, e);
+        this.storageWriteFailedKeys.add(key);
+        return false;
+      }
+
+      // Giải phóng tự động các bản ghi nhật ký cũ và ảnh xem trước base64 trùng lặp (đã có IndexedDB/Server)
+      try {
+        const rawLogs = localStorage.getItem(STORAGE_KEYS.AUDIT_LOGS);
+        if (rawLogs) {
+          const parsedLogs = JSON.parse(rawLogs);
+          if (Array.isArray(parsedLogs) && parsedLogs.length > 100) {
+            localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(parsedLogs.slice(0, 100)));
+          }
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        const rawNotis = localStorage.getItem(STORAGE_KEYS.NOTIFICATIONS);
+        if (rawNotis) {
+          const parsedNotis = JSON.parse(rawNotis);
+          if (Array.isArray(parsedNotis) && parsedNotis.length > 60) {
+            localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(parsedNotis.slice(0, 60)));
+          }
+        }
+      } catch {
+        // ignore
+      }
+      if (key !== STORAGE_KEYS.TRIPS) {
+        try {
+          const rawTrips = localStorage.getItem(STORAGE_KEYS.TRIPS);
+          if (rawTrips) {
+            const parsedTrips = JSON.parse(rawTrips);
+            if (Array.isArray(parsedTrips)) {
+              const compactedTrips = this.stripRedundantBase64PreviewsFromTrips(parsedTrips, 3);
+              localStorage.setItem(STORAGE_KEYS.TRIPS, JSON.stringify(compactedTrips));
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const candidatePayloads: unknown[] =
+        key === STORAGE_KEYS.TRIPS && Array.isArray(value)
+          ? [
+              this.stripRedundantBase64PreviewsFromTrips(value as unknown as TripRecord[], 5),
+              this.stripRedundantBase64PreviewsFromTrips(value as unknown as TripRecord[], 1),
+              this.stripRedundantBase64PreviewsFromTrips(value as unknown as TripRecord[], 0),
+            ]
+          : [value];
+
+      for (const candidate of candidatePayloads) {
+        try {
+          localStorage.setItem(key, JSON.stringify(candidate));
+          this.storageWriteFailedKeys.delete(key);
+          this.lastStorageWarning = null;
+          return true;
+        } catch {
+          // try next smaller candidate
+        }
+      }
+
+      console.warn(`LocalStorage quota exceeded even after compaction for ${key}:`, e);
+      this.storageWriteFailedKeys.add(key);
+      this.lastStorageWarning =
+        'Bộ nhớ cục bộ trình duyệt (LocalStorage ~5MB) đã đầy. Hồ sơ mới đang được giữ an toàn trong bộ nhớ phiên và đồng bộ lên đám mây; bạn nên sao lưu JSON và dọn bớt hồ sơ cũ.';
+      return false;
+    }
+  }
+
   public getSyncedStorageValue(key: string): unknown {
+    if (
+      this.storageWriteFailedKeys.has(key) &&
+      Object.prototype.hasOwnProperty.call(this.memoryCache, key)
+    ) {
+      return this.cloneCachedValue(this.memoryCache[key]);
+    }
     try {
       const raw = localStorage.getItem(key);
       if (raw !== null) {
@@ -213,7 +353,7 @@ class Repository {
     } catch {
       // fall back to memoryCache
     }
-    return this.memoryCache[key];
+    return this.cloneCachedValue(this.memoryCache[key]);
   }
 
   public applyRemoteKeyValues(entries: Record<string, unknown>): void {
@@ -221,13 +361,8 @@ class Repository {
     try {
       for (const [key, value] of Object.entries(entries)) {
         if (value === undefined) continue;
-        this.memoryCache[key] = value;
-        try {
-          localStorage.setItem(key, JSON.stringify(value));
-          this.lastStorageWarning = null;
-        } catch (e: any) {
-          console.warn(`LocalStorage remote sync write error for ${key}:`, e);
-        }
+        this.memoryCache[key] = this.cloneCachedValue(value);
+        this.tryWriteLocalStorageWithCompaction(key, value);
       }
     } finally {
       this.isApplyingRemote = false;
@@ -263,31 +398,31 @@ class Repository {
   }
 
   private getItem<T>(key: string, defaultValue: T): T {
+    if (
+      this.storageWriteFailedKeys.has(key) &&
+      Object.prototype.hasOwnProperty.call(this.memoryCache, key)
+    ) {
+      return this.cloneCachedValue(this.memoryCache[key]) as T;
+    }
     try {
       const data = localStorage.getItem(key);
       if (data) {
         return JSON.parse(data);
       }
     } catch {
-      if (this.memoryCache[key]) {
-        return this.memoryCache[key];
+      if (Object.prototype.hasOwnProperty.call(this.memoryCache, key)) {
+        return this.cloneCachedValue(this.memoryCache[key]) as T;
       }
+    }
+    if (Object.prototype.hasOwnProperty.call(this.memoryCache, key)) {
+      return this.cloneCachedValue(this.memoryCache[key]) as T;
     }
     return defaultValue;
   }
 
   private setItem<T>(key: string, value: T): void {
-    this.memoryCache[key] = value;
-    try {
-      localStorage.setItem(key, JSON.stringify(value));
-      this.lastStorageWarning = null;
-    } catch (e: any) {
-      console.warn(`LocalStorage write error for ${key}:`, e);
-      if (e?.name === 'QuotaExceededError' || String(e?.message || '').toLowerCase().includes('quota')) {
-        this.lastStorageWarning =
-          'Bộ nhớ cục bộ trình duyệt (LocalStorage ~5MB) đã đầy. Dữ liệu mới tạm giữ trong RAM; vui lòng sao lưu JSON và dọn bớt dữ liệu cũ.';
-      }
-    }
+    this.memoryCache[key] = this.cloneCachedValue(value);
+    this.tryWriteLocalStorageWithCompaction(key, value);
     if (!this.isApplyingRemote && this.storageWriteHook) {
       try {
         this.storageWriteHook(key);

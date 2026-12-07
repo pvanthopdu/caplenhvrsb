@@ -203,6 +203,7 @@ class FirestoreSyncService {
   private lastSentWriteId = new Map<SharedStateBucketId, string>();
   private lastSyncedDigestMap = new Map<SharedStateBucketId, string>();
   private pendingWriteTimers = new Map<SharedStateBucketId, number>();
+  private inFlightPushes = new Set<SharedStateBucketId>();
   private pendingDirtyBeforeHydration = new Set<SharedStateBucketId>();
   private writeCounter = 0;
   private tabPrefix = `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -301,6 +302,30 @@ class FirestoreSyncService {
             serializedLen = JSON.stringify(payload).length;
           }
         }
+        // Đối với bucket trips: rút gọn dần previewUrl base64 ở các hồ sơ cũ nhất để không vượt ngưỡng 1 MiB Firestore
+        if (serializedLen > MAX_BUCKET_JSON_CHARS && Array.isArray(payload.trips)) {
+          const tripsArr = (payload.trips as Array<Record<string, any>>).map((t) => ({
+            ...t,
+            uploadedDocuments: Array.isArray(t.uploadedDocuments)
+              ? t.uploadedDocuments.map((d: Record<string, any>) => ({ ...d }))
+              : t.uploadedDocuments,
+          }));
+          for (let i = tripsArr.length - 1; i >= 0 && serializedLen > MAX_BUCKET_JSON_CHARS; i -= 1) {
+            const docs = tripsArr[i].uploadedDocuments;
+            if (!Array.isArray(docs)) continue;
+            let stripped = false;
+            for (const docItem of docs) {
+              if (typeof docItem?.previewUrl === 'string' && docItem.previewUrl.startsWith('data:')) {
+                docItem.previewUrl = '';
+                stripped = true;
+              }
+            }
+            if (stripped) {
+              payload.trips = tripsArr;
+              serializedLen = JSON.stringify(payload).length;
+            }
+          }
+        }
       }
     } catch {
       // ignore size check serialization errors
@@ -360,6 +385,7 @@ class FirestoreSyncService {
       updatedAt: serverTimestamp(),
     };
 
+    this.inFlightPushes.add(bucketId);
     try {
       let existsOnServer = this.bucketExistsMap.get(bucketId) === true;
       if (!existsOnServer) {
@@ -397,6 +423,8 @@ class FirestoreSyncService {
       this.lastSyncedDigestMap.set(bucketId, digest);
     } catch (error) {
       logStructuredFirestoreError(error, OperationType.WRITE, docPath);
+    } finally {
+      this.inFlightPushes.delete(bucketId);
     }
   }
 
@@ -517,13 +545,15 @@ class FirestoreSyncService {
             return;
           }
 
-          // Ignore our own local optimistic write or echo of the exact writeId we just sent
+          // Ignore our own local optimistic write, echo of our writeId, or stale snapshot arriving while a local edit is queued/in-flight
           const isSelfEcho =
             snap.metadata.hasPendingWrites ||
             (typeof payload?.clientWriteId === 'string' &&
               payload.clientWriteId === this.lastSentWriteId.get(bucket.id));
+          const hasUncommittedLocalWrite =
+            this.pendingWriteTimers.has(bucket.id) || this.inFlightPushes.has(bucket.id);
 
-          if (!isSelfEcho && payload?.data && typeof payload.data === 'object') {
+          if (!isSelfEcho && !hasUncommittedLocalWrite && payload?.data && typeof payload.data === 'object') {
             this.applyBucketSnapshot(bucket.id, payload.data as Record<string, unknown>);
           }
 
@@ -540,6 +570,17 @@ class FirestoreSyncService {
       );
 
       this.unsubscribers.push(unsub);
+    }
+  }
+
+  public async flushBucketNow(bucketId: SharedStateBucketId): Promise<void> {
+    const existingTimer = this.pendingWriteTimers.get(bucketId);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      this.pendingWriteTimers.delete(bucketId);
+    }
+    if (this.canWriteBucket(bucketId)) {
+      await this.pushBucketToFirestore(bucketId);
     }
   }
 
@@ -564,6 +605,7 @@ class FirestoreSyncService {
     this.unsubscribers = [];
     this.pendingWriteTimers.forEach((timerId) => window.clearTimeout(timerId));
     this.pendingWriteTimers.clear();
+    this.inFlightPushes.clear();
     this.pendingDirtyBeforeHydration.clear();
     this.hydratedBuckets.clear();
     this.bucketExistsMap.clear();
