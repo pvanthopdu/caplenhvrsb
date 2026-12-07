@@ -461,6 +461,27 @@ export function syncTripCrewAndCertificatesToSystem(
       certDocument: nextAttachment,
     };
 
+    if (existing) {
+      const unchanged =
+        existing.fullName === updatedRecord.fullName &&
+        existing.positionTitle === updatedRecord.positionTitle &&
+        existing.certNumber === updatedRecord.certNumber &&
+        existing.certExpireDate === updatedRecord.certExpireDate &&
+        existing.status === updatedRecord.status &&
+        existing.nationality === updatedRecord.nationality &&
+        existing.birthDate === updatedRecord.birthDate &&
+        existing.birthPlace === updatedRecord.birthPlace &&
+        existing.passportNumber === updatedRecord.passportNumber &&
+        existing.certDocument?.storageKey === updatedRecord.certDocument?.storageKey &&
+        existing.certDocument?.serverUrl === updatedRecord.certDocument?.serverUrl &&
+        existing.certDocument?.fileName === updatedRecord.certDocument?.fileName &&
+        existing.certDocument?.aiVerification?.checkedAt ===
+          updatedRecord.certDocument?.aiVerification?.checkedAt;
+      if (unchanged) {
+        return;
+      }
+    }
+
     repository.saveCrew(updatedRecord);
   });
 }

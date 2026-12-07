@@ -265,7 +265,20 @@ export function formatViUploadTimestamp(date = new Date()): string {
   })}`;
 }
 
+const missingServerUrls = new Set<string>();
+
 export const fileStorageService = {
+  isServerUrlKnownMissing(serverUrl?: string): boolean {
+    if (!serverUrl) return false;
+    return missingServerUrls.has(serverUrl);
+  },
+
+  clearMissingServerUrl(serverUrl?: string): void {
+    if (serverUrl) {
+      missingServerUrls.delete(serverUrl);
+    }
+  },
+
   /**
    * Kiểm tra, tối ưu ảnh (nếu lớn) và lưu tệp PDF/Ảnh vào IndexedDB.
    */
@@ -339,7 +352,7 @@ export const fileStorageService = {
     const targetServerUrl =
       serverUrl ||
       (inlinePreviewUrl && inlinePreviewUrl.startsWith('/api/dossiers/') ? inlinePreviewUrl : undefined);
-    if (targetServerUrl) {
+    if (targetServerUrl && !missingServerUrls.has(targetServerUrl)) {
       try {
         const { sessionManager } = await import('./sessionManager');
         const res = await fetch(targetServerUrl, {
@@ -350,6 +363,9 @@ export const fileStorageService = {
         if (res.ok) {
           const blob = await res.blob();
           return await readFileAsDataUrl(blob);
+        }
+        if (res.status === 404 || res.status === 410) {
+          missingServerUrls.add(targetServerUrl);
         }
       } catch {
         // ignore network error and fall back to inline preview

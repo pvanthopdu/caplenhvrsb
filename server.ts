@@ -6,12 +6,13 @@
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import compression from 'compression';
 import fs from 'node:fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   SESSION_EXPIRED_MESSAGE,
   SessionStore,
@@ -675,15 +676,6 @@ export async function createApp(options: CreateAppOptions = {}) {
       const rawConfig = req.body?.config && typeof req.body.config === 'object' ? req.body.config : null;
       const safeConfig: Record<string, unknown> = {};
       if (rawConfig) {
-        if (typeof rawConfig.temperature === 'number' && Number.isFinite(rawConfig.temperature)) {
-          safeConfig.temperature = Math.min(2, Math.max(0, rawConfig.temperature));
-        }
-        if (typeof rawConfig.topP === 'number' && Number.isFinite(rawConfig.topP)) {
-          safeConfig.topP = Math.min(1, Math.max(0, rawConfig.topP));
-        }
-        if (typeof rawConfig.topK === 'number' && Number.isFinite(rawConfig.topK)) {
-          safeConfig.topK = Math.min(100, Math.max(1, Math.floor(rawConfig.topK)));
-        }
         if (typeof rawConfig.maxOutputTokens === 'number' && Number.isFinite(rawConfig.maxOutputTokens)) {
           safeConfig.maxOutputTokens = Math.min(4096, Math.max(16, Math.floor(rawConfig.maxOutputTokens)));
         }
@@ -718,7 +710,61 @@ export async function createApp(options: CreateAppOptions = {}) {
     'application/pdf',
   ]);
 
+  const parseGeminiJsonObject = (rawText?: string): Record<string, any> => {
+    const cleaned = String(rawText || '')
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    if (!cleaned) return {};
+    try {
+      const parsed = JSON.parse(cleaned);
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, any>) : {};
+    } catch {
+      const start = cleaned.indexOf('{');
+      const end = cleaned.lastIndexOf('}');
+      if (start !== -1 && end > start) {
+        try {
+          const parsed = JSON.parse(cleaned.slice(start, end + 1));
+          return parsed && typeof parsed === 'object' ? (parsed as Record<string, any>) : {};
+        } catch {
+          return {};
+        }
+      }
+      return {};
+    }
+  };
+
+  // Bộ đệm chống gọi trùng ảnh và giới hạn đồng thời tránh vượt ngưỡng RPM (429)
+  const certAnalysisCache = new Map<string, { verification: Record<string, unknown>; expiresAt: number }>();
+  const CERT_CACHE_TTL_MS = 10 * 60 * 1000;
+  const MAX_CERT_CACHE_ENTRIES = 60;
+  let activeCertAiJobs = 0;
+  const MAX_CONCURRENT_CERT_AI = 2;
+  const certAiWaitQueue: Array<() => void> = [];
+  let upstreamCertAiCooldownUntil = 0;
+
+  const acquireCertAiSlot = async (): Promise<void> => {
+    if (activeCertAiJobs < MAX_CONCURRENT_CERT_AI) {
+      activeCertAiJobs += 1;
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      certAiWaitQueue.push(() => {
+        activeCertAiJobs += 1;
+        resolve();
+      });
+    });
+  };
+
+  const releaseCertAiSlot = (): void => {
+    activeCertAiJobs = Math.max(0, activeCertAiJobs - 1);
+    const next = certAiWaitQueue.shift();
+    if (next) next();
+  };
+
   app.post('/api/ai/analyze-certificate', async (req: Request, res: Response) => {
+    let slotAcquired = false;
     try {
       if (!ai) {
         return res.status(503).json({
@@ -765,11 +811,67 @@ export async function createApp(options: CreateAppOptions = {}) {
       const expectedVesselRegNumber = String(req.body?.expectedVesselRegNumber || '').trim().slice(0, 80);
       const documentCategory = String(req.body?.documentCategory || '').trim().slice(0, 80);
 
+      const cacheKey = crypto
+        .createHash('sha256')
+        .update(`${mode}|${mimeType}|${expectedFullName}|${expectedVesselName}|${expectedVesselRegNumber}|`)
+        .update(cleanBase64)
+        .digest('hex');
+
+      const cached = certAnalysisCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return res.json({ success: true, verification: cached.verification });
+      }
+
+      const now = Date.now();
+      if (now < upstreamCertAiCooldownUntil) {
+        const retryAfterSeconds = Math.max(5, Math.ceil((upstreamCertAiCooldownUntil - now) / 1000));
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+        return res.status(429).json({
+          success: false,
+          error: 'AI_RATE_LIMITED',
+          retryAfterSeconds,
+          message: `Hệ thống AI tạm thời đạt giới hạn lượt gọi. Vui lòng thử lại sau ${retryAfterSeconds} giây.`,
+        });
+      }
+
+      await acquireCertAiSlot();
+      slotAcquired = true;
+
+      // Re-check cache & cooldown after waiting in queue
+      const cachedAfterWait = certAnalysisCache.get(cacheKey);
+      if (cachedAfterWait && cachedAfterWait.expiresAt > Date.now()) {
+        return res.json({ success: true, verification: cachedAfterWait.verification });
+      }
+      if (Date.now() < upstreamCertAiCooldownUntil) {
+        const retryAfterSeconds = Math.max(
+          5,
+          Math.ceil((upstreamCertAiCooldownUntil - Date.now()) / 1000)
+        );
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+        return res.status(429).json({
+          success: false,
+          error: 'AI_RATE_LIMITED',
+          retryAfterSeconds,
+          message: `Hệ thống AI tạm thời đạt giới hạn lượt gọi. Vui lòng thử lại sau ${retryAfterSeconds} giây.`,
+        });
+      }
+
       const inlinePart = {
         inlineData: {
           mimeType,
           data: cleanBase64,
         },
+      };
+
+      const storeInCertCache = (verification: Record<string, unknown>) => {
+        if (certAnalysisCache.size >= MAX_CERT_CACHE_ENTRIES) {
+          const oldestKey = certAnalysisCache.keys().next().value;
+          if (oldestKey) certAnalysisCache.delete(oldestKey);
+        }
+        certAnalysisCache.set(cacheKey, {
+          verification,
+          expiresAt: Date.now() + CERT_CACHE_TTL_MS,
+        });
       };
 
       if (mode === 'CREW_CERTIFICATE') {
@@ -794,6 +896,7 @@ export async function createApp(options: CreateAppOptions = {}) {
           model: 'gemini-4-hydrogen',
           contents: { parts: [inlinePart, { text: prompt }] },
           config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -817,7 +920,7 @@ export async function createApp(options: CreateAppOptions = {}) {
           },
         });
 
-        const parsed = JSON.parse((response.text || '{}').trim()) as Record<string, any>;
+        const parsed = parseGeminiJsonObject(response.text);
         const extractedHolderName = String(parsed.holderName || '').trim();
         const extractedCertNumber = String(parsed.certNumber || '').trim();
         const extractedIssueDate = normalizeExtractedIsoDate(parsed.issueDate);
@@ -837,26 +940,26 @@ export async function createApp(options: CreateAppOptions = {}) {
         const confidence: 'HIGH' | 'MEDIUM' | 'LOW' =
           confidenceRaw === 'HIGH' || confidenceRaw === 'LOW' ? confidenceRaw : 'MEDIUM';
 
-        return res.json({
-          success: true,
-          verification: {
-            mode: 'CREW_CERTIFICATE',
-            checkedAt: new Date().toISOString(),
-            model: 'gemini-4-hydrogen',
-            confidence,
-            expectedName: expectedFullName,
-            extractedHolderName,
-            extractedPositionTitle: String(parsed.positionTitle || '').trim(),
-            nameMatchStatus: deterministicMatch.status,
-            comparisonNote: deterministicMatch.note,
-            extractedCertNumber,
-            extractedIssueDate,
-            extractedExpireDate,
-            isIndefinite,
-            validityText,
-            summary: String(parsed.summary || '').trim() || deterministicMatch.note,
-          },
-        });
+        const verification = {
+          mode: 'CREW_CERTIFICATE',
+          checkedAt: new Date().toISOString(),
+          model: 'gemini-4-hydrogen',
+          confidence,
+          expectedName: expectedFullName,
+          extractedHolderName,
+          extractedPositionTitle: String(parsed.positionTitle || '').trim(),
+          nameMatchStatus: deterministicMatch.status,
+          comparisonNote: deterministicMatch.note,
+          extractedCertNumber,
+          extractedIssueDate,
+          extractedExpireDate,
+          isIndefinite,
+          validityText,
+          summary: String(parsed.summary || '').trim() || deterministicMatch.note,
+        };
+        storeInCertCache(verification);
+
+        return res.json({ success: true, verification });
       }
 
       // Chế độ đọc giấy tờ phương tiện / biên lai / bảo hiểm ở Bước 5
@@ -881,6 +984,7 @@ export async function createApp(options: CreateAppOptions = {}) {
         model: 'gemini-4-hydrogen',
         contents: { parts: [inlinePart, { text: vesselPrompt }] },
         config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -900,7 +1004,7 @@ export async function createApp(options: CreateAppOptions = {}) {
         },
       });
 
-      const parsed = JSON.parse((response.text || '{}').trim()) as Record<string, any>;
+      const parsed = parseGeminiJsonObject(response.text);
       const extractedVesselName = String(parsed.vesselName || '').trim();
       const extractedVesselRegNumber = String(parsed.vesselRegNumber || '').trim();
       const extractedCertNumber = String(parsed.certNumber || '').trim();
@@ -926,42 +1030,58 @@ export async function createApp(options: CreateAppOptions = {}) {
       const confidence: 'HIGH' | 'MEDIUM' | 'LOW' =
         confidenceRaw === 'HIGH' || confidenceRaw === 'LOW' ? confidenceRaw : 'MEDIUM';
 
-      return res.json({
-        success: true,
-        verification: {
-          mode: 'VESSEL_DOCUMENT',
-          checkedAt: new Date().toISOString(),
-          model: 'gemini-4-hydrogen',
-          confidence,
-          expectedName: [expectedVesselName, expectedVesselRegNumber].filter(Boolean).join(' — '),
-          extractedDocumentTitle: String(parsed.documentTitle || '').trim(),
-          extractedVesselName,
-          extractedVesselRegNumber,
-          nameMatchStatus: vesselMatch.status,
-          comparisonNote: vesselMatch.note,
-          extractedCertNumber,
-          extractedIssueDate,
-          extractedExpireDate,
-          isIndefinite,
-          validityText,
-          summary: String(parsed.summary || '').trim() || vesselMatch.note,
-        },
-      });
+      const verification = {
+        mode: 'VESSEL_DOCUMENT',
+        checkedAt: new Date().toISOString(),
+        model: 'gemini-4-hydrogen',
+        confidence,
+        expectedName: [expectedVesselName, expectedVesselRegNumber].filter(Boolean).join(' — '),
+        extractedDocumentTitle: String(parsed.documentTitle || '').trim(),
+        extractedVesselName,
+        extractedVesselRegNumber,
+        nameMatchStatus: vesselMatch.status,
+        comparisonNote: vesselMatch.note,
+        extractedCertNumber,
+        extractedIssueDate,
+        extractedExpireDate,
+        isIndefinite,
+        validityText,
+        summary: String(parsed.summary || '').trim() || vesselMatch.note,
+      };
+      storeInCertCache(verification);
+
+      return res.json({ success: true, verification });
     } catch (err: any) {
       const rawMsg = String(err?.message || err || '');
+      const statusCode = Number(err?.status || err?.code || 0);
       console.error('Lỗi AI phân tích giấy chứng nhận (/api/ai/analyze-certificate):', rawMsg);
-      const isKeyErr = /API_KEY_INVALID|PERMISSION_DENIED|403/i.test(rawMsg);
-      const isQuotaErr = /RESOURCE_EXHAUSTED|429/i.test(rawMsg);
+      const isKeyErr = statusCode === 403 || /API_KEY_INVALID|PERMISSION_DENIED|403/i.test(rawMsg);
+      const isQuotaErr =
+        statusCode === 429 ||
+        /RESOURCE_EXHAUSTED|TOO_MANY_REQUESTS|QUOTA|RATE_LIMIT|429/i.test(rawMsg);
+      if (isQuotaErr) {
+        const retryAfterSeconds = 45;
+        upstreamCertAiCooldownUntil = Date.now() + retryAfterSeconds * 1000;
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+        return res.status(429).json({
+          success: false,
+          error: 'AI_RATE_LIMITED',
+          retryAfterSeconds,
+          message: `Hệ thống AI tạm thời đạt giới hạn lượt gọi (429). Vui lòng thử lại sau ${retryAfterSeconds} giây.`,
+        });
+      }
       const friendlyMsg = isKeyErr
         ? 'Khóa GEMINI_API_KEY trên máy chủ không hợp lệ hoặc bị từ chối quyền truy cập. Vui lòng kiểm tra trong Settings > Secrets.'
-        : isQuotaErr
-        ? 'Hệ thống AI tạm thời đạt giới hạn lượt gọi (429). Vui lòng thử lại sau ít phút.'
         : 'AI chưa thể phân tích tệp giấy chứng nhận này. Vui lòng kiểm tra chất lượng ảnh/PDF và thử lại.';
-      return res.status(isQuotaErr ? 429 : 500).json({
+      return res.status(isKeyErr ? 503 : 500).json({
         success: false,
         error: 'AI_ANALYSIS_FAILED',
         message: friendlyMsg,
       });
+    } finally {
+      if (slotAcquired) {
+        releaseCertAiSlot();
+      }
     }
   });
 

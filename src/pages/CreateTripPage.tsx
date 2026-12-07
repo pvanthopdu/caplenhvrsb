@@ -1534,7 +1534,14 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   };
 
   const hasAnalyzableDocFile = (doc?: UploadedDocument): boolean => {
-    return Boolean(doc && (doc.storageKey || doc.previewUrl || doc.serverUrl));
+    if (!doc) return false;
+    const hasLocalSource = Boolean(
+      doc.storageKey || (doc.previewUrl && doc.previewUrl.startsWith('data:'))
+    );
+    const hasReachableServerSource = Boolean(
+      doc.serverUrl && !fileStorageService.isServerUrlKnownMissing(doc.serverUrl)
+    );
+    return hasLocalSource || hasReachableServerSource;
   };
 
   const getLiveCrewAiEvaluation = (
@@ -1611,6 +1618,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         document: targetDoc,
         expectedFullName: tripCrew?.fullName || '',
         expectedPositionTitle: tripCrew?.positionTitle || '',
+        skipAuditLog: Boolean(options?.silentToast),
       });
 
       const resolvedExpire =
@@ -1717,6 +1725,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         expectedVesselName: selectedVessel?.name || '',
         expectedVesselRegNumber: selectedVessel?.regNumber || '',
         documentCategory: doc.categoryName,
+        skipAuditLog: Boolean(options?.silentToast),
       });
 
       const nextValidUntil = verification.isIndefinite
@@ -1737,19 +1746,26 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         )
       );
 
-      // Tự động cập nhật thời hạn vào hồ sơ phương tiện nếu tên/số ĐK không lệch
+      // Tự động cập nhật thời hạn vào hồ sơ phương tiện nếu thực sự thay đổi và tên/số ĐK không lệch
       if (
         selectedVessel &&
         verification.extractedExpireDate &&
         verification.nameMatchStatus !== 'MISMATCH'
       ) {
-        if (doc.category === 'TECH_SAFETY_CERT') {
+        if (
+          doc.category === 'TECH_SAFETY_CERT' &&
+          (selectedVessel.registryExpireDate !== verification.extractedExpireDate ||
+            selectedVessel.techSafetyExpireDate !== verification.extractedExpireDate)
+        ) {
           repository.saveVessel({
             ...selectedVessel,
             registryExpireDate: verification.extractedExpireDate,
             techSafetyExpireDate: verification.extractedExpireDate,
           });
-        } else if (doc.category === 'CIVIL_INSURANCE') {
+        } else if (
+          doc.category === 'CIVIL_INSURANCE' &&
+          selectedVessel.civilInsuranceExpireDate !== verification.extractedExpireDate
+        ) {
           repository.saveVessel({
             ...selectedVessel,
             civilInsuranceExpireDate: verification.extractedExpireDate,
@@ -1784,9 +1800,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     if (currentStep !== 2 && currentStep !== 5) return;
     let cancelled = false;
 
+    const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
     const runAutoExtraction = async () => {
       for (let i = 0; i < crewMembers.length; i += 1) {
-        if (cancelled) return;
+        if (cancelled || GeminiService.isCertificateAiCoolingDown()) return;
         const cm = crewMembers[i];
         const doc = resolveCrewCertDoc(cm, crewCertChecks[i]);
         if (!doc || doc.aiVerification || !hasAnalyzableDocFile(doc)) continue;
@@ -1794,11 +1812,13 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         if (autoScannedAiKeysRef.current.has(scanKey)) continue;
         autoScannedAiKeysRef.current.add(scanKey);
         await analyzeCrewCertificateWithAi(cm.crewId, { docOverride: doc, silentToast: true });
+        if (cancelled || GeminiService.isCertificateAiCoolingDown()) return;
+        await sleep(800);
       }
 
       if (currentStep === 5) {
         for (const doc of uploadedDocuments) {
-          if (cancelled) return;
+          if (cancelled || GeminiService.isCertificateAiCoolingDown()) return;
           if (doc.category === 'CREW_CERTIFICATE' || doc.aiVerification || !hasAnalyzableDocFile(doc)) {
             continue;
           }
@@ -1806,6 +1826,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           if (autoScannedAiKeysRef.current.has(scanKey)) continue;
           autoScannedAiKeysRef.current.add(scanKey);
           await analyzeVesselDocumentWithAi(doc, { silentToast: true });
+          if (cancelled || GeminiService.isCertificateAiCoolingDown()) return;
+          await sleep(800);
         }
       }
     };
@@ -1877,6 +1899,10 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       validUntil: effectiveExpire ? formatDate(effectiveExpire) : undefined,
       note: noteText,
     };
+
+    // Đánh dấu scanKey trước khi cập nhật state để tránh useEffect chạy trùng lượt AI thứ 2
+    const uploadScanKey = `CREW:${crewId}:${newDoc.id}:${newDoc.storageKey || newDoc.serverUrl || newDoc.fileName}`;
+    autoScannedAiKeysRef.current.add(uploadScanKey);
 
     const nextUploaded = [
       ...uploadedDocuments.filter((d) => !(d.category === 'CREW_CERTIFICATE' && d.crewId === crewId)),
@@ -2045,6 +2071,10 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         reusableSource: 'MANUAL',
         note: docNoteInput.trim() || undefined,
       };
+
+      // Đánh dấu scanKey trước khi cập nhật state để tránh useEffect chạy trùng lượt AI thứ 2
+      const uploadScanKey = `DOC:${newDoc.id}:${newDoc.storageKey || newDoc.serverUrl || newDoc.fileName}`;
+      autoScannedAiKeysRef.current.add(uploadScanKey);
 
       setUploadedDocuments((prev) => {
         if (targetCategory === 'REGISTRATION_CERT' || targetCategory === 'TECH_SAFETY_CERT' || targetCategory === 'CIVIL_INSURANCE') {

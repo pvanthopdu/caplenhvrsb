@@ -103,13 +103,39 @@ SHARED_BUCKETS.forEach((b) => {
 });
 
 const SCHEMA_VERSION = 3;
-const WRITE_DEBOUNCE_MS = 1000;
-const MAX_INLINE_DATA_URL_CHARS = 120_000;
-const MAX_QR_IMAGE_CHARS = 240_000;
-const MAX_BUCKET_JSON_CHARS = 900_000;
-const MAX_AUDIT_LOGS_SYNCED = 250;
-const MAX_NOTIFICATIONS_SYNCED = 150;
-const MAX_BP_ACCESS_LOGS_SYNCED = 250;
+const BUCKET_WRITE_DEBOUNCE_MS: Record<SharedStateBucketId, number> = {
+  trips: 2500,
+  catalog: 3500,
+  operations: 4000,
+  config: 2500,
+  bp_records: 3000,
+  kpi: 8000,
+  audit_logs: 15_000,
+};
+// Firestore Enterprise bills 1 write unit per 1 KiB of max(old, new) doc size.
+// Stripping inline base64 previews from shared_state docs reduces payload sizes by ~95%+;
+// full images/PDFs stay in IndexedDB (storageKey), server archive (serverUrl), and /issued_permits.
+const MAX_QR_IMAGE_CHARS = 28_000;
+const MAX_BUCKET_JSON_CHARS = 250_000;
+const MAX_AUDIT_LOGS_SYNCED = 80;
+const MAX_NOTIFICATIONS_SYNCED = 60;
+const MAX_BP_ACCESS_LOGS_SYNCED = 80;
+const QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
+
+function isQuotaExhaustedError(error: unknown): boolean {
+  const errObj = error as { code?: unknown; message?: unknown } | null;
+  const code = typeof errObj?.code === 'string' ? errObj.code.toLowerCase() : '';
+  const msg =
+    error instanceof Error
+      ? error.message
+      : typeof errObj?.message === 'string'
+      ? errObj.message
+      : String(error || '');
+  return (
+    code === 'resource-exhausted' ||
+    /resource-exhausted|quota\s+(limit\s+)?exceeded|free daily write units/i.test(msg)
+  );
+}
 
 function computePayloadDigest(payload: Record<string, unknown>): string {
   try {
@@ -161,10 +187,12 @@ function sanitizeForFirestore(value: unknown, keyName = ''): unknown {
   }
   if (typeof value === 'boolean') return value;
   if (typeof value === 'string') {
-    const maxLen =
-      keyName === 'paymentQrImageUrl' ? MAX_QR_IMAGE_CHARS : MAX_INLINE_DATA_URL_CHARS;
-    if (value.startsWith('data:') && value.length > maxLen) {
-      // Omit oversized base64 previews from Firestore doc (files remain on serverUrl / IndexedDB)
+    if (value.startsWith('data:')) {
+      // Only allow small payment QR images in config; strip all other inline base64 blobs
+      // so Firestore docs stay compact (few KiB instead of hundreds of KiB per write).
+      if (keyName === 'paymentQrImageUrl' && value.length <= MAX_QR_IMAGE_CHARS) {
+        return value;
+      }
       return '';
     }
     return value;
@@ -208,6 +236,29 @@ class FirestoreSyncService {
   private writeCounter = 0;
   private tabPrefix = `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   private flushListenerAttached = false;
+  private quotaPausedUntil = 0;
+  private quotaWarningLogged = false;
+
+  public isQuotaPaused(): boolean {
+    return Date.now() < this.quotaPausedUntil;
+  }
+
+  public getQuotaPauseRemainingMs(): number {
+    return Math.max(0, this.quotaPausedUntil - Date.now());
+  }
+
+  private tripQuotaCircuitBreaker(): void {
+    const wasAlreadyPaused = this.isQuotaPaused();
+    this.quotaPausedUntil = Date.now() + QUOTA_COOLDOWN_MS;
+    this.pendingWriteTimers.forEach((timerId) => window.clearTimeout(timerId));
+    this.pendingWriteTimers.clear();
+    if (!wasAlreadyPaused || !this.quotaWarningLogged) {
+      this.quotaWarningLogged = true;
+      console.warn(
+        '[FirestoreSync] Hạn mức ghi Firestore hàng ngày đã tạm hết (resource-exhausted). Tạm dừng đồng bộ ghi đám mây trong 10 phút; dữ liệu vẫn được lưu an toàn cục bộ và trên máy chủ.'
+      );
+    }
+  }
 
   private readonly handleFlushOnHide = (): void => {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') return;
@@ -233,7 +284,7 @@ class FirestoreSyncService {
   }
 
   private flushPendingWrites(): void {
-    if (this.pendingWriteTimers.size === 0) return;
+    if (this.pendingWriteTimers.size === 0 || this.isQuotaPaused()) return;
     const dueBuckets = Array.from(this.pendingWriteTimers.keys());
     for (const bucketId of dueBuckets) {
       const timerId = this.pendingWriteTimers.get(bucketId);
@@ -246,6 +297,7 @@ class FirestoreSyncService {
   }
 
   private canWriteBucket(bucketId: SharedStateBucketId): boolean {
+    if (this.isQuotaPaused()) return false;
     if (!this.activeUid || !this.activeEmail || !this.activeRole) return false;
     if (this.activeRole === 'UNASSIGNED') return false;
     if (bucketId === 'config') {
@@ -422,7 +474,11 @@ class FirestoreSyncService {
       this.bucketRevisionMap.set(bucketId, updateFields.revision);
       this.lastSyncedDigestMap.set(bucketId, digest);
     } catch (error) {
-      logStructuredFirestoreError(error, OperationType.WRITE, docPath);
+      if (isQuotaExhaustedError(error)) {
+        this.tripQuotaCircuitBreaker();
+      } else {
+        logStructuredFirestoreError(error, OperationType.WRITE, docPath);
+      }
     } finally {
       this.inFlightPushes.delete(bucketId);
     }
@@ -441,10 +497,11 @@ class FirestoreSyncService {
       window.clearTimeout(existingTimer);
     }
 
+    const debounceMs = BUCKET_WRITE_DEBOUNCE_MS[bucketId] ?? 3000;
     const timerId = window.setTimeout(() => {
       this.pendingWriteTimers.delete(bucketId);
       void this.pushBucketToFirestore(bucketId);
-    }, WRITE_DEBOUNCE_MS);
+    }, debounceMs);
 
     this.pendingWriteTimers.set(bucketId, timerId);
   }
@@ -473,6 +530,8 @@ class FirestoreSyncService {
 
     this.stop();
 
+    this.quotaPausedUntil = 0;
+    this.quotaWarningLogged = false;
     this.activeUid = uid;
     this.activeEmail = email;
     this.activeRole = profile.role;
@@ -565,7 +624,11 @@ class FirestoreSyncService {
           }
         },
         (error) => {
-          logStructuredFirestoreError(error, OperationType.GET, docPath);
+          if (isQuotaExhaustedError(error)) {
+            this.tripQuotaCircuitBreaker();
+          } else {
+            logStructuredFirestoreError(error, OperationType.GET, docPath);
+          }
         }
       );
 
@@ -585,6 +648,8 @@ class FirestoreSyncService {
   }
 
   public async forcePushAllWritableBuckets(): Promise<void> {
+    this.quotaPausedUntil = 0;
+    this.quotaWarningLogged = false;
     for (const bucket of SHARED_BUCKETS) {
       if (this.canWriteBucket(bucket.id)) {
         await this.pushBucketToFirestore(bucket.id, true);

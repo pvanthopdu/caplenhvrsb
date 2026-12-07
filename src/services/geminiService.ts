@@ -479,6 +479,12 @@ export class GeminiService {
     }
   }
 
+  private static certificateAiCooldownUntil = 0;
+
+  public static isCertificateAiCoolingDown(): boolean {
+    return Date.now() < this.certificateAiCooldownUntil;
+  }
+
   /**
    * (c) Đọc ảnh / PDF giấy chứng nhận thuyền viên hoặc giấy tờ phương tiện bằng Gemini AI:
    * - Kiểm tra tên chọn từ danh bạ có khớp với tên in trên giấy chứng nhận hay không
@@ -493,17 +499,36 @@ export class GeminiService {
     expectedVesselName?: string;
     expectedVesselRegNumber?: string;
     documentCategory?: string;
+    skipAuditLog?: boolean;
   }): Promise<AiDocumentVerification> {
-    this.logAiUsage(
-      params.mode === 'CREW_CERTIFICATE'
-        ? 'AI_ĐỐI_CHIẾU_CHỨNG_CHỈ_THUYỀN_VIÊN'
-        : 'AI_BÓC_TÁCH_GIẤY_TỜ_PHƯƠNG_TIỆN'
-    );
+    if (this.isCertificateAiCoolingDown()) {
+      const waitSec = Math.max(
+        5,
+        Math.ceil((this.certificateAiCooldownUntil - Date.now()) / 1000)
+      );
+      const err = new Error(
+        `Hệ thống AI đang tạm nghỉ do đạt giới hạn lượt gọi (429). Vui lòng thử lại sau ${waitSec} giây.`
+      ) as Error & { isRateLimited?: boolean };
+      err.isRateLimited = true;
+      throw err;
+    }
 
     let dataUrl: string | null = null;
     let mimeType = '';
 
-    if (params.file) {
+    // Ưu tiên bản ảnh đã nén gọn trong IndexedDB (storageKey) để giảm dung lượng gửi AI và tránh lỗi 500/TPM
+    if (params.document?.storageKey) {
+      dataUrl = await fileStorageService.resolveFileDataUrl(
+        params.document.storageKey,
+        undefined,
+        undefined
+      );
+      if (dataUrl) {
+        mimeType = params.document.mimeType || '';
+      }
+    }
+
+    if (!dataUrl && params.file) {
       mimeType = params.file.type || '';
       dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -514,7 +539,7 @@ export class GeminiService {
         reader.onerror = () => reject(new Error('Lỗi đọc tệp từ thiết bị.'));
         reader.readAsDataURL(params.file!);
       });
-    } else if (params.document) {
+    } else if (!dataUrl && params.document) {
       mimeType = params.document.mimeType || '';
       dataUrl = await fileStorageService.resolveFileDataUrl(
         params.document.storageKey,
@@ -555,11 +580,34 @@ export class GeminiService {
     }
 
     const payload = await response.json().catch(() => null);
+
+    if (response.status === 429) {
+      const retryAfterSec =
+        Number(payload?.retryAfterSeconds) ||
+        Number(response.headers.get('Retry-After')) ||
+        60;
+      this.certificateAiCooldownUntil = Date.now() + Math.max(15, retryAfterSec) * 1000;
+      const err = new Error(
+        payload?.message ||
+          `Hệ thống AI tạm thời đạt giới hạn lượt gọi (429). Vui lòng thử lại sau ${retryAfterSec} giây.`
+      ) as Error & { isRateLimited?: boolean };
+      err.isRateLimited = true;
+      throw err;
+    }
+
     if (!response.ok || !payload?.success || !payload?.verification) {
       throw new Error(
         payload?.message ||
           payload?.error ||
           `Không thể chạy AI kiểm tra giấy tờ (mã lỗi ${response.status}).`
+      );
+    }
+
+    if (!params.skipAuditLog) {
+      this.logAiUsage(
+        params.mode === 'CREW_CERTIFICATE'
+          ? 'AI_ĐỐI_CHIẾU_CHỨNG_CHỈ_THUYỀN_VIÊN'
+          : 'AI_BÓC_TÁCH_GIẤY_TỜ_PHƯƠNG_TIỆN'
       );
     }
 
