@@ -28,20 +28,19 @@ import {
   resolveDossierStorageRoot,
 } from './server/dossierStorageService.ts';
 import { EmailNotificationService } from './server/emailNotificationService.ts';
-import {
-  BackupScope,
-  SystemBackupService,
-} from './server/systemBackupService.ts';
+import { SystemBackupService } from './server/systemBackupService.ts';
+import type { BackupScope } from './server/systemBackupService.ts';
 import {
   compareCrewCertificateName,
   compareVesselDocumentIdentity,
   normalizeExtractedIsoDate,
 } from './src/utils/certificateNameMatch.ts';
 
-dotenv.config();
-
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+dotenv.config({ path: path.join(__dirname, '.env') });
+dotenv.config();
 
 const SUPER_ADMIN_EMAILS = new Set([
   'hanh.atgtqn@gmail.com',
@@ -125,7 +124,7 @@ function isConfiguredAdminEmail(email: string): boolean {
 }
 
 // Khởi tạo Gemini client trên Server-side
-const apiKey = process.env.GEMINI_API_KEY || '';
+const apiKey = (process.env.GEMINI_API_KEY || '').trim();
 const ai = apiKey
   ? new GoogleGenAI({
       apiKey,
@@ -779,11 +778,20 @@ export async function createApp(options: CreateAppOptions = {}) {
   let activeCertAiJobs = 0;
   const MAX_CONCURRENT_CERT_AI = 2;
   const certAiWaitQueue: Array<() => void> = [];
-  const CERT_AI_MODELS = [
+  const DEFAULT_CERT_AI_MODELS = [
     'gemini-4-hydrogen',
     'gemini-3.1-flash-lite',
+    'gemini-3.1-flash-lite-preview',
+    'gemini-2.5-flash-lite',
     'gemini-2.5-flash',
-  ] as const;
+  ];
+  const ENV_CERT_AI_MODELS = String(process.env.GEMINI_CERT_MODELS || '')
+    .split(/[,;\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const CERT_AI_MODELS: string[] = Array.from(
+    new Set([...ENV_CERT_AI_MODELS, ...DEFAULT_CERT_AI_MODELS])
+  );
   const certModelCooldownUntil = new Map<string, number>();
   const certModelOverloadUntil = new Map<string, number>();
   const certModelNotFoundUntil = new Map<string, number>();
@@ -821,6 +829,16 @@ export async function createApp(options: CreateAppOptions = {}) {
     );
   };
 
+  const isGeminiModelUnsupportedArgError = (err: any): boolean => {
+    const rawMsg = String(err?.message || err || '');
+    const statusCode = Number(err?.status || err?.code || 0);
+    return (
+      statusCode === 400 &&
+      !/API_KEY_INVALID|INVALID_API_KEY/i.test(rawMsg) &&
+      /thinking|model|unsupported|responseSchema|responseMimeType|INVALID_ARGUMENT/i.test(rawMsg)
+    );
+  };
+
   const getAllCertModelsCooldownRemainingSec = (): number => {
     const now = Date.now();
     let minWaitMs = Infinity;
@@ -838,6 +856,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     schemaConfig: Record<string, any> = {}
   ): Promise<{ text: string; modelUsed: string }> => {
     let lastErr: any = null;
+    const attemptSummaries: string[] = [];
     const maxPasses = 3;
 
     for (let pass = 0; pass < maxPasses; pass += 1) {
@@ -877,10 +896,19 @@ export async function createApp(options: CreateAppOptions = {}) {
           return { text: response.text || '', modelUsed: modelName };
         } catch (err: any) {
           lastErr = err;
+          const errCode = Number(err?.status || err?.code || 0) || 'ERR';
+          attemptSummaries.push(`${modelName}:${errCode}`);
           if (isGeminiModelNotFoundError(err)) {
             certModelNotFoundUntil.set(modelName, Date.now() + 30 * 60 * 1000);
             console.warn(
               `[AI] Model ${modelName} không khả dụng trên khóa API hiện tại (404), chuyển sang mô hình dự phòng...`
+            );
+            continue;
+          }
+          if (isGeminiModelUnsupportedArgError(err)) {
+            certModelNotFoundUntil.set(modelName, Date.now() + 10 * 60 * 1000);
+            console.warn(
+              `[AI] Model ${modelName} từ chối tham số yêu cầu (400), chuyển sang mô hình dự phòng...`
             );
             continue;
           }
@@ -891,7 +919,7 @@ export async function createApp(options: CreateAppOptions = {}) {
           }
           if (isGeminiTransientUnavailableError(err)) {
             sawTransientUnavailable = true;
-            certModelOverloadUntil.set(modelName, Date.now() + 15 * 1000);
+            certModelOverloadUntil.set(modelName, Date.now() + 20 * 1000);
             console.warn(
               `[AI] Model ${modelName} đang quá tải tạm thời (503), chuyển sang mô hình dự phòng...`
             );
@@ -909,7 +937,11 @@ export async function createApp(options: CreateAppOptions = {}) {
       break;
     }
 
-    throw lastErr || new Error('AI_TEMPORARILY_UNAVAILABLE');
+    const finalErr: any = lastErr || new Error('AI_TEMPORARILY_UNAVAILABLE');
+    if (finalErr && typeof finalErr === 'object') {
+      finalErr.triedModels = attemptSummaries;
+    }
+    throw finalErr;
   };
 
   const acquireCertAiSlot = async (): Promise<void> => {
@@ -1214,8 +1246,14 @@ export async function createApp(options: CreateAppOptions = {}) {
     } catch (err: any) {
       const rawMsg = String(err?.message || err || '');
       const statusCode = Number(err?.status || err?.code || 0);
-      console.error('Lỗi AI phân tích giấy chứng nhận (/api/ai/analyze-certificate):', rawMsg);
-      const isKeyErr = statusCode === 403 || /API_KEY_INVALID|PERMISSION_DENIED|403/i.test(rawMsg);
+      const triedModels = Array.isArray(err?.triedModels) ? err.triedModels : [];
+      console.error(
+        'Lỗi AI phân tích giấy chứng nhận (/api/ai/analyze-certificate):',
+        rawMsg,
+        triedModels.length > 0 ? `[tried: ${triedModels.join(', ')}]` : ''
+      );
+      const isKeyErr =
+        statusCode === 403 || /API_KEY_INVALID|INVALID_API_KEY|PERMISSION_DENIED|403/i.test(rawMsg);
       const isQuotaErr = isGeminiQuotaError(err);
       const isUnavailableErr = !isKeyErr && isGeminiTransientUnavailableError(err);
       if (isQuotaErr) {
@@ -1225,6 +1263,7 @@ export async function createApp(options: CreateAppOptions = {}) {
           success: false,
           error: 'AI_RATE_LIMITED',
           retryAfterSeconds,
+          triedModels,
           message: `Hệ thống AI tạm thời đạt giới hạn lượt gọi (429). Vui lòng thử lại sau ${retryAfterSeconds} giây.`,
         });
       }
@@ -1235,16 +1274,18 @@ export async function createApp(options: CreateAppOptions = {}) {
           success: false,
           error: 'AI_TEMPORARILY_UNAVAILABLE',
           retryAfterSeconds,
+          triedModels,
           message:
-            'Mô hình AI đang quá tải tạm thời (503). Hệ thống sẽ tự động chờ vài giây và thử lại.',
+            'Các mô hình AI dự phòng đang quá tải tạm thời (503). Hệ thống sẽ tự động chờ vài giây và thử lại.',
         });
       }
       const friendlyMsg = isKeyErr
-        ? 'Khóa GEMINI_API_KEY trên máy chủ không hợp lệ hoặc bị từ chối quyền truy cập. Vui lòng kiểm tra trong Settings > Secrets.'
+        ? 'Khóa GEMINI_API_KEY trên máy chủ không hợp lệ hoặc bị từ chối quyền truy cập. Vui lòng kiểm tra lại GEMINI_API_KEY.'
         : 'AI chưa thể phân tích tệp giấy chứng nhận này. Vui lòng kiểm tra chất lượng ảnh/PDF và thử lại.';
       return res.status(isKeyErr ? 503 : 500).json({
         success: false,
         error: isKeyErr ? 'INVALID_GEMINI_API_KEY' : 'AI_ANALYSIS_FAILED',
+        triedModels,
         message: friendlyMsg,
       });
     } finally {

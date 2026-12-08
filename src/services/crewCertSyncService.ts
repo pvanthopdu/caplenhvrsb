@@ -158,8 +158,16 @@ function findPriorTripCertSubmission(
           (targetName && d.fileName.toLowerCase().includes(targetName.replace(/\s+/g, '_'))))
     );
 
-    if (matchingDoc && !foundDoc) {
-      foundDoc = matchingDoc;
+    if (matchingDoc) {
+      const matchingHasFile = Boolean(
+        matchingDoc.serverUrl || matchingDoc.storageKey || matchingDoc.previewUrl
+      );
+      const foundHasFile = Boolean(
+        foundDoc && (foundDoc.serverUrl || foundDoc.storageKey || foundDoc.previewUrl)
+      );
+      if (!foundDoc || (matchingHasFile && !foundHasFile)) {
+        foundDoc = matchingDoc;
+      }
     }
   }
 
@@ -217,9 +225,17 @@ export function evaluateCrewMemberCertificate(
     isExpiringSoon = diffDays <= 30;
   }
 
+  const catalogDoc = matchedCatalog?.certDocument;
+  const catalogDocHasFile = Boolean(
+    catalogDoc && (catalogDoc.serverUrl || catalogDoc.storageKey || catalogDoc.previewUrl)
+  );
+  const priorDocHasFile = Boolean(
+    prior.doc && (prior.doc.serverUrl || prior.doc.storageKey || prior.doc.previewUrl)
+  );
+
   const hasCatalogAttachment = Boolean(
     catalogCertMatches &&
-      (matchedCatalog?.certDocument?.storageKey || matchedCatalog?.certDocument?.previewUrl || matchedCatalog?.certDocument?.fileName)
+      (catalogDocHasFile || catalogDoc?.fileName)
   );
   const hasPriorTripDoc = Boolean(prior.doc);
   const hasPreviouslySubmitted =
@@ -227,8 +243,8 @@ export function evaluateCrewMemberCertificate(
     (hasCatalogAttachment || hasPriorTripDoc || (Boolean(catalogCertMatches) && prior.hadApprovedOrSubmittedTrip));
 
   const reusableAttachment: CrewCertificateAttachment | undefined =
-    matchedCatalog?.certDocument && catalogCertMatches
-      ? matchedCatalog.certDocument
+    catalogDoc && catalogCertMatches && (catalogDocHasFile || !priorDocHasFile)
+      ? catalogDoc
       : prior.doc
       ? {
           storageKey: prior.doc.storageKey,
@@ -242,6 +258,8 @@ export function evaluateCrewMemberCertificate(
           serverPath: prior.doc.serverPath,
           note: prior.doc.note,
         }
+      : catalogDoc && catalogCertMatches
+      ? catalogDoc
       : undefined;
 
   if (step5Doc && !isExpired) {

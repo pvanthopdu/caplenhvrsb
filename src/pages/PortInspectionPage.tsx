@@ -2818,6 +2818,9 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                                       previewUrl: activeConfig.uploadedDoc!.previewUrl,
                                       storageKey: activeConfig.uploadedDoc!.storageKey,
                                       serverUrl: activeConfig.uploadedDoc!.serverUrl,
+                                      tripNumber: selectedTrip.tripNumber,
+                                      docId: activeConfig.uploadedDoc!.id,
+                                      docCategory: activeConfig.uploadedDoc!.category,
                                     })
                                   }
                                   className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer"
@@ -2980,6 +2983,9 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
                                         previewUrl: certAttachment?.previewUrl,
                                         storageKey: certAttachment?.storageKey,
                                         serverUrl: certAttachment?.serverUrl,
+                                        tripNumber: selectedTrip.tripNumber,
+                                        docId: tripCrewDoc?.id,
+                                        docCategory: 'CREW_CERTIFICATE',
                                         metadata: [
                                           { label: 'Thuyền viên', value: crew.fullName },
                                           { label: 'Số bằng', value: crew.certNumber },

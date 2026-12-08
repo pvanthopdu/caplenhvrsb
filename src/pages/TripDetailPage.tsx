@@ -999,6 +999,8 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
                               type="button"
                               onClick={() =>
                                 setPreviewDoc({
+                                  id: tripCrewDoc?.id,
+                                  category: 'CREW_CERTIFICATE',
                                   categoryName: `Chứng chỉ chuyên môn: ${cm.fullName}`,
                                   badgeText: cm.positionTitle,
                                   fileName: certAttachment?.fileName,
@@ -2038,6 +2040,9 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
         previewUrl={previewDoc?.previewUrl}
         storageKey={previewDoc?.storageKey}
         serverUrl={previewDoc?.serverUrl}
+        tripNumber={trip.tripNumber}
+        docId={previewDoc?.id}
+        docCategory={previewDoc?.category}
         metadata={previewDoc?.metadata}
       />
 

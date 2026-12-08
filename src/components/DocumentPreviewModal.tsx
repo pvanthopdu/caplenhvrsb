@@ -75,6 +75,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
   onUploadFile,
 }) => {
   const [resolvedDataUrl, setResolvedDataUrl] = useState<string | null>(null);
+  const [recoveredFileName, setRecoveredFileName] = useState<string | null>(null);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
@@ -91,6 +92,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     setZoomScale(1);
     setUploadError(null);
     setMissingOnServerError(null);
+    setRecoveredFileName(null);
 
     const loadContent = async () => {
       if (!storageKey && !previewUrl && !serverUrl && !tripNumber) {
@@ -107,6 +109,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
           serverUrl
         );
         let dataUrl = initialRes.dataUrl;
+        let matchedArchiveFileName: string | null = null;
         let isMissingOnServer = initialRes.status === 'NOT_FOUND_ON_SERVER';
 
         if (!dataUrl && tripNumber) {
@@ -114,6 +117,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
             const { dossierArchiveService } = await import('../services/dossierArchiveService');
             const archive = await dossierArchiveService.getDossierArchive(tripNumber);
             const files = archive?.files || [];
+            // manifest.files lưu theo thứ tự mới nhất trước (unshift) -> ưu tiên tệp mới nhất cùng docId / tên / danh mục
             const matched =
               (docId ? files.find((f) => f.docId === docId) : undefined) ||
               (fileName
@@ -124,7 +128,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
                   )
                 : undefined) ||
               (docCategory
-                ? [...files].reverse().find((f) => f.category === docCategory)
+                ? files.find((f) => f.category === docCategory)
                 : undefined);
             if (matched?.downloadUrl) {
               const fallbackRes = await fileStorageService.resolveFileDataUrlDetailed(
@@ -135,6 +139,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
               dataUrl = fallbackRes.dataUrl;
               if (fallbackRes.status === 'OK') {
                 isMissingOnServer = false;
+                matchedArchiveFileName = matched.originalFileName || matched.storedFileName || null;
               } else if (fallbackRes.status === 'NOT_FOUND_ON_SERVER') {
                 isMissingOnServer = true;
               }
@@ -146,6 +151,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
 
         if (!active) return;
         setResolvedDataUrl(dataUrl);
+        setRecoveredFileName(matchedArchiveFileName);
         setMissingOnServerError(!dataUrl && isMissingOnServer ? FILE_NOT_FOUND_ON_SERVER_MESSAGE : null);
 
         const resolvedIsImage = Boolean(dataUrl?.startsWith('data:image/'));
@@ -175,12 +181,13 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
 
   if (!isOpen) return null;
 
+  const effectiveFileName = recoveredFileName || fileName;
   const isImageData = Boolean(resolvedDataUrl?.startsWith('data:image/'));
   const isPdf =
     !isImageData &&
     (fileType === 'PDF' ||
       Boolean(resolvedDataUrl?.startsWith('data:application/pdf')) ||
-      Boolean(fileName?.toLowerCase().endsWith('.pdf')));
+      Boolean(effectiveFileName?.toLowerCase().endsWith('.pdf')));
 
   const displayUrl = isPdf ? blobUrl || resolvedDataUrl : resolvedDataUrl;
 
@@ -202,7 +209,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
   const handleDownload = () => {
     const targetUrl = displayUrl || resolvedDataUrl;
     if (!targetUrl) return;
-    fileStorageService.triggerDownload(targetUrl, fileName || 'chung-chi-thuyen-vien');
+    fileStorageService.triggerDownload(targetUrl, effectiveFileName || 'chung-chi-thuyen-vien');
   };
 
   const handleOpenNewTab = () => {
@@ -242,9 +249,9 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
               )}
             </div>
             <h3 className="text-sm sm:text-base font-extrabold mt-1 truncate">{title}</h3>
-            {fileName && (
+            {effectiveFileName && (
               <p className="text-[11px] text-blue-100 truncate">
-                Tệp: <strong className="text-white">{fileName}</strong>
+                Tệp: <strong className="text-white">{effectiveFileName}</strong>
                 {fileSize ? ` • ${fileSize}` : ''}
                 {uploadedAt ? ` • Tải lên: ${uploadedAt}` : ''}
                 {uploadedByName ? ` • Bởi: ${uploadedByName}` : ''}

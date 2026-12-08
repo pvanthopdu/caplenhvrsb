@@ -512,12 +512,62 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   // ==========================================
   // BƯỚC 5: TẢI LÊN GIẤY TỜ ĐÍNH KÈM (CÓ TÁI SỬ DỤNG GIẤY TỜ DÀI HẠN)
   // ==========================================
-  // Hàm sinh danh mục các giấy tờ dài hạn tái sử dụng được (Đăng ký tàu, An toàn KT/BVMT, và Chứng chỉ chuyên môn của các thuyền viên ĐÃ NỘP TRƯỚC ĐÓ & CÒN HẠN)
+  const hasRealUploadedFile = (doc?: UploadedDocument | null): boolean =>
+    Boolean(
+      doc &&
+        (doc.serverUrl ||
+          doc.storageKey ||
+          (doc.previewUrl && doc.previewUrl.startsWith('data:')))
+    );
+
+  const isPlaceholderVesselDoc = (doc?: UploadedDocument | null): boolean =>
+    Boolean(
+      doc &&
+        !hasRealUploadedFile(doc) &&
+        (doc.id.startsWith('DOC-REG-') || doc.id.startsWith('DOC-SAFE-'))
+    );
+
+  const findLatestRealVesselDocFromHistory = (
+    vesselId: string,
+    category: 'REGISTRATION_CERT' | 'TECH_SAFETY_CERT' | 'CIVIL_INSURANCE'
+  ): UploadedDocument | undefined => {
+    const sortedTrips = [...existingTrips]
+      .filter((t) => t.vesselId === vesselId && t.id !== existingTrip?.id)
+      .sort((a, b) =>
+        (b.submittedAt || b.scheduledDepartureTime || b.createdDate || '').localeCompare(
+          a.submittedAt || a.scheduledDepartureTime || a.createdDate || ''
+        )
+      );
+
+    for (const trip of sortedTrips) {
+      const matched = (trip.uploadedDocuments || []).find(
+        (d) =>
+          d.category === category &&
+          hasRealUploadedFile(d) &&
+          !(d.serverUrl && fileStorageService.isServerUrlKnownMissing(d.serverUrl)) &&
+          d.serverUploadStatus !== 'MISSING_ON_SERVER'
+      );
+      if (matched) {
+        return {
+          ...matched,
+          isRequired: category === 'REGISTRATION_CERT' || category === 'TECH_SAFETY_CERT',
+          isReusable: true,
+          reusableSource: 'VESSEL',
+          serverUploadStatus: undefined,
+          serverUploadError: undefined,
+        };
+      }
+    }
+    return undefined;
+  };
+
+  // Hàm sinh danh mục các giấy tờ dài hạn tái sử dụng được (ưu tiên tuyệt đối tệp thật đã tải lên ở hồ sơ hiện tại hoặc chuyến trước của tàu)
   const buildReusableDocuments = (
     vesselId?: string,
     captainId?: string,
     targetCrewList = crewMembers,
-    currentDocs: UploadedDocument[] = []
+    currentDocs: UploadedDocument[] = [],
+    preserveCurrentVesselDocs = true
   ): UploadedDocument[] => {
     const curVessel = vessels.find((v) => v.id === (vesselId || selectedVesselId)) || vessels[0];
     const safeExpire = curVessel?.registryExpireDate ? formatDate(curVessel.registryExpireDate) : '15/08/2027';
@@ -553,38 +603,82 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       return [...reusableCrewDocs];
     }
 
+    const resolveVesselDoc = (
+      category: 'REGISTRATION_CERT' | 'TECH_SAFETY_CERT',
+      fallbackStub: UploadedDocument
+    ): UploadedDocument => {
+      if (preserveCurrentVesselDocs) {
+        const existingReal = currentDocs.find(
+          (d) =>
+            d.category === category &&
+            (hasRealUploadedFile(d) || !isPlaceholderVesselDoc(d))
+        );
+        if (existingReal) {
+          return existingReal;
+        }
+      }
+      const fromHistory = findLatestRealVesselDocFromHistory(curVessel.id, category);
+      if (fromHistory) {
+        return fromHistory;
+      }
+      if (preserveCurrentVesselDocs) {
+        const existingAny = currentDocs.find((d) => d.category === category);
+        if (existingAny) {
+          return existingAny;
+        }
+      }
+      return fallbackStub;
+    };
+
+    const defaultRegStub: UploadedDocument = {
+      id: `DOC-REG-${curVessel.id}`,
+      category: 'REGISTRATION_CERT',
+      categoryName: 'Giấy đăng ký phương tiện thủy nội địa',
+      fileName: `GCN_Dang_Ky_Tau_${curVessel.name.replace(/\s+/g, '_')}_${curVessel.regNumber}.pdf`,
+      fileType: 'PDF',
+      fileSize: '1.8 MB',
+      uploadedAt: 'Hồ sơ lưu trữ điện tử',
+      isRequired: true,
+      isReusable: true,
+      reusableSource: 'VESSEL',
+      validUntil: 'Hiệu lực lâu dài',
+      note: `Số hiệu: ĐK-QN/${curVessel.regNumber.replace('QNg-', '')}-VR-SB • Cảng đăng ký: Quảng Ngãi • Chủ phương tiện: ${curVessel.ownerName}`,
+    };
+
+    const defaultSafetyStub: UploadedDocument = {
+      id: `DOC-SAFE-${curVessel.id}`,
+      category: 'TECH_SAFETY_CERT',
+      categoryName: 'Giấy CN an toàn kỹ thuật và BVMT',
+      fileName: `GCN_AnToanKyThuat_BVMT_${curVessel.name.replace(/\s+/g, '_')}_VR-SB.pdf`,
+      fileType: 'PDF',
+      fileSize: '2.4 MB',
+      uploadedAt: 'Hồ sơ lưu trữ điện tử',
+      isRequired: true,
+      isReusable: true,
+      reusableSource: 'VESSEL',
+      validUntil: safeExpire,
+      note: `Đăng kiểm VR-SB cấp cho ${curVessel.name} (${curVessel.regNumber}), có hiệu lực đến ngày ${safeExpire}`,
+    };
+
+    const regDocEntry = resolveVesselDoc('REGISTRATION_CERT', defaultRegStub);
+    const safetyDocEntry = resolveVesselDoc('TECH_SAFETY_CERT', defaultSafetyStub);
+
+    const existingInsurance = preserveCurrentVesselDocs
+      ? currentDocs.find((d) => d.category === 'CIVIL_INSURANCE')
+      : undefined;
+    const historyInsurance =
+      !existingInsurance ? findLatestRealVesselDocFromHistory(curVessel.id, 'CIVIL_INSURANCE') : undefined;
+
     return [
-      {
-        id: `DOC-REG-${curVessel.id}`,
-        category: 'REGISTRATION_CERT',
-        categoryName: 'Giấy đăng ký phương tiện thủy nội địa',
-        fileName: `GCN_Dang_Ky_Tau_${curVessel.name.replace(/\s+/g, '_')}_${curVessel.regNumber}.pdf`,
-        fileType: 'PDF',
-        fileSize: '1.8 MB',
-        uploadedAt: 'Hồ sơ lưu trữ điện tử',
-        isRequired: true,
-        isReusable: true,
-        reusableSource: 'VESSEL',
-        validUntil: 'Hiệu lực lâu dài',
-        note: `Số hiệu: ĐK-QN/${curVessel.regNumber.replace('QNg-', '')}-VR-SB • Cảng đăng ký: Quảng Ngãi • Chủ phương tiện: ${curVessel.ownerName}`,
-      },
-      {
-        id: `DOC-SAFE-${curVessel.id}`,
-        category: 'TECH_SAFETY_CERT',
-        categoryName: 'Giấy CN an toàn kỹ thuật và BVMT',
-        fileName: `GCN_AnToanKyThuat_BVMT_${curVessel.name.replace(/\s+/g, '_')}_VR-SB.pdf`,
-        fileType: 'PDF',
-        fileSize: '2.4 MB',
-        uploadedAt: 'Hồ sơ lưu trữ điện tử',
-        isRequired: true,
-        isReusable: true,
-        reusableSource: 'VESSEL',
-        validUntil: safeExpire,
-        note: `Đăng kiểm VR-SB cấp cho ${curVessel.name} (${curVessel.regNumber}), có hiệu lực đến ngày ${safeExpire}`,
-      },
+      regDocEntry,
+      safetyDocEntry,
+      ...(historyInsurance ? [historyInsurance] : []),
       ...reusableCrewDocs,
     ];
   };
+
+  const prevVesselIdForDocsRef = useRef<string>(selectedVesselId);
+  const manuallyRemovedVesselCatsRef = useRef<Set<string>>(new Set());
 
   const [uploadedDocuments, setUploadedDocuments] = useState<UploadedDocument[]>(() => {
     if (existingTrip?.uploadedDocuments && existingTrip.uploadedDocuments.length > 0) {
@@ -603,8 +697,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     if (!initVessel) {
       return [...initCrewDocs];
     }
+    const historyReg = findLatestRealVesselDocFromHistory(initVessel.id, 'REGISTRATION_CERT');
+    const historySafety = findLatestRealVesselDocFromHistory(initVessel.id, 'TECH_SAFETY_CERT');
+    const historyIns = findLatestRealVesselDocFromHistory(initVessel.id, 'CIVIL_INSURANCE');
     return [
-      {
+      historyReg || {
         id: `DOC-REG-${initVessel.id}`,
         category: 'REGISTRATION_CERT',
         categoryName: 'Giấy đăng ký phương tiện thủy nội địa',
@@ -618,7 +715,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         validUntil: 'Hiệu lực lâu dài',
         note: `Số hiệu: ĐK-QN/${initVessel.regNumber.replace('QNg-', '')}-VR-SB • Cảng đăng ký: Quảng Ngãi • Chủ phương tiện: ${initVessel.ownerName}`,
       },
-      {
+      historySafety || {
         id: `DOC-SAFE-${initVessel.id}`,
         category: 'TECH_SAFETY_CERT',
         categoryName: 'Giấy CN an toàn kỹ thuật và BVMT',
@@ -632,6 +729,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         validUntil: formatDate(initVessel.registryExpireDate),
         note: `Đăng kiểm VR-SB cấp cho ${initVessel.name} (${initVessel.regNumber}), có hiệu lực đến ngày ${formatDate(initVessel.registryExpireDate)}`,
       },
+      ...(historyIns ? [historyIns] : []),
       ...initCrewDocs,
     ];
   });
@@ -791,15 +889,65 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
   useEffect(() => {
     if (!selectedVessel) return;
+    const vesselChanged = prevVesselIdForDocsRef.current !== selectedVessel.id;
+    prevVesselIdForDocsRef.current = selectedVessel.id;
+    if (vesselChanged) {
+      manuallyRemovedVesselCatsRef.current.clear();
+    }
+
     setUploadedDocuments((prevDocs) => {
-      const reusable = buildReusableDocuments(selectedVessel.id, selectedCaptainId, crewMembers, prevDocs);
-      // Giữ lại toàn bộ tệp nộp theo chuyến + tệp CREW_CERTIFICATE mới tải trực tiếp tại Bước 5 (id không bắt đầu bằng DOC-CREW-)
-      const preserved = prevDocs.filter(
-        (d) =>
-          (d.category !== 'REGISTRATION_CERT' && d.category !== 'TECH_SAFETY_CERT' && d.category !== 'CREW_CERTIFICATE') ||
-          (d.category === 'CREW_CERTIFICATE' && !d.id.startsWith('DOC-CREW-'))
+      const reusableRaw = buildReusableDocuments(
+        selectedVessel.id,
+        selectedCaptainId,
+        crewMembers,
+        prevDocs,
+        !vesselChanged
       );
-      return [...reusable, ...preserved];
+      const reusable = !vesselChanged
+        ? reusableRaw.filter((d) => !manuallyRemovedVesselCatsRef.current.has(d.category))
+        : reusableRaw;
+
+      const draftTripNum =
+        existingTrip?.tripNumber || stableNewTripNumberRef.current || '';
+      const activeCrewIdsInPrevOwned = new Set(
+        prevDocs
+          .filter(
+            (d) =>
+              d.category === 'CREW_CERTIFICATE' &&
+              d.crewId &&
+              (!d.id.startsWith('DOC-CREW-') ||
+                (Boolean(d.serverUrl) &&
+                  Boolean(draftTripNum) &&
+                  dossierArchiveService.isServerUrlOwnedByTrip(d.serverUrl, draftTripNum)))
+          )
+          .map((d) => d.crewId!)
+      );
+
+      const dedupedReusable = reusable.filter(
+        (d) => !(d.category === 'CREW_CERTIFICATE' && d.crewId && activeCrewIdsInPrevOwned.has(d.crewId))
+      );
+
+      const hasReusableInsurance = dedupedReusable.some((d) => d.category === 'CIVIL_INSURANCE');
+
+      // Giữ lại toàn bộ tệp nộp theo chuyến + tệp CREW_CERTIFICATE mới tải trực tiếp hoặc đã copy về thư mục hồ sơ hiện tại
+      const preserved = prevDocs.filter((d) => {
+        if (d.category === 'REGISTRATION_CERT' || d.category === 'TECH_SAFETY_CERT') {
+          return false; // Đã được giữ nguyên (nếu có tệp thật) trong dedupedReusable
+        }
+        if (d.category === 'CIVIL_INSURANCE' && hasReusableInsurance) {
+          return false;
+        }
+        if (d.category === 'CREW_CERTIFICATE') {
+          return (
+            !d.id.startsWith('DOC-CREW-') ||
+            (Boolean(d.serverUrl) &&
+              Boolean(draftTripNum) &&
+              dossierArchiveService.isServerUrlOwnedByTrip(d.serverUrl, draftTripNum))
+          );
+        }
+        return true;
+      });
+      return [...dedupedReusable, ...preserved];
     });
   }, [selectedVesselId, selectedCaptainId, crewMembers, crewCatalog]);
 
@@ -2466,6 +2614,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       const uploadScanKey = `DOC:${newDoc.id}:${newDoc.storageKey || newDoc.serverUrl || newDoc.fileName}`;
       autoScannedAiKeysRef.current.add(uploadScanKey);
 
+      manuallyRemovedVesselCatsRef.current.delete(targetCategory);
       setUploadedDocuments((prev) => {
         if (targetCategory === 'REGISTRATION_CERT' || targetCategory === 'TECH_SAFETY_CERT' || targetCategory === 'CIVIL_INSURANCE') {
           return [...prev.filter((d) => d.category !== targetCategory), newDoc];
@@ -2489,6 +2638,13 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   };
 
   const handleRemoveUploadedDoc = (id: string) => {
+    const target = uploadedDocuments.find((d) => d.id === id);
+    if (
+      target &&
+      (target.category === 'REGISTRATION_CERT' || target.category === 'TECH_SAFETY_CERT')
+    ) {
+      manuallyRemovedVesselCatsRef.current.add(target.category);
+    }
     setUploadedDocuments(uploadedDocuments.filter((d) => d.id !== id));
   };
 
@@ -2649,10 +2805,21 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
   // Tự động nạp/dùng lại các giấy tờ dài hạn (Đăng ký phương tiện, An toàn KT/BVMT, Chứng chỉ chuyên môn còn hạn)
   const handleReloadDefaultShipDocs = () => {
-    const reusable = buildReusableDocuments(selectedVesselId, selectedCaptainId, crewMembers, uploadedDocuments);
+    manuallyRemovedVesselCatsRef.current.clear();
+    const reusable = buildReusableDocuments(
+      selectedVesselId,
+      selectedCaptainId,
+      crewMembers,
+      uploadedDocuments,
+      true
+    );
+    const hasReusableInsurance = reusable.some((d) => d.category === 'CIVIL_INSURANCE');
     const preserved = uploadedDocuments.filter(
       (d) =>
-        (d.category !== 'REGISTRATION_CERT' && d.category !== 'TECH_SAFETY_CERT' && d.category !== 'CREW_CERTIFICATE') ||
+        (d.category !== 'REGISTRATION_CERT' &&
+          d.category !== 'TECH_SAFETY_CERT' &&
+          !(d.category === 'CIVIL_INSURANCE' && hasReusableInsurance) &&
+          d.category !== 'CREW_CERTIFICATE') ||
         (d.category === 'CREW_CERTIFICATE' && !d.id.startsWith('DOC-CREW-'))
     );
     // Nếu chưa có biên lai lệ phí chuyến này, tạo biên lai mẫu để hoàn thiện hồ sơ
@@ -2730,6 +2897,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       let failedNames = '';
 
       if (prev.uploadedDocuments && prev.uploadedDocuments.length > 0) {
+        manuallyRemovedVesselCatsRef.current.clear();
         const preparedDocs: UploadedDocument[] = prev.uploadedDocuments.map((doc) => ({
           ...doc,
           serverUploadStatus: undefined,
@@ -4730,10 +4898,17 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                     </td>
                     <td className="py-3 px-3">
                       {regDoc ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                          <CheckCircle2 className="w-3 h-3" />
-                          Đã có (Hợp lệ)
-                        </span>
+                        hasRealUploadedFile(regDoc) ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            <CheckCircle2 className="w-3 h-3" />
+                            Đã có (Hợp lệ)
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
+                            <AlertTriangle className="w-3 h-3" />
+                            Chưa có bản ảnh/PDF
+                          </span>
+                        )
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
                           <AlertTriangle className="w-3 h-3" />
@@ -4752,7 +4927,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               {regDoc.fileName}
                             </span>
                           </div>
-                          <p className="text-[11px] text-slate-500">{regDoc.validUntil || 'Hiệu lực lâu dài'}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {hasRealUploadedFile(regDoc)
+                              ? regDoc.validUntil || 'Hiệu lực lâu dài'
+                              : 'Bản tham chiếu điện tử (chưa tải ảnh/PDF lên máy chủ — bấm Tải ảnh/PDF để lưu bản gốc)'}
+                          </p>
                           {renderVesselDocAiResultBox(regDoc)}
                         </div>
                       ) : (
@@ -4777,14 +4956,18 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               type="button"
                               disabled={uploadingCategory === 'REGISTRATION_CERT'}
                               onClick={() => triggerCategoryDocUpload('REGISTRATION_CERT')}
-                              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                                hasRealUploadedFile(regDoc)
+                                  ? 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                                  : 'bg-amber-600 hover:bg-amber-700 text-white shadow-2xs'
+                              }`}
                             >
                               {uploadingCategory === 'REGISTRATION_CERT' ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : (
                                 <Upload className="w-3.5 h-3.5" />
                               )}
-                              <span>Thay tệp</span>
+                              <span>{hasRealUploadedFile(regDoc) ? 'Thay tệp' : 'Tải ảnh/PDF'}</span>
                             </button>
                             <button
                               type="button"
@@ -4840,10 +5023,15 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           <AlertTriangle className="w-3 h-3" />
                           Hết hạn đăng kiểm
                         </span>
-                      ) : (
+                      ) : hasRealUploadedFile(safetyDoc) ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
                           <CheckCircle2 className="w-3 h-3" />
                           Đã có (Còn hạn)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
+                          <AlertTriangle className="w-3 h-3" />
+                          Chưa có bản ảnh/PDF
                         </span>
                       )}
                     </td>
@@ -4861,7 +5049,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           <p className={`text-[11px] ${isSafetyExpired ? 'text-red-700 font-bold' : 'text-slate-500'}`}>
                             {isSafetyExpired
                               ? `Cảnh báo: Hết hạn đăng kiểm ngày ${formatDate(selectedVessel?.registryExpireDate)} — Cần bổ sung bản gia hạn mới.`
-                              : `Hiệu lực đến: ${safetyDoc.validUntil || formatDate(selectedVessel?.registryExpireDate)}`}
+                              : hasRealUploadedFile(safetyDoc)
+                              ? `Hiệu lực đến: ${safetyDoc.validUntil || formatDate(selectedVessel?.registryExpireDate)}`
+                              : `Hiệu lực đến: ${safetyDoc.validUntil || formatDate(selectedVessel?.registryExpireDate)} • Chưa tải bản ảnh/PDF gốc lên máy chủ`}
                           </p>
                           {renderVesselDocAiResultBox(safetyDoc)}
                         </div>
@@ -4903,14 +5093,18 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               type="button"
                               disabled={uploadingCategory === 'TECH_SAFETY_CERT'}
                               onClick={() => triggerCategoryDocUpload('TECH_SAFETY_CERT')}
-                              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                                hasRealUploadedFile(safetyDoc)
+                                  ? 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                                  : 'bg-amber-600 hover:bg-amber-700 text-white shadow-2xs'
+                              }`}
                             >
                               {uploadingCategory === 'TECH_SAFETY_CERT' ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                               ) : (
                                 <Upload className="w-3.5 h-3.5" />
                               )}
-                              <span>Thay tệp</span>
+                              <span>{hasRealUploadedFile(safetyDoc) ? 'Thay tệp' : 'Tải ảnh/PDF'}</span>
                             </button>
                             <button
                               type="button"
@@ -5961,6 +6155,64 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         previewUrl={previewDocModal?.previewUrl}
         storageKey={previewDocModal?.storageKey}
         serverUrl={previewDocModal?.serverUrl}
+        tripNumber={getActiveDraftTripNumber()}
+        docId={previewDocModal?.id}
+        docCategory={previewDocModal?.category}
+        canUpload={Boolean(previewDocModal)}
+        onUploadFile={async (file) => {
+          if (!previewDocModal) return;
+          if (previewDocModal.category === 'CREW_CERTIFICATE' && previewDocModal.crewId) {
+            await uploadCrewCertificateForMember(previewDocModal.crewId, file);
+            setPreviewDocModal(null);
+            return;
+          }
+          const targetCategory = previewDocModal.category;
+          const saved = await fileStorageService.saveUploadedFile(
+            file,
+            `trip_${targetCategory.toLowerCase()}`
+          );
+          const docId = `DOC-${Date.now()}`;
+          const draftTripNumber = getActiveDraftTripNumber();
+          const srv = await dossierArchiveService.uploadDataUrlToDossier(draftTripNumber, 'giay-to', {
+            fileName: saved.fileName,
+            dataUrlOrBase64: saved.optimizedDataUrl,
+            mimeType: saved.mimeType,
+            category: targetCategory,
+            categoryName: categoryNamesMap[targetCategory],
+            docId,
+            note: previewDocModal.note,
+            uploadedByName: currentUser.fullName,
+          });
+          const updatedDoc: UploadedDocument = {
+            ...previewDocModal,
+            id: docId,
+            fileName: saved.fileName,
+            fileType: saved.fileType,
+            fileSize: saved.fileSize,
+            uploadedAt: saved.uploadedAt,
+            previewUrl: undefined,
+            storageKey: saved.storageKey,
+            serverUrl: srv.downloadUrl,
+            serverPath: srv.relativePath,
+            serverStoredName: srv.storedFileName,
+            serverUploadStatus: 'UPLOADED',
+            serverUploadError: undefined,
+            mimeType: saved.mimeType,
+          };
+          manuallyRemovedVesselCatsRef.current.delete(targetCategory);
+          setUploadedDocuments((prev) => {
+            if (
+              targetCategory === 'REGISTRATION_CERT' ||
+              targetCategory === 'TECH_SAFETY_CERT' ||
+              targetCategory === 'CIVIL_INSURANCE'
+            ) {
+              return [...prev.filter((d) => d.category !== targetCategory), updatedDoc];
+            }
+            return [...prev.filter((d) => d.id !== previewDocModal.id), updatedDoc];
+          });
+          setPreviewDocModal(updatedDoc);
+          void analyzeVesselDocumentWithAi(updatedDoc, { file });
+        }}
         metadata={
           previewDocModal?.validUntil
             ? [{ label: 'Hạn hiệu lực', value: previewDocModal.validUntil }]
