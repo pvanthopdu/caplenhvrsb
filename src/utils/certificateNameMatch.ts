@@ -92,7 +92,7 @@ export function compareCrewCertificateName(
 
   return {
     status: 'MISMATCH',
-    note: `KHÔNG KHỚP TÊN: Trên giấy chứng nhận ghi "${extractedDisplay}", khác với tên chọn từ danh bạ "${expectedDisplay}".`,
+    note: `Cảnh báo chưa khớp tên: AI nhận dạng trên giấy chứng nhận là "${extractedDisplay}", khác với tên chọn từ danh bạ "${expectedDisplay}" (AI có thể nhận dạng chưa chính xác, vui lòng kiểm tra lại).`,
   };
 }
 
@@ -183,6 +183,6 @@ export function compareVesselDocumentIdentity(params: {
 
   return {
     status: 'MISMATCH',
-    note: `KHÔNG KHỚP PHƯƠNG TIỆN: Giấy tờ ghi "${extName || '—'}" (${extReg || '—'}), khác với tàu đang khai "${expName}" (${expReg}).`,
+    note: `Cảnh báo chưa khớp phương tiện: AI nhận dạng trên giấy tờ là "${extName || '—'}" (${extReg || '—'}), khác với tàu đang khai "${expName}" (${expReg}) (AI có thể nhận dạng chưa chính xác, vui lòng kiểm tra lại).`,
   };
 }

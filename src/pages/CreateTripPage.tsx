@@ -172,7 +172,10 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
   // Tiến trình 6 bước (Theo yêu cầu: Bước 1: Thông tin chung, Bước 5: Giấy tờ đính kèm, Bước 6: Nộp hồ sơ)
   const [currentStep, setCurrentStep] = useState<number>(1);
-  const [toastBanner, setToastBanner] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+  const [toastBanner, setToastBanner] = useState<{
+    type: 'success' | 'error' | 'warning' | 'info';
+    message: string;
+  } | null>(null);
   const [pendingCopyTrip, setPendingCopyTrip] = useState<TripRecord | null>(null);
   const [showWithdrawModal, setShowWithdrawModal] = useState<boolean>(false);
   const [withdrawReason, setWithdrawReason] = useState<string>('');
@@ -183,7 +186,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       repository.canDeleteDraftTrip(existingTrip, currentUser)
   );
 
-  const showToast = (type: 'success' | 'error' | 'info', message: string) => {
+  const showToast = (type: 'success' | 'error' | 'warning' | 'info', message: string) => {
     setToastBanner({ type, message });
     setTimeout(() => {
       setToastBanner((prev) => (prev?.message === message ? null : prev));
@@ -1486,11 +1489,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         code: 'AI-TV',
         groupKey: 'THUYEN_VIEN',
         groupTitle: 'II. Kiểm tra thuyền viên',
-        title: 'Đối chiếu AI: Tên danh bạ & Tên trên giấy chứng nhận thuyền viên',
+        title: 'Cảnh báo đối chiếu AI: Tên danh bạ & Tên trên giấy chứng nhận thuyền viên',
         status: 'WARNING',
         severity: 'WARNING',
-        message: `AI phát hiện ${aiCrewMismatches.length} chứng chỉ có tên không khớp với tên chọn từ danh bạ: ${aiCrewMismatches.join('; ')}.`,
-        details: 'Vui lòng mở Bước 2 (Thuyền viên) hoặc Bước 5 (Giấy tờ) để đối chiếu lại đúng tên người được cấp hoặc tải lại giấy chứng nhận đúng người.',
+        message: `Cảnh báo AI: ${aiCrewMismatches.length} chứng chỉ nhận dạng tên chưa khớp với danh bạ: ${aiCrewMismatches.join('; ')}.`,
+        details: 'Lưu ý: AI có thể nhận dạng chưa chính xác do ảnh mờ/nghiêng. Vui lòng kiểm tra lại ở Bước 2 (Thuyền viên) hoặc Bước 5 (Giấy tờ); cảnh báo này không chặn nộp hồ sơ nếu bản gốc đúng.',
         targetStep: 2,
         targetLabel: 'Bước 2',
       });
@@ -1507,11 +1510,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         code: 'AI-GT',
         groupKey: 'GIAY_TO_TAU',
         groupTitle: 'IV. Kiểm tra giấy tờ liên quan đến thuyền',
-        title: 'Đối chiếu AI: Giấy tờ phương tiện với tàu đang khai',
+        title: 'Cảnh báo đối chiếu AI: Giấy tờ phương tiện với tàu đang khai',
         status: 'WARNING',
         severity: 'WARNING',
-        message: `AI phát hiện ${aiVesselMismatches.length} giấy tờ có tên tàu hoặc số đăng ký khác với tàu ${selectedVessel?.name || ''} (${selectedVessel?.regNumber || ''}).`,
-        details: aiVesselMismatches.map((d) => `${d.categoryName}: ${d.aiVerification?.comparisonNote || ''}`).join(' | '),
+        message: `Cảnh báo AI: ${aiVesselMismatches.length} giấy tờ nhận dạng tên tàu hoặc số đăng ký chưa khớp với tàu ${selectedVessel?.name || ''} (${selectedVessel?.regNumber || ''}).`,
+        details: `${aiVesselMismatches.map((d) => `${d.categoryName}: ${d.aiVerification?.comparisonNote || ''}`).join(' | ')} (AI có thể nhận dạng chưa chính xác — vui lòng kiểm tra lại bản gốc.)`,
         targetStep: 5,
         targetLabel: 'Bước 5',
       });
@@ -2042,11 +2045,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         currentUser
       );
 
-      // Chỉ hiển thị thông báo lỗi khi tên trên giấy chứng nhận KHÔNG KHỚP danh bạ
+      // Chỉ hiển thị cảnh báo (không báo lỗi) khi AI nhận dạng tên trên giấy chứng nhận chưa khớp danh bạ
       if (!options?.silentToast && verification.nameMatchStatus === 'MISMATCH') {
         showToast(
-          'error',
-          `Không khớp tên: Giấy chứng nhận ghi "${verification.extractedHolderName}" ≠ Danh bạ "${tripCrew?.fullName || ''}".`
+          'warning',
+          `Cảnh báo AI: Tên nhận dạng trên giấy chứng nhận ("${verification.extractedHolderName}") chưa khớp danh bạ ("${tripCrew?.fullName || ''}"). AI có thể nhận dạng chưa chính xác — vui lòng kiểm tra lại.`
         );
       }
 
@@ -2155,11 +2158,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         setFeeTransactionCode(verification.extractedCertNumber);
       }
 
-      // Chỉ hiển thị thông báo lỗi khi tên/số đăng ký phương tiện KHÔNG KHỚP
+      // Chỉ hiển thị cảnh báo (không báo lỗi) khi AI nhận dạng tên/số đăng ký phương tiện chưa khớp
       if (!options?.silentToast && verification.nameMatchStatus === 'MISMATCH') {
         showToast(
-          'error',
-          `Không khớp phương tiện trên "${doc.categoryName}": ${verification.comparisonNote}`
+          'warning',
+          `Cảnh báo AI trên "${doc.categoryName}": ${verification.comparisonNote}`
         );
       }
 
@@ -2309,8 +2312,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         );
       } else if (mismatchCount > 0) {
         showToast(
-          'error',
-          `Hoàn tất kiểm tra AI ${checkedCount}/${queue.length} giấy tờ: phát hiện ${mismatchCount} giấy tờ không khớp tên/phương tiện. Vui lòng xem cảnh báo đỏ bên dưới.`
+          'warning',
+          `Hoàn tất kiểm tra AI ${checkedCount}/${queue.length} giấy tờ: có ${mismatchCount} cảnh báo nhận dạng chưa khớp tên/phương tiện (AI có thể đọc chưa chính xác — vui lòng xem cảnh báo màu vàng bên dưới).`
         );
       } else {
         showToast(
@@ -2722,7 +2725,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     return null;
   };
 
-  // Hiển thị cảnh báo lỗi máy chủ/404 và lỗi khi AI phát hiện tên trên giấy chứng nhận KHÔNG KHỚP danh bạ
+  // Hiển thị cảnh báo lỗi máy chủ/404 và cảnh báo (không báo lỗi) khi AI nhận dạng tên trên giấy chứng nhận chưa khớp danh bạ
   const renderCrewAiResultBox = (
     cm: { crewId: string; fullName: string },
     linkedDoc?: UploadedDocument
@@ -2739,13 +2742,16 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       <>
         {serverStatusBox}
         {showMismatch && liveEval && (
-          <div className="mt-1.5 px-2.5 py-2 rounded-lg border bg-red-50 border-red-300 text-red-900 text-[11px] space-y-1 leading-snug">
+          <div className="mt-1.5 px-2.5 py-2 rounded-lg border bg-amber-50 border-amber-300 text-amber-950 text-[11px] space-y-1 leading-snug">
             <div className="flex items-start gap-1.5 font-extrabold">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
-              <span>Lỗi: Tên trên giấy chứng nhận KHÔNG KHỚP danh bạ</span>
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600" />
+              <span>Cảnh báo AI: Tên nhận dạng trên giấy chứng nhận chưa khớp danh bạ</span>
             </div>
 
-            <p className="text-[11px] text-red-800">{liveEval.liveNote}</p>
+            <p className="text-[11px] text-amber-900">{liveEval.liveNote}</p>
+            <p className="text-[10.5px] text-amber-800/90 italic">
+              Lưu ý: AI có thể nhận dạng chưa chính xác do chất lượng ảnh/chữ in — vui lòng tự đối chiếu bản gốc.
+            </p>
 
             {liveEval.verification.extractedHolderName && (
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -2757,16 +2763,16 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       liveEval.verification.extractedHolderName!
                     )
                   }
-                  className="px-2 py-1 rounded-md text-[10.5px] font-bold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 cursor-pointer transition"
+                  className="px-2 py-1 rounded-md text-[10.5px] font-bold bg-white hover:bg-amber-100/70 text-amber-950 border border-amber-300 cursor-pointer transition"
                 >
                   Dùng tên trên GCN ({liveEval.verification.extractedHolderName})
                 </button>
                 <button
                   type="button"
                   onClick={() => triggerCrewCertUpload(cm.crewId)}
-                  className="px-2 py-1 rounded-md text-[10.5px] font-bold bg-red-600 hover:bg-red-700 text-white cursor-pointer transition"
+                  className="px-2 py-1 rounded-md text-[10.5px] font-bold bg-amber-600 hover:bg-amber-700 text-white cursor-pointer transition"
                 >
-                  Tải lại GCN đúng người
+                  Tải lại GCN khác
                 </button>
               </div>
             )}
@@ -2776,7 +2782,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     );
   };
 
-  // Hiển thị cảnh báo lỗi máy chủ/404 và lỗi khi AI phát hiện giấy tờ phương tiện KHÔNG KHỚP tên/số ĐK tàu
+  // Hiển thị cảnh báo lỗi máy chủ/404 và cảnh báo (không báo lỗi) khi AI nhận dạng giấy tờ phương tiện chưa khớp tên/số ĐK tàu
   const renderVesselDocAiResultBox = (doc?: UploadedDocument) => {
     const serverStatusBox = renderDocServerStatusBox(
       doc,
@@ -2791,12 +2797,15 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       <>
         {serverStatusBox}
         {showMismatch && ver && (
-          <div className="mt-1.5 px-2.5 py-2 rounded-lg border bg-red-50 border-red-300 text-red-900 text-[11px] space-y-1 leading-snug">
+          <div className="mt-1.5 px-2.5 py-2 rounded-lg border bg-amber-50 border-amber-300 text-amber-950 text-[11px] space-y-1 leading-snug">
             <div className="flex items-start gap-1.5 font-extrabold">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
-              <span>Lỗi: Giấy tờ không khớp tên/số ĐK phương tiện</span>
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600" />
+              <span>Cảnh báo AI: Thông tin nhận dạng trên giấy tờ chưa khớp phương tiện</span>
             </div>
-            <p className="text-[11px] text-red-800">{ver.comparisonNote}</p>
+            <p className="text-[11px] text-amber-900">{ver.comparisonNote}</p>
+            <p className="text-[10.5px] text-amber-800/90 italic">
+              Lưu ý: AI có thể nhận dạng chưa chính xác — vui lòng tự đối chiếu trực tiếp với bản gốc.
+            </p>
           </div>
         )}
       </>
@@ -3285,6 +3294,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           className={`fixed top-20 right-4 left-4 sm:left-auto sm:max-w-md z-50 px-4 py-3 rounded-2xl shadow-xl border flex items-start justify-between gap-2.5 text-xs font-bold animate-in fade-in ${
             toastBanner.type === 'error'
               ? 'bg-red-600 text-white border-red-400'
+              : toastBanner.type === 'warning'
+              ? 'bg-amber-500 text-slate-950 border-amber-300'
               : toastBanner.type === 'success'
               ? 'bg-emerald-700 text-white border-emerald-400'
               : 'bg-[#07244d] text-white border-[#1d4e9e]'
@@ -3294,7 +3305,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           <button
             type="button"
             onClick={() => setToastBanner(null)}
-            className="text-white/80 hover:text-white font-bold px-1 shrink-0 cursor-pointer"
+            className={`${
+              toastBanner.type === 'warning'
+                ? 'text-slate-900/75 hover:text-slate-950'
+                : 'text-white/80 hover:text-white'
+            } font-bold px-1 shrink-0 cursor-pointer`}
           >
             ✕
           </button>
