@@ -286,6 +286,31 @@ export const dossierArchiveService = {
 
     const data = await res.json().catch(() => null);
     if (res.status === 404) {
+      // Nếu máy chủ đang chạy bản cũ chưa có route /copy-file -> dự phòng tải tệp nguồn rồi đẩy sang thư mục mới
+      if (data?.error === 'API_NOT_FOUND') {
+        const fetched = await fileStorageService.resolveFileDataUrlDetailed(
+          undefined,
+          undefined,
+          params.sourceServerUrl
+        );
+        if (fetched.status === 'OK' && fetched.dataUrl && fetched.dataUrl.startsWith('data:')) {
+          const uploaded = await this.uploadDataUrlToDossier(
+            cleanCode,
+            params.targetSubFolder || 'giay-to',
+            {
+              fileName: params.fileName || 'giay-to.jpg',
+              dataUrlOrBase64: fetched.dataUrl,
+              category: params.category,
+              categoryName: params.categoryName,
+              docId: params.docId,
+              note: params.note,
+              uploadedByName: params.uploadedByName,
+              overwriteSameName: params.overwriteSameName ?? false,
+            }
+          );
+          return { file: uploaded };
+        }
+      }
       fileStorageService.markServerUrlMissing(params.sourceServerUrl);
       return {
         file: null,

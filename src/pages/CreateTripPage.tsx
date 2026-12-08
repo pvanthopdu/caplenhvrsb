@@ -1730,6 +1730,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     const draftTripNumber = getActiveDraftTripNumber();
     const pendingCrossTripDocs = uploadedDocuments.filter((d) => {
       if (!d.serverUrl) return false;
+      if (d.serverUploadStatus === 'MISSING_ON_SERVER') return false;
+      if (fileStorageService.isServerUrlKnownMissing(d.serverUrl)) return false;
       if (dossierArchiveService.isServerUrlOwnedByTrip(d.serverUrl, draftTripNumber)) return false;
       const key = `${draftTripNumber}::${d.id}::${d.serverUrl}`;
       return !copiedCrossTripUrlsRef.current.has(key);

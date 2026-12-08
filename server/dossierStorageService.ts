@@ -625,6 +625,59 @@ export class DossierStorageService {
     return entry;
   }
 
+  private async findFallbackSourceFile(
+    sourceDirPath: string,
+    sourceSubFolder: DossierSubFolder,
+    safeSourceFileName: string,
+    searchOtherDossiers: boolean
+  ): Promise<{ filePath: string; storedFileName: string; dirPath: string } | null> {
+    const ext = path.extname(safeSourceFileName).toLowerCase();
+    const stem = ext ? safeSourceFileName.slice(0, safeSourceFileName.length - ext.length) : safeSourceFileName;
+    const altImageExts = ['.jpg', '.jpeg', '.png', '.webp'];
+    const candidateNames = [safeSourceFileName];
+    if (altImageExts.includes(ext)) {
+      for (const altExt of altImageExts) {
+        if (altExt !== ext) candidateNames.push(`${stem}${altExt}`);
+      }
+    }
+
+    // 1. Kiểm tra các phần mở rộng ảnh tương đương trong cùng thư mục (VD: .png đã tối ưu sang .jpg)
+    for (const candidate of candidateNames) {
+      const candidatePath = resolveConfinedPath(sourceDirPath, sourceSubFolder, candidate);
+      if (await fileExists(candidatePath)) {
+        return { filePath: candidatePath, storedFileName: candidate, dirPath: sourceDirPath };
+      }
+    }
+
+    if (!searchOtherDossiers) return null;
+
+    // 2. Nếu tệp nguồn không còn ở thư mục cũ, tìm bản sao cùng tên trong các thư mục hồ sơ khác trên Server
+    const rootEntries = await fs.readdir(this.storageRoot, { withFileTypes: true }).catch(() => []);
+    for (const entry of rootEntries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name.startsWith('_')) continue;
+      let otherDir: string;
+      try {
+        otherDir = resolveConfinedPath(this.storageRoot, entry.name);
+      } catch {
+        continue;
+      }
+      if (otherDir === sourceDirPath) continue;
+      for (const candidate of candidateNames) {
+        let candidatePath: string;
+        try {
+          candidatePath = resolveConfinedPath(otherDir, sourceSubFolder, candidate);
+        } catch {
+          continue;
+        }
+        if (await fileExists(candidatePath)) {
+          return { filePath: candidatePath, storedFileName: candidate, dirPath: otherDir };
+        }
+      }
+    }
+
+    return null;
+  }
+
   public async readDossierFile(
     rawTripNumber: string,
     rawSubFolder: string,
@@ -637,27 +690,33 @@ export class DossierStorageService {
     isInlineSafe: boolean;
   } | null> {
     const subFolder = sanitizeSubFolder(rawSubFolder);
-    const { folderName, dirPath } = this.getDossierDir(rawTripNumber);
+    const { dirPath } = this.getDossierDir(rawTripNumber);
     const safeFileName = sanitizeStoredFileName(rawFileName);
-    const filePath = resolveConfinedPath(dirPath, subFolder, safeFileName);
+    let filePath = resolveConfinedPath(dirPath, subFolder, safeFileName);
+    let resolvedFileName = safeFileName;
 
     if (!(await fileExists(filePath))) {
-      return null;
+      const recovered = await this.findFallbackSourceFile(dirPath, subFolder, safeFileName, false);
+      if (!recovered) {
+        return null;
+      }
+      filePath = recovered.filePath;
+      resolvedFileName = recovered.storedFileName;
     }
 
-    const { mimeType, isInlineSafe } = validateUploadExtensionAndMime(safeFileName);
+    const { mimeType, isInlineSafe } = validateUploadExtensionAndMime(resolvedFileName);
     const buffer = await fs.readFile(filePath);
     const manifest = await readJsonSafe<DossierManifest>(
       resolveConfinedPath(dirPath, 'manifest.json')
     );
     const manifestEntry = manifest?.files.find(
-      (f) => f.subFolder === subFolder && f.storedFileName === safeFileName
+      (f) => f.subFolder === subFolder && f.storedFileName === resolvedFileName
     );
 
     return {
       buffer,
-      storedFileName: safeFileName,
-      originalFileName: manifestEntry?.originalFileName || safeFileName,
+      storedFileName: resolvedFileName,
+      originalFileName: manifestEntry?.originalFileName || resolvedFileName,
       mimeType: manifestEntry?.mimeType || mimeType,
       isInlineSafe,
     };
@@ -703,12 +762,24 @@ export class DossierStorageService {
 
     const sourceSubFolder = sanitizeSubFolder(srcSub);
     const targetSubFolder = sanitizeSubFolder(params.targetSubFolder || sourceSubFolder);
-    const { folderName: sourceFolderName, dirPath: sourceDirPath } = this.getDossierDir(srcTrip);
-    const safeSourceFileName = sanitizeStoredFileName(srcFile);
-    const sourceFilePath = resolveConfinedPath(sourceDirPath, sourceSubFolder, safeSourceFileName);
+    const { folderName: sourceFolderName, dirPath: initialSourceDirPath } = this.getDossierDir(srcTrip);
+    let sourceDirPath = initialSourceDirPath;
+    let safeSourceFileName = sanitizeStoredFileName(srcFile);
+    let sourceFilePath = resolveConfinedPath(sourceDirPath, sourceSubFolder, safeSourceFileName);
 
     if (!(await fileExists(sourceFilePath))) {
-      return null;
+      const recovered = await this.findFallbackSourceFile(
+        sourceDirPath,
+        sourceSubFolder,
+        safeSourceFileName,
+        true
+      );
+      if (!recovered) {
+        return null;
+      }
+      sourceFilePath = recovered.filePath;
+      safeSourceFileName = recovered.storedFileName;
+      sourceDirPath = recovered.dirPath;
     }
 
     // Xác minh không vượt ra ngoài storageRoot (chống symlink) và kiểm tra giới hạn dung lượng

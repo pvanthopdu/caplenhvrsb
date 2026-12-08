@@ -779,9 +779,14 @@ export async function createApp(options: CreateAppOptions = {}) {
   let activeCertAiJobs = 0;
   const MAX_CONCURRENT_CERT_AI = 2;
   const certAiWaitQueue: Array<() => void> = [];
-  const CERT_AI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+  const CERT_AI_MODELS = [
+    'gemini-4-hydrogen',
+    'gemini-3.1-flash-lite',
+    'gemini-2.5-flash',
+  ] as const;
   const certModelCooldownUntil = new Map<string, number>();
   const certModelOverloadUntil = new Map<string, number>();
+  const certModelNotFoundUntil = new Map<string, number>();
 
   const isGeminiQuotaError = (err: any): boolean => {
     const rawMsg = String(err?.message || err || '');
@@ -789,6 +794,17 @@ export async function createApp(options: CreateAppOptions = {}) {
     return (
       statusCode === 429 ||
       /RESOURCE_EXHAUSTED|TOO_MANY_REQUESTS|QUOTA|RATE_LIMIT|429/i.test(rawMsg)
+    );
+  };
+
+  const isGeminiModelNotFoundError = (err: any): boolean => {
+    const rawMsg = String(err?.message || err || '');
+    const statusCode = Number(err?.status || err?.code || 0);
+    return (
+      statusCode === 404 ||
+      /NOT_FOUND|MODEL.*NOT\s+FOUND|IS\s+NOT\s+FOUND\s+FOR\s+API\s+VERSION|"code"\s*:\s*404/i.test(
+        rawMsg
+      )
     );
   };
 
@@ -809,6 +825,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     const now = Date.now();
     let minWaitMs = Infinity;
     for (const modelName of CERT_AI_MODELS) {
+      if ((certModelNotFoundUntil.get(modelName) || 0) > now) continue;
       const until = certModelCooldownUntil.get(modelName) || 0;
       if (until <= now) return 0;
       minWaitMs = Math.min(minWaitMs, until - now);
@@ -821,14 +838,18 @@ export async function createApp(options: CreateAppOptions = {}) {
     schemaConfig: Record<string, any> = {}
   ): Promise<{ text: string; modelUsed: string }> => {
     let lastErr: any = null;
-    const maxPasses = 2;
+    const maxPasses = 3;
 
     for (let pass = 0; pass < maxPasses; pass += 1) {
       const now = Date.now();
-      const nonQuotaModels = CERT_AI_MODELS.filter(
+      const existingModels = CERT_AI_MODELS.filter(
+        (modelName) => (certModelNotFoundUntil.get(modelName) || 0) <= now
+      );
+      const availablePool = existingModels.length > 0 ? existingModels : [...CERT_AI_MODELS];
+      const nonQuotaModels = availablePool.filter(
         (modelName) => (certModelCooldownUntil.get(modelName) || 0) <= now
       );
-      const basePool = nonQuotaModels.length > 0 ? nonQuotaModels : [...CERT_AI_MODELS];
+      const basePool = nonQuotaModels.length > 0 ? nonQuotaModels : availablePool;
       // Ưu tiên mô hình không bị 503 quá tải gần đây trước, vẫn giữ mô hình còn lại để dự phòng
       const orderedModels = [...basePool].sort((a, b) => {
         const aBusy = (certModelOverloadUntil.get(a) || 0) > now ? 1 : 0;
@@ -856,6 +877,13 @@ export async function createApp(options: CreateAppOptions = {}) {
           return { text: response.text || '', modelUsed: modelName };
         } catch (err: any) {
           lastErr = err;
+          if (isGeminiModelNotFoundError(err)) {
+            certModelNotFoundUntil.set(modelName, Date.now() + 30 * 60 * 1000);
+            console.warn(
+              `[AI] Model ${modelName} không khả dụng trên khóa API hiện tại (404), chuyển sang mô hình dự phòng...`
+            );
+            continue;
+          }
           if (isGeminiQuotaError(err)) {
             certModelCooldownUntil.set(modelName, Date.now() + 60 * 1000);
             console.warn(`[AI] Model ${modelName} đạt giới hạn (429), chuyển sang mô hình dự phòng...`);
@@ -874,7 +902,8 @@ export async function createApp(options: CreateAppOptions = {}) {
       }
 
       if (sawTransientUnavailable && pass < maxPasses - 1) {
-        await new Promise((resolve) => setTimeout(resolve, 2500));
+        const delayMs = pass === 0 ? 2000 : 4000;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
         continue;
       }
       break;
