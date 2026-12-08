@@ -188,12 +188,12 @@ function sanitizeForFirestore(value: unknown, keyName = ''): unknown {
   if (typeof value === 'boolean') return value;
   if (typeof value === 'string') {
     if (value.startsWith('data:')) {
-      // Only allow small payment QR images in config; strip all other inline base64 blobs
-      // so Firestore docs stay compact (few KiB instead of hundreds of KiB per write).
+      // Chỉ giữ ảnh QR thanh toán nhỏ trong cấu hình; loại bỏ toàn bộ ảnh base64 khác
+      // để cơ sở dữ liệu Firestore chỉ lưu đường dẫn tệp trên máy chủ.
       if (keyName === 'paymentQrImageUrl' && value.length <= MAX_QR_IMAGE_CHARS) {
         return value;
       }
-      return '';
+      return undefined;
     }
     return value;
   }

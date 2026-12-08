@@ -17,7 +17,10 @@ import {
   AlertCircle,
   Loader2,
 } from 'lucide-react';
-import { fileStorageService } from '../services/fileStorageService';
+import {
+  FILE_NOT_FOUND_ON_SERVER_MESSAGE,
+  fileStorageService,
+} from '../services/fileStorageService';
 
 export interface PreviewMetadataItem {
   label: string;
@@ -76,6 +79,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [missingOnServerError, setMissingOnServerError] = useState<string | null>(null);
   const [zoomScale, setZoomScale] = useState(1);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -86,6 +90,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
 
     setZoomScale(1);
     setUploadError(null);
+    setMissingOnServerError(null);
 
     const loadContent = async () => {
       if (!storageKey && !previewUrl && !serverUrl && !tripNumber) {
@@ -96,7 +101,13 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
 
       setIsLoading(true);
       try {
-        let dataUrl = await fileStorageService.resolveFileDataUrl(storageKey, previewUrl, serverUrl);
+        const initialRes = await fileStorageService.resolveFileDataUrlDetailed(
+          storageKey,
+          previewUrl,
+          serverUrl
+        );
+        let dataUrl = initialRes.dataUrl;
+        let isMissingOnServer = initialRes.status === 'NOT_FOUND_ON_SERVER';
 
         if (!dataUrl && tripNumber) {
           try {
@@ -116,11 +127,17 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
                 ? [...files].reverse().find((f) => f.category === docCategory)
                 : undefined);
             if (matched?.downloadUrl) {
-              dataUrl = await fileStorageService.resolveFileDataUrl(
+              const fallbackRes = await fileStorageService.resolveFileDataUrlDetailed(
                 undefined,
                 undefined,
                 matched.downloadUrl
               );
+              dataUrl = fallbackRes.dataUrl;
+              if (fallbackRes.status === 'OK') {
+                isMissingOnServer = false;
+              } else if (fallbackRes.status === 'NOT_FOUND_ON_SERVER') {
+                isMissingOnServer = true;
+              }
             }
           } catch {
             // ignore archive lookup errors
@@ -129,6 +146,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
 
         if (!active) return;
         setResolvedDataUrl(dataUrl);
+        setMissingOnServerError(!dataUrl && isMissingOnServer ? FILE_NOT_FOUND_ON_SERVER_MESSAGE : null);
 
         const resolvedIsImage = Boolean(dataUrl?.startsWith('data:image/'));
         if (dataUrl && !resolvedIsImage && (fileType === 'PDF' || dataUrl.startsWith('data:application/pdf'))) {
@@ -295,6 +313,23 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
                 />
               </div>
             )
+          ) : missingOnServerError ? (
+            <div className="bg-red-50 rounded-xl border border-red-300 p-6 sm:p-10 text-center space-y-3">
+              <AlertCircle className="w-12 h-12 text-red-600 mx-auto" />
+              <div className="space-y-1.5 max-w-md mx-auto">
+                <p className="text-sm font-extrabold text-red-800">
+                  {missingOnServerError}
+                </p>
+                {fileName && (
+                  <p className="text-xs font-semibold text-red-700">
+                    Tên tệp: {fileName}
+                  </p>
+                )}
+                <p className="text-xs text-red-700/90">
+                  Máy chủ trả về lỗi 404 (không tìm thấy tệp gốc). Vui lòng tải lại bản ảnh hoặc PDF gốc để lưu mới vào thư mục hồ sơ hiện tại.
+                </p>
+              </div>
+            </div>
           ) : (
             <div className="bg-white rounded-xl border border-dashed border-slate-300 p-6 sm:p-10 text-center space-y-3">
               {isPdf ? (

@@ -71,6 +71,7 @@ import {
   parseEmailAddresses,
 } from '../services/emailNotificationService';
 import { sessionManager } from '../services/sessionManager';
+import { AdminBackupPanel } from '../components/AdminBackupPanel';
 
 interface SystemAdminPageProps {
   currentUser: UserAccount;
@@ -82,7 +83,13 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
   const auditLogs = repository.getAuditLogs();
 
   const [activeTab, setActiveTab] = useState<
-    'OPERATIONAL_CONFIG' | 'PERMISSIONS' | 'RULES' | 'AUDIT_LOGS' | 'RETENTION' | 'DEPLOYMENT_SYNC'
+    | 'OPERATIONAL_CONFIG'
+    | 'BACKUP_ARCHIVE'
+    | 'PERMISSIONS'
+    | 'RULES'
+    | 'AUDIT_LOGS'
+    | 'RETENTION'
+    | 'DEPLOYMENT_SYNC'
   >('OPERATIONAL_CONFIG');
   const [rules, setRules] = useState<SystemRuleConfig[]>(rulesConfig);
   const [bpConfig, setBpConfig] = useState<BpSystemConfig>(() => repository.getBpConfig());
@@ -237,9 +244,10 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
       const result = repository.importFullBackupJson(text, currentUser);
       await refreshStorageMetrics();
       if (result.success) {
+        await firestoreSyncService.forcePushAllWritableBuckets();
         setBackupNotice({
           type: 'success',
-          text: `Khôi phục thành công ${result.tripsCount ?? 0} hồ sơ chuyến và ${result.dossiersCount ?? 0} hồ sơ đến từ tệp sao lưu.`,
+          text: `Khôi phục thành công ${result.tripsCount ?? 0} hồ sơ chuyến và ${result.dossiersCount ?? 0} hồ sơ đến từ tệp sao lưu (đã đồng bộ Firestore).`,
         });
       } else {
         setBackupNotice({ type: 'error', text: result.error || 'Tệp sao lưu không hợp lệ.' });
@@ -521,6 +529,7 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
     { feature: 'Gỡ tạm giữ bất thường của bất kỳ cán bộ nào & Báo cáo tổng hợp Biên phòng', roles: ['ADMIN', 'BP_CHIHUY'] },
     { feature: 'Xác nhận tàu cập bến đích (Biên phòng chính; BQL Cảng dự phòng)', roles: ['ADMIN', 'BP_TRUC', 'BP_CHIHUY', 'PORT_STAFF'] },
     { feature: 'Quản trị tài khoản, ca trực, cấu hình QR/mẫu, quy tắc R1–R12 & Nhật ký', roles: ['ADMIN'] },
+    { feature: 'Sao lưu, tải gói (.zip/.json), khôi phục & đặt lịch sao lưu dữ liệu, hồ sơ toàn hệ thống', roles: ['ADMIN'] },
   ];
 
   const roleHeaders: { code: any; label: string }[] = [
@@ -570,6 +579,17 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
           >
             <Settings className="w-4 h-4 text-blue-600" />
             <span>QR thu phí, Người ký &amp; Định mức</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('BACKUP_ARCHIVE')}
+            className={`py-3 px-4 border-b-2 whitespace-nowrap cursor-pointer flex items-center gap-1.5 ${
+              activeTab === 'BACKUP_ARCHIVE'
+                ? 'border-blue-600 text-blue-700 bg-white font-bold'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Archive className="w-4 h-4 text-blue-600" />
+            <span>Sao lưu dữ liệu &amp; Hồ sơ</span>
           </button>
           <button
             onClick={() => setActiveTab('DEPLOYMENT_SYNC')}
@@ -625,6 +645,16 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
         </div>
 
         <div className="p-6">
+          {/* TAB SAO LƯU & KHÔI PHỤC DỮ LIỆU, HỒ SƠ TOÀN HỆ THỐNG */}
+          {activeTab === 'BACKUP_ARCHIVE' && (
+            <AdminBackupPanel
+              currentUser={currentUser}
+              onDataRestored={() => {
+                void refreshStorageMetrics();
+              }}
+            />
+          )}
+
           {/* TAB MỚI: CẤU HÌNH QR THANH TOÁN, MẪU VĂN BẢN, ĐỊNH MỨC & CHECKLIST 8 NHÓM */}
           {activeTab === 'OPERATIONAL_CONFIG' && (
             <form onSubmit={handleSaveAdminConfig} className="space-y-6 text-xs">

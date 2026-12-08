@@ -22,6 +22,10 @@ export interface StoredFileResult {
   fileSize: string;
   uploadedAt: string;
   previewUrl?: string;
+  optimizedDataUrl: string;
+  optimizedSizeBytes: number;
+  originalFileSize?: string;
+  wasEnhanced?: boolean;
 }
 
 const memoryFileCache = new Map<string, string>();
@@ -128,13 +132,126 @@ function readFileAsDataUrl(file: Blob): Promise<string> {
   });
 }
 
-async function compressImageIfNeeded(file: File): Promise<{ dataUrl: string; mimeType: string; sizeBytes: number }> {
+function normalizeOptimizedImageFileName(originalName: string, mimeType: string): string {
+  const clean = (originalName || 'giay-to.jpg').trim();
+  if (mimeType !== 'image/jpeg') return clean;
+  const dotIdx = clean.lastIndexOf('.');
+  if (dotIdx <= 0) return `${clean}.jpg`;
+  const base = clean.slice(0, dotIdx);
+  return `${base}.jpg`;
+}
+
+/**
+ * Làm rõ ảnh giấy tờ trực tiếp trên dữ liệu điểm ảnh (Canvas):
+ * 1. Kéo giãn tương phản thích ứng nhẹ (auto-levels 1%–99% theo độ sáng, pha 48% với ảnh gốc)
+ *    giúp ảnh chụp thiếu sáng / hơi mờ trở nên sáng chữ, nền giấy sạch mà không cháy dấu đỏ.
+ * 2. Lọc làm nét Unsharp Mask 3x3 (cường độ 0.42) giúp nét chữ tiếng Việt, số bằng, con dấu sắc rõ.
+ */
+function enhanceDocumentCanvasClarity(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+  const imageData = ctx.getImageData(0, 0, width, height);
+  const src = imageData.data;
+  const pixelCount = width * height;
+  if (pixelCount <= 0) return;
+
+  // Bước 1: Tính histogram độ sáng để chuẩn hóa tương phản nhẹ cho giấy tờ
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < src.length; i += 4) {
+    const lum = Math.round(0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2]);
+    hist[lum] += 1;
+  }
+
+  const lowThreshold = Math.floor(pixelCount * 0.01);
+  const highThreshold = Math.floor(pixelCount * 0.99);
+  let low = 0;
+  let acc = 0;
+  for (let v = 0; v < 256; v += 1) {
+    acc += hist[v];
+    if (acc >= lowThreshold) {
+      low = v;
+      break;
+    }
+  }
+  let high = 255;
+  acc = 0;
+  for (let v = 255; v >= 0; v -= 1) {
+    acc += hist[v];
+    if (acc >= pixelCount - highThreshold) {
+      high = v;
+      break;
+    }
+  }
+
+  const contrastAdjusted = new Uint8ClampedArray(src.length);
+  const range = high - low;
+  const shouldStretch = range >= 24 && range < 238;
+  const blend = 0.48; // Pha trộn nhẹ để giữ màu con dấu đỏ tự nhiên
+
+  if (shouldStretch) {
+    const scale = 255 / range;
+    for (let i = 0; i < src.length; i += 4) {
+      const rStretched = Math.max(0, Math.min(255, (src[i] - low) * scale));
+      const gStretched = Math.max(0, Math.min(255, (src[i + 1] - low) * scale));
+      const bStretched = Math.max(0, Math.min(255, (src[i + 2] - low) * scale));
+      contrastAdjusted[i] = Math.round(src[i] * (1 - blend) + rStretched * blend);
+      contrastAdjusted[i + 1] = Math.round(src[i + 1] * (1 - blend) + gStretched * blend);
+      contrastAdjusted[i + 2] = Math.round(src[i + 2] * (1 - blend) + bStretched * blend);
+      contrastAdjusted[i + 3] = 255;
+    }
+  } else {
+    contrastAdjusted.set(src);
+  }
+
+  // Bước 2: Lọc làm nét 3x3 (Unsharp Mask nhẹ) làm rõ chữ và đường nét giấy tờ
+  const out = imageData.data;
+  const amount = 0.42;
+  const rowStride = width * 4;
+
+  out.set(contrastAdjusted);
+  for (let y = 1; y < height - 1; y += 1) {
+    const rowOffset = y * rowStride;
+    for (let x = 1; x < width - 1; x += 1) {
+      const idx = rowOffset + x * 4;
+      for (let c = 0; c < 3; c += 1) {
+        const center = contrastAdjusted[idx + c];
+        const neighborsAvg =
+          (contrastAdjusted[idx - 4 + c] +
+            contrastAdjusted[idx + 4 + c] +
+            contrastAdjusted[idx - rowStride + c] +
+            contrastAdjusted[idx + rowStride + c]) *
+          0.25;
+        const sharpened = center + amount * (center - neighborsAvg);
+        out[idx + c] = sharpened < 0 ? 0 : sharpened > 255 ? 255 : Math.round(sharpened);
+      }
+      out[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(imageData, 0, 0);
+}
+
+/**
+ * Làm rõ ảnh và nén ảnh tối ưu trước khi lưu trữ trên Server:
+ * - Giới hạn cạnh dài tối đa 1600px (đủ rõ để đọc chữ tiếng Việt, con dấu, AI OCR)
+ * - Tự động cân chỉnh tương phản + làm nét chữ (Unsharp Mask)
+ * - Nén JPEG thích ứng hướng tới dung lượng tối ưu (<= 380KB cho ảnh thông thường)
+ */
+async function enhanceAndCompressDocumentImage(
+  file: File
+): Promise<{
+  dataUrl: string;
+  mimeType: string;
+  sizeBytes: number;
+  fileName: string;
+  wasEnhanced: boolean;
+}> {
   const originalDataUrl = await readFileAsDataUrl(file);
-  if (file.size <= 450 * 1024 || typeof document === 'undefined') {
+  if (typeof document === 'undefined') {
     return {
       dataUrl: originalDataUrl,
       mimeType: file.type || 'image/jpeg',
       sizeBytes: file.size,
+      fileName: file.name,
+      wasEnhanced: false,
     };
   }
 
@@ -146,42 +263,64 @@ async function compressImageIfNeeded(file: File): Promise<{ dataUrl: string; mim
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           const ratio = Math.min(maxDim / width, maxDim / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
         }
+
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
-        const ctx = canvas.getContext('2d');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
         if (!ctx) {
           resolve({
             dataUrl: originalDataUrl,
             mimeType: file.type || 'image/jpeg',
             sizeBytes: file.size,
+            fileName: file.name,
+            wasEnhanced: false,
           });
           return;
         }
+
+        // Nền trắng để xử lý mượt ảnh PNG trong suốt
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, width, height);
-        const compressedUrl = canvas.toDataURL('image/jpeg', 0.84);
-        const approxBytes = Math.round((compressedUrl.length * 3) / 4);
-        if (approxBytes < file.size) {
-          resolve({
-            dataUrl: compressedUrl,
-            mimeType: 'image/jpeg',
-            sizeBytes: approxBytes,
-          });
-        } else {
-          resolve({
-            dataUrl: originalDataUrl,
-            mimeType: file.type || 'image/jpeg',
-            sizeBytes: file.size,
-          });
+
+        // Làm rõ ảnh (tương phản nhẹ + làm nét chữ)
+        enhanceDocumentCanvasClarity(ctx, width, height);
+
+        // Nén JPEG thích ứng nhiều mức để dung lượng tối ưu nhưng vẫn rõ chữ
+        const targetOptimalBytes = 380 * 1024;
+        const qualities = [0.82, 0.74, 0.66];
+        let bestUrl = canvas.toDataURL('image/jpeg', qualities[0]);
+        let bestBytes = Math.round(((bestUrl.length - bestUrl.indexOf(',') - 1) * 3) / 4);
+
+        for (let i = 1; i < qualities.length && bestBytes > targetOptimalBytes; i += 1) {
+          const candidateUrl = canvas.toDataURL('image/jpeg', qualities[i]);
+          const candidateBytes = Math.round(
+            ((candidateUrl.length - candidateUrl.indexOf(',') - 1) * 3) / 4
+          );
+          bestUrl = candidateUrl;
+          bestBytes = candidateBytes;
         }
+
+        resolve({
+          dataUrl: bestUrl,
+          mimeType: 'image/jpeg',
+          sizeBytes: bestBytes,
+          fileName: normalizeOptimizedImageFileName(file.name, 'image/jpeg'),
+          wasEnhanced: true,
+        });
       } catch {
         resolve({
           dataUrl: originalDataUrl,
           mimeType: file.type || 'image/jpeg',
           sizeBytes: file.size,
+          fileName: file.name,
+          wasEnhanced: false,
         });
       }
     };
@@ -190,6 +329,8 @@ async function compressImageIfNeeded(file: File): Promise<{ dataUrl: string; mim
         dataUrl: originalDataUrl,
         mimeType: file.type || 'image/jpeg',
         sizeBytes: file.size,
+        fileName: file.name,
+        wasEnhanced: false,
       });
     img.src = originalDataUrl;
   });
@@ -265,7 +406,46 @@ export function formatViUploadTimestamp(date = new Date()): string {
   })}`;
 }
 
-const missingServerUrls = new Set<string>();
+export const FILE_NOT_FOUND_ON_SERVER_MESSAGE =
+  'Tệp không còn trên máy chủ – vui lòng tải lại';
+
+export interface ResolvedFileDataResult {
+  dataUrl: string | null;
+  status: 'OK' | 'NOT_FOUND_ON_SERVER' | 'NOT_FOUND';
+  errorMessage?: string;
+}
+
+const MISSING_URLS_SESSION_KEY = 'vrsb_missing_server_urls_v1';
+
+const loadMissingServerUrls = (): Set<string> => {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const raw = sessionStorage.getItem(MISSING_URLS_SESSION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+        }
+      }
+    }
+  } catch {
+    // ignore storage read errors
+  }
+  return new Set<string>();
+};
+
+const missingServerUrls = loadMissingServerUrls();
+
+const persistMissingServerUrls = (): void => {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const items = Array.from(missingServerUrls).slice(-100);
+      sessionStorage.setItem(MISSING_URLS_SESSION_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // ignore storage write errors
+  }
+};
 
 export const fileStorageService = {
   isServerUrlKnownMissing(serverUrl?: string): boolean {
@@ -273,14 +453,40 @@ export const fileStorageService = {
     return missingServerUrls.has(serverUrl);
   },
 
+  markServerUrlMissing(serverUrl?: string): void {
+    if (serverUrl && !missingServerUrls.has(serverUrl)) {
+      missingServerUrls.add(serverUrl);
+      persistMissingServerUrls();
+    }
+  },
+
   clearMissingServerUrl(serverUrl?: string): void {
-    if (serverUrl) {
-      missingServerUrls.delete(serverUrl);
+    if (serverUrl && missingServerUrls.delete(serverUrl)) {
+      persistMissingServerUrls();
     }
   },
 
   /**
-   * Kiểm tra, tối ưu ảnh (nếu lớn) và lưu tệp PDF/Ảnh vào IndexedDB.
+   * Làm rõ ảnh và nén ảnh tối ưu cho bất kỳ tệp ảnh giấy tờ nào (không ghi IndexedDB).
+   */
+  async optimizeDocumentImageFile(file: File): Promise<{
+    dataUrl: string;
+    mimeType: string;
+    sizeBytes: number;
+    fileName: string;
+    wasEnhanced: boolean;
+    originalSizeBytes: number;
+  }> {
+    const processed = await enhanceAndCompressDocumentImage(file);
+    return {
+      ...processed,
+      originalSizeBytes: file.size,
+    };
+  },
+
+  /**
+   * Kiểm tra, làm rõ ảnh + nén ảnh tối ưu (nếu là ảnh) và lưu bản đệm vào IndexedDB.
+   * Không còn nhúng chuỗi ảnh base64 vào previewUrl để cơ sở dữ liệu chỉ lưu đường dẫn Server.
    */
   async saveUploadedFile(file: File, keyPrefix = 'doc'): Promise<StoredFileResult> {
     if (!file) {
@@ -304,36 +510,106 @@ export const fileStorageService = {
     let finalDataUrl: string;
     let finalMimeType: string;
     let finalSizeBytes: number;
+    let finalFileName = file.name;
+    let wasEnhanced = false;
 
     if (isPdf) {
       finalDataUrl = await readFileAsDataUrl(file);
       finalMimeType = 'application/pdf';
       finalSizeBytes = file.size;
     } else {
-      const processed = await compressImageIfNeeded(file);
+      const processed = await enhanceAndCompressDocumentImage(file);
       finalDataUrl = processed.dataUrl;
       finalMimeType = processed.mimeType;
       finalSizeBytes = processed.sizeBytes;
+      finalFileName = processed.fileName;
+      wasEnhanced = processed.wasEnhanced;
     }
 
     const storageKey = `${keyPrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     await putInIndexedDB(storageKey, finalDataUrl);
 
-    const previewUrl = isPdf
-      ? finalDataUrl.length <= INLINE_PREVIEW_LIMIT_BYTES
-        ? finalDataUrl
-        : undefined
-      : await createSyncableImagePreview(finalDataUrl, INLINE_PREVIEW_LIMIT_BYTES);
-
     return {
       storageKey,
-      fileName: file.name,
+      fileName: finalFileName,
       fileType: isPdf ? 'PDF' : 'IMAGE',
       mimeType: finalMimeType,
       fileSize: formatReadableFileSize(finalSizeBytes),
       uploadedAt: formatViUploadTimestamp(),
-      previewUrl,
+      previewUrl: undefined,
+      optimizedDataUrl: finalDataUrl,
+      optimizedSizeBytes: finalSizeBytes,
+      originalFileSize: formatReadableFileSize(file.size),
+      wasEnhanced,
     };
+  },
+
+  /**
+   * Nạp nội dung Data URL kèm trạng thái chi tiết (phân biệt rõ 404 không còn trên máy chủ).
+   */
+  async resolveFileDataUrlDetailed(
+    storageKey?: string,
+    inlinePreviewUrl?: string,
+    serverUrl?: string
+  ): Promise<ResolvedFileDataResult> {
+    if (storageKey) {
+      const stored = await getFromIndexedDB(storageKey);
+      if (stored) {
+        return { dataUrl: stored, status: 'OK' };
+      }
+    }
+
+    const targetServerUrl =
+      serverUrl ||
+      (inlinePreviewUrl && inlinePreviewUrl.startsWith('/api/dossiers/') ? inlinePreviewUrl : undefined);
+
+    let serverReturned404 = false;
+
+    if (targetServerUrl) {
+      if (missingServerUrls.has(targetServerUrl)) {
+        serverReturned404 = true;
+      } else {
+        try {
+          const { sessionManager } = await import('./sessionManager');
+          const res = await fetch(targetServerUrl, {
+            method: 'GET',
+            credentials: 'include',
+            headers: sessionManager.getSessionHeaders(),
+          });
+          if (res.ok) {
+            const blob = await res.blob();
+            return { dataUrl: await readFileAsDataUrl(blob), status: 'OK' };
+          }
+          if (res.status === 404 || res.status === 410) {
+            missingServerUrls.add(targetServerUrl);
+            persistMissingServerUrls();
+            serverReturned404 = true;
+          }
+        } catch {
+          // ignore network error and fall back to inline preview
+        }
+      }
+    }
+
+    if (inlinePreviewUrl) {
+      if (
+        inlinePreviewUrl.startsWith('data:') ||
+        inlinePreviewUrl.startsWith('blob:') ||
+        (inlinePreviewUrl.startsWith('http') && !inlinePreviewUrl.includes('/api/dossiers/'))
+      ) {
+        return { dataUrl: inlinePreviewUrl, status: 'OK' };
+      }
+    }
+
+    if (serverReturned404) {
+      return {
+        dataUrl: null,
+        status: 'NOT_FOUND_ON_SERVER',
+        errorMessage: FILE_NOT_FOUND_ON_SERVER_MESSAGE,
+      };
+    }
+
+    return { dataUrl: null, status: 'NOT_FOUND' };
   },
 
   /**
@@ -344,44 +620,12 @@ export const fileStorageService = {
     inlinePreviewUrl?: string,
     serverUrl?: string
   ): Promise<string | null> {
-    if (storageKey) {
-      const stored = await getFromIndexedDB(storageKey);
-      if (stored) return stored;
-    }
-
-    const targetServerUrl =
-      serverUrl ||
-      (inlinePreviewUrl && inlinePreviewUrl.startsWith('/api/dossiers/') ? inlinePreviewUrl : undefined);
-    if (targetServerUrl && !missingServerUrls.has(targetServerUrl)) {
-      try {
-        const { sessionManager } = await import('./sessionManager');
-        const res = await fetch(targetServerUrl, {
-          method: 'GET',
-          credentials: 'include',
-          headers: sessionManager.getSessionHeaders(),
-        });
-        if (res.ok) {
-          const blob = await res.blob();
-          return await readFileAsDataUrl(blob);
-        }
-        if (res.status === 404 || res.status === 410) {
-          missingServerUrls.add(targetServerUrl);
-        }
-      } catch {
-        // ignore network error and fall back to inline preview
-      }
-    }
-
-    if (inlinePreviewUrl) {
-      if (
-        inlinePreviewUrl.startsWith('data:') ||
-        inlinePreviewUrl.startsWith('blob:') ||
-        (inlinePreviewUrl.startsWith('http') && !inlinePreviewUrl.includes('/api/dossiers/'))
-      ) {
-        return inlinePreviewUrl;
-      }
-    }
-    return null;
+    const detailed = await this.resolveFileDataUrlDetailed(
+      storageKey,
+      inlinePreviewUrl,
+      serverUrl
+    );
+    return detailed.dataUrl;
   },
 
   /**

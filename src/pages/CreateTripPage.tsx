@@ -17,7 +17,10 @@ import {
 } from '../types';
 import { repository } from '../services/repository';
 import { firestoreSyncService } from '../services/firestoreSyncService';
-import { fileStorageService } from '../services/fileStorageService';
+import {
+  fileStorageService,
+  FILE_NOT_FOUND_ON_SERVER_MESSAGE,
+} from '../services/fileStorageService';
 import { dossierArchiveService } from '../services/dossierArchiveService';
 import { dispatchNewDossierEmailNotification } from '../services/emailNotificationService';
 import {
@@ -701,6 +704,19 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   const [step6RuleFilter, setStep6RuleFilter] = useState<'ALL' | 'FAILED' | 'WARNING' | 'PASSED'>('ALL');
   const [previewModalOpen, setPreviewModalOpen] = useState<boolean>(false);
   const [previewTab, setPreviewTab] = useState<'GENERAL' | 'CREW' | 'PASSENGER'>('GENERAL');
+  const [isSubmittingTrip, setIsSubmittingTrip] = useState<boolean>(false);
+  const [isCopyingPrevTrip, setIsCopyingPrevTrip] = useState<boolean>(false);
+  const [retryingServerDocId, setRetryingServerDocId] = useState<string | null>(null);
+  const [isSyncingReusedDocs, setIsSyncingReusedDocs] = useState<boolean>(false);
+  const [batchAiProgress, setBatchAiProgress] = useState<{
+    running: boolean;
+    current: number;
+    total: number;
+    label: string;
+    retryNotice?: string;
+  } | null>(null);
+  const batchAiCancelRef = useRef<boolean>(false);
+  const copiedCrossTripUrlsRef = useRef<Set<string>>(new Set());
 
   // Chat hướng dẫn AI state
   const [showAiChatDrawer, setShowAiChatDrawer] = useState<boolean>(false);
@@ -1353,6 +1369,41 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       });
     }
 
+    // Chặn nộp hồ sơ nếu có tệp tải lên thất bại hoặc tệp không còn trên máy chủ (404)
+    const docsMissingOnServer = uploadedDocuments.filter((d) => {
+      const hasLocal = Boolean(d.storageKey || (d.previewUrl && d.previewUrl.startsWith('data:')));
+      return (
+        d.serverUploadStatus === 'MISSING_ON_SERVER' ||
+        (Boolean(d.serverUrl) && fileStorageService.isServerUrlKnownMissing(d.serverUrl) && !hasLocal)
+      );
+    });
+    const docsFailedServerUpload = uploadedDocuments.filter(
+      (d) =>
+        d.serverUploadStatus === 'FAILED' ||
+        (Boolean(d.storageKey) && !d.serverUrl)
+    );
+    if (docsMissingOnServer.length > 0 || docsFailedServerUpload.length > 0) {
+      const problemNames = [...docsMissingOnServer, ...docsFailedServerUpload]
+        .map((d) => d.fileName || d.categoryName)
+        .filter((v, idx, arr) => arr.indexOf(v) === idx)
+        .join(', ');
+      items.push({
+        code: 'FILE-SRV',
+        groupKey: 'GIAY_TO_TAU',
+        groupTitle: 'IV. Kiểm tra giấy tờ liên quan đến thuyền',
+        title: 'Đồng bộ tệp giấy tờ đính kèm lên máy chủ',
+        status: 'FAILED',
+        severity: 'BLOCKING',
+        message:
+          docsMissingOnServer.length > 0
+            ? `${FILE_NOT_FOUND_ON_SERVER_MESSAGE} (${docsMissingOnServer.length} tệp).`
+            : `Có ${docsFailedServerUpload.length} tệp chưa lưu được lên máy chủ. Vui lòng thử lưu lại hoặc tải lại ở Bước 5 trước khi nộp hồ sơ.`,
+        details: problemNames,
+        targetStep: 5,
+        targetLabel: 'Bước 5',
+      });
+    }
+
     const passedCount = items.filter((i) => i.status === 'PASSED').length;
     const warningCount = items.filter((i) => i.status === 'WARNING').length;
     const blockingCount = items.filter((i) => i.status === 'FAILED').length;
@@ -1593,12 +1644,151 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     );
   };
 
+  const getActiveDraftTripNumber = () =>
+    existingTrip?.tripNumber ||
+    stableNewTripNumberRef.current ||
+    currentDraftTrip.tripNumber ||
+    `HS-${new Date().getFullYear()}-${String(existingTrips.length + 1).padStart(4, '0')}`;
+
+  const markDocServerMissingInState = (docId?: string, serverUrl?: string) => {
+    if (serverUrl) {
+      fileStorageService.markServerUrlMissing(serverUrl);
+    }
+    setUploadedDocuments((prev) =>
+      prev.map((d) => {
+        const matched = (docId && d.id === docId) || (serverUrl && d.serverUrl === serverUrl);
+        if (!matched) return d;
+        return {
+          ...d,
+          serverUploadStatus: 'MISSING_ON_SERVER',
+          serverUploadError: FILE_NOT_FOUND_ON_SERVER_MESSAGE,
+        };
+      })
+    );
+  };
+
+  // Khi dùng lại giấy tờ từ hồ sơ khác, sao chép tệp vật lý sang thư mục của hồ sơ hiện tại
+  const syncReusedDocsIntoCurrentTripFolder = async (
+    docsToSync: UploadedDocument[],
+    options?: { silent?: boolean }
+  ) => {
+    const draftTripNumber = getActiveDraftTripNumber();
+    const needsAction = docsToSync.some((d) => {
+      if (d.serverUrl && !dossierArchiveService.isServerUrlOwnedByTrip(d.serverUrl, draftTripNumber)) {
+        return true;
+      }
+      if (!d.serverUrl && (d.storageKey || (d.previewUrl && d.previewUrl.startsWith('data:')))) {
+        return true;
+      }
+      return false;
+    });
+    if (!needsAction) return;
+
+    setIsSyncingReusedDocs(true);
+    try {
+      const result = await dossierArchiveService.ensureTripDocumentsOwnedOnServer(
+        draftTripNumber,
+        docsToSync,
+        currentUser.fullName
+      );
+
+      const updatedById = new Map(result.updatedDocs.map((d) => [d.id, d]));
+      setUploadedDocuments((prev) =>
+        prev.map((d) => {
+          const updated = updatedById.get(d.id);
+          return updated ? { ...d, ...updated } : d;
+        })
+      );
+
+      if (!options?.silent) {
+        if (result.missingOnServerDocs.length > 0) {
+          const names = result.missingOnServerDocs.map((d) => d.fileName || d.categoryName).join(', ');
+          showToast('error', `${FILE_NOT_FOUND_ON_SERVER_MESSAGE} (${names})`);
+        } else if (result.failedDocs.length > 0) {
+          const names = result.failedDocs.map((d) => d.fileName || d.categoryName).join(', ');
+          showToast(
+            'error',
+            `Không thể sao chép/lưu ${result.failedDocs.length} tệp vào thư mục hồ sơ ${draftTripNumber}: ${names}`
+          );
+        }
+      }
+    } catch (err: any) {
+      if (!options?.silent) {
+        showToast(
+          'error',
+          err?.message || `Không thể sao chép giấy tờ dùng lại sang thư mục hồ sơ ${draftTripNumber}.`
+        );
+      }
+    } finally {
+      setIsSyncingReusedDocs(false);
+    }
+  };
+
+  // Khi mở Bước 5, tự động sao chép các tệp đang trỏ sang hồ sơ khác về thư mục hồ sơ hiện tại
+  useEffect(() => {
+    if (currentStep !== 5 || uploadedDocuments.length === 0) return;
+    const draftTripNumber = getActiveDraftTripNumber();
+    const pendingCrossTripDocs = uploadedDocuments.filter((d) => {
+      if (!d.serverUrl) return false;
+      if (dossierArchiveService.isServerUrlOwnedByTrip(d.serverUrl, draftTripNumber)) return false;
+      const key = `${draftTripNumber}::${d.id}::${d.serverUrl}`;
+      return !copiedCrossTripUrlsRef.current.has(key);
+    });
+    if (pendingCrossTripDocs.length === 0) return;
+
+    for (const d of pendingCrossTripDocs) {
+      copiedCrossTripUrlsRef.current.add(`${draftTripNumber}::${d.id}::${d.serverUrl}`);
+    }
+    void syncReusedDocsIntoCurrentTripFolder(pendingCrossTripDocs, { silent: false });
+  }, [currentStep, uploadedDocuments]);
+
+  const retryUploadDocToServer = async (docId: string) => {
+    const targetDoc = uploadedDocuments.find((d) => d.id === docId);
+    if (!targetDoc) return;
+
+    const draftTripNumber = getActiveDraftTripNumber();
+    setRetryingServerDocId(docId);
+    try {
+      const result = await dossierArchiveService.ensureTripDocumentsOwnedOnServer(
+        draftTripNumber,
+        [targetDoc],
+        currentUser.fullName
+      );
+      const updated = result.updatedDocs[0];
+      if (updated) {
+        setUploadedDocuments((prev) =>
+          prev.map((d) => (d.id === docId ? { ...d, ...updated } : d))
+        );
+      }
+      if (result.missingOnServerDocs.length > 0) {
+        showToast('error', `${targetDoc.fileName}: ${FILE_NOT_FOUND_ON_SERVER_MESSAGE}`);
+      } else if (result.failedDocs.length > 0) {
+        showToast(
+          'error',
+          `Lưu tệp "${targetDoc.fileName}" lên máy chủ thất bại: ${result.failedDocs[0].serverUploadError || 'Không thể kết nối máy chủ.'}`
+        );
+      } else {
+        showToast('success', `Đã lưu tệp "${targetDoc.fileName}" lên máy chủ hồ sơ ${draftTripNumber}.`);
+      }
+    } catch (err: any) {
+      showToast('error', err?.message || `Không thể lưu tệp "${targetDoc.fileName}" lên máy chủ.`);
+    } finally {
+      setRetryingServerDocId(null);
+    }
+  };
+
   const analyzeCrewCertificateWithAi = async (
     crewId: string,
     options?: {
       file?: File;
       docOverride?: UploadedDocument;
       silentToast?: boolean;
+      onRetryWait?: (info: {
+        attempt: number;
+        maxRetries: number;
+        waitSeconds: number;
+        message: string;
+      }) => void;
     }
   ): Promise<AiDocumentVerification | null> => {
     const tripCrew = crewMembers.find((cm) => cm.crewId === crewId);
@@ -1608,6 +1798,15 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       (tripCrew ? resolveCrewCertDoc(tripCrew, certCheck) : certCheck?.currentStep5Doc);
 
     if (!options?.file && !hasAnalyzableDocFile(targetDoc)) {
+      if (
+        targetDoc?.serverUrl &&
+        fileStorageService.isServerUrlKnownMissing(targetDoc.serverUrl)
+      ) {
+        markDocServerMissingInState(targetDoc.id, targetDoc.serverUrl);
+        if (!options?.silentToast) {
+          showToast('error', `${targetDoc.fileName}: ${FILE_NOT_FOUND_ON_SERVER_MESSAGE}`);
+        }
+      }
       return null;
     }
 
@@ -1619,6 +1818,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         expectedFullName: tripCrew?.fullName || '',
         expectedPositionTitle: tripCrew?.positionTitle || '',
         skipAuditLog: Boolean(options?.silentToast),
+        onRetryWait: options?.onRetryWait,
       });
 
       const resolvedExpire =
@@ -1701,7 +1901,18 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       }
 
       return verification;
-    } catch {
+    } catch (err: any) {
+      if (err?.isNotFoundOnServer) {
+        markDocServerMissingInState(targetDoc?.id, targetDoc?.serverUrl);
+        if (!options?.silentToast) {
+          showToast(
+            'error',
+            `${targetDoc?.fileName || 'Chứng chỉ thuyền viên'}: ${FILE_NOT_FOUND_ON_SERVER_MESSAGE}`
+          );
+        }
+      } else if (!options?.silentToast && err?.message) {
+        showToast('error', `Kiểm tra AI chứng chỉ thất bại: ${err.message}`);
+      }
       return null;
     }
   };
@@ -1711,9 +1922,21 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     options?: {
       file?: File;
       silentToast?: boolean;
+      onRetryWait?: (info: {
+        attempt: number;
+        maxRetries: number;
+        waitSeconds: number;
+        message: string;
+      }) => void;
     }
   ): Promise<AiDocumentVerification | null> => {
     if (!options?.file && !hasAnalyzableDocFile(doc)) {
+      if (doc.serverUrl && fileStorageService.isServerUrlKnownMissing(doc.serverUrl)) {
+        markDocServerMissingInState(doc.id, doc.serverUrl);
+        if (!options?.silentToast) {
+          showToast('error', `${doc.fileName}: ${FILE_NOT_FOUND_ON_SERVER_MESSAGE}`);
+        }
+      }
       return null;
     }
 
@@ -1726,6 +1949,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         expectedVesselRegNumber: selectedVessel?.regNumber || '',
         documentCategory: doc.categoryName,
         skipAuditLog: Boolean(options?.silentToast),
+        onRetryWait: options?.onRetryWait,
       });
 
       const nextValidUntil = verification.isIndefinite
@@ -1790,53 +2014,167 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       }
 
       return verification;
-    } catch {
+    } catch (err: any) {
+      if (err?.isNotFoundOnServer) {
+        markDocServerMissingInState(doc.id, doc.serverUrl);
+        if (!options?.silentToast) {
+          showToast('error', `${doc.fileName}: ${FILE_NOT_FOUND_ON_SERVER_MESSAGE}`);
+        }
+      } else if (!options?.silentToast && err?.message) {
+        showToast('error', `Kiểm tra AI "${doc.categoryName}" thất bại: ${err.message}`);
+      }
       return null;
     }
   };
 
-  // Tự động chạy AI ngầm cho các chứng chỉ/giấy tờ đã có tệp ảnh/PDF gốc nhưng chưa bóc tách
-  useEffect(() => {
-    if (currentStep !== 2 && currentStep !== 5) return;
-    let cancelled = false;
+  // Kiểm tra AI lần lượt từng giấy tờ ở Bước 5, có khoảng chờ giữa các lượt và tự thử lại khi gặp 429
+  const handleRunSequentialStep5AiCheck = async () => {
+    if (batchAiProgress?.running) {
+      batchAiCancelRef.current = true;
+      return;
+    }
 
-    const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+    type QueueItem =
+      | { kind: 'VESSEL'; doc: UploadedDocument; label: string }
+      | { kind: 'CREW'; crewId: string; doc: UploadedDocument; label: string };
 
-    const runAutoExtraction = async () => {
-      for (let i = 0; i < crewMembers.length; i += 1) {
-        if (cancelled || GeminiService.isCertificateAiCoolingDown()) return;
-        const cm = crewMembers[i];
-        const doc = resolveCrewCertDoc(cm, crewCertChecks[i]);
-        if (!doc || doc.aiVerification || !hasAnalyzableDocFile(doc)) continue;
-        const scanKey = `CREW:${cm.crewId}:${doc.id}:${doc.storageKey || doc.serverUrl || doc.fileName}`;
-        if (autoScannedAiKeysRef.current.has(scanKey)) continue;
-        autoScannedAiKeysRef.current.add(scanKey);
-        await analyzeCrewCertificateWithAi(cm.crewId, { docOverride: doc, silentToast: true });
-        if (cancelled || GeminiService.isCertificateAiCoolingDown()) return;
-        await sleep(800);
-      }
-
-      if (currentStep === 5) {
-        for (const doc of uploadedDocuments) {
-          if (cancelled || GeminiService.isCertificateAiCoolingDown()) return;
-          if (doc.category === 'CREW_CERTIFICATE' || doc.aiVerification || !hasAnalyzableDocFile(doc)) {
-            continue;
-          }
-          const scanKey = `DOC:${doc.id}:${doc.storageKey || doc.serverUrl || doc.fileName}`;
-          if (autoScannedAiKeysRef.current.has(scanKey)) continue;
-          autoScannedAiKeysRef.current.add(scanKey);
-          await analyzeVesselDocumentWithAi(doc, { silentToast: true });
-          if (cancelled || GeminiService.isCertificateAiCoolingDown()) return;
-          await sleep(800);
+    const queue: QueueItem[] = [];
+    const vesselCategories: UploadedDocument['category'][] = [
+      'REGISTRATION_CERT',
+      'TECH_SAFETY_CERT',
+      'CIVIL_INSURANCE',
+      'FEE_RECEIPT',
+    ];
+    for (const cat of vesselCategories) {
+      const docsInCat = uploadedDocuments.filter((d) => d.category === cat);
+      for (const doc of docsInCat) {
+        if (doc.storageKey || (doc.previewUrl && doc.previewUrl.startsWith('data:')) || doc.serverUrl) {
+          queue.push({ kind: 'VESSEL', doc, label: doc.categoryName || doc.fileName });
         }
       }
-    };
+    }
+    for (const check of crewCertChecks) {
+      const memberRow = crewMembers.find((c) => c.crewId === check.crewId);
+      const linkedDoc = memberRow ? resolveCrewCertDoc(memberRow, check) : check.currentStep5Doc;
+      if (
+        linkedDoc &&
+        (linkedDoc.storageKey ||
+          (linkedDoc.previewUrl && linkedDoc.previewUrl.startsWith('data:')) ||
+          linkedDoc.serverUrl)
+      ) {
+        queue.push({
+          kind: 'CREW',
+          crewId: check.crewId,
+          doc: linkedDoc,
+          label: `Chứng chỉ ${check.positionTitle}: ${check.fullName || linkedDoc.fileName}`,
+        });
+      }
+    }
 
-    void runAutoExtraction();
-    return () => {
-      cancelled = true;
-    };
-  }, [currentStep, crewMembers.length, uploadedDocuments.length, selectedVesselId]);
+    if (queue.length === 0) {
+      showToast('info', 'Chưa có tệp ảnh/PDF nào ở Bước 5 để kiểm tra AI.');
+      return;
+    }
+
+    batchAiCancelRef.current = false;
+    let checkedCount = 0;
+    let mismatchCount = 0;
+    let missing404Count = 0;
+
+    setBatchAiProgress({
+      running: true,
+      current: 0,
+      total: queue.length,
+      label: queue[0].label,
+    });
+
+    try {
+      for (let i = 0; i < queue.length; i++) {
+        if (batchAiCancelRef.current) break;
+        const item = queue[i];
+        setBatchAiProgress({
+          running: true,
+          current: i + 1,
+          total: queue.length,
+          label: item.label,
+          retryNotice: undefined,
+        });
+
+        const onRetryWait = (info: {
+          attempt: number;
+          maxRetries: number;
+          waitSeconds: number;
+          message: string;
+        }) => {
+          setBatchAiProgress({
+            running: true,
+            current: i + 1,
+            total: queue.length,
+            label: item.label,
+            retryNotice:
+              info.message ||
+              `Gemini đang giới hạn tốc độ (429) — tự chờ ${info.waitSeconds} giây rồi thử lại lần ${info.attempt}/${info.maxRetries}...`,
+          });
+        };
+
+        const beforeMissing = Boolean(
+          item.doc.serverUrl && fileStorageService.isServerUrlKnownMissing(item.doc.serverUrl)
+        );
+        const ver =
+          item.kind === 'CREW'
+            ? await analyzeCrewCertificateWithAi(item.crewId, {
+                docOverride: item.doc,
+                silentToast: true,
+                onRetryWait,
+              })
+            : await analyzeVesselDocumentWithAi(item.doc, {
+                silentToast: true,
+                onRetryWait,
+              });
+
+        if (ver) {
+          checkedCount += 1;
+          if (ver.nameMatchStatus === 'MISMATCH') {
+            mismatchCount += 1;
+          }
+        } else if (
+          beforeMissing ||
+          (item.doc.serverUrl && fileStorageService.isServerUrlKnownMissing(item.doc.serverUrl))
+        ) {
+          missing404Count += 1;
+        }
+
+        // Nghỉ 1.5 giây giữa mỗi giấy tờ để tránh bắn dồn dập gây 429
+        if (i < queue.length - 1 && !batchAiCancelRef.current) {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+      }
+
+      if (batchAiCancelRef.current) {
+        showToast('info', `Đã dừng kiểm tra AI (hoàn thành ${checkedCount}/${queue.length} giấy tờ).`);
+      } else if (missing404Count > 0) {
+        showToast(
+          'error',
+          `Hoàn tất kiểm tra AI: ${checkedCount}/${queue.length} giấy tờ hợp lệ; có ${missing404Count} tệp không còn trên máy chủ – vui lòng tải lại.`
+        );
+      } else if (mismatchCount > 0) {
+        showToast(
+          'error',
+          `Hoàn tất kiểm tra AI ${checkedCount}/${queue.length} giấy tờ: phát hiện ${mismatchCount} giấy tờ không khớp tên/phương tiện. Vui lòng xem cảnh báo đỏ bên dưới.`
+        );
+      } else {
+        showToast(
+          'success',
+          `Đã kiểm tra AI lần lượt ${checkedCount}/${queue.length} giấy tờ thành công.`
+        );
+      }
+    } finally {
+      setBatchAiProgress(null);
+      batchAiCancelRef.current = false;
+    }
+  };
+
+  // AI chỉ tự động bóc tách khi người dùng tải lên tệp ảnh/PDF mới để tránh gọi lặp 429 và tránh tải lại các tệp cũ không còn trên máy chủ.
 
   const uploadCrewCertificateForMember = async (crewId: string, file: File) => {
     const saved = await fileStorageService.saveUploadedFile(file, `crew_step5_${crewId}`);
@@ -1858,12 +2196,18 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       } (${tripCrew?.certNumber || catalogCrew?.certNumber || ''})`;
 
     const docId = `DOC-${Date.now()}`;
-    const draftTripNumber =
-      currentDraftTrip.tripNumber || `HS-2026-${String(existingTrips.length + 1).padStart(4, '0')}`;
-    let serverMeta: { serverUrl?: string; serverPath?: string; serverStoredName?: string } = {};
+    const draftTripNumber = getActiveDraftTripNumber();
+    let serverMeta: {
+      serverUrl?: string;
+      serverPath?: string;
+      serverStoredName?: string;
+      serverUploadStatus: 'UPLOADED' | 'FAILED';
+      serverUploadError?: string;
+    } = { serverUploadStatus: 'UPLOADED' };
     try {
-      const srv = await dossierArchiveService.uploadBlobToDossier(draftTripNumber, 'giay-to', file, {
+      const srv = await dossierArchiveService.uploadDataUrlToDossier(draftTripNumber, 'giay-to', {
         fileName: saved.fileName,
+        dataUrlOrBase64: saved.optimizedDataUrl,
         mimeType: saved.mimeType,
         category: 'CREW_CERTIFICATE',
         categoryName: `Chứng chỉ ${tripCrew?.positionTitle || 'thuyền viên'}`,
@@ -1875,9 +2219,28 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         serverUrl: srv.downloadUrl,
         serverPath: srv.relativePath,
         serverStoredName: srv.storedFileName,
+        serverUploadStatus: 'UPLOADED',
+        serverUploadError: undefined,
       };
-    } catch {
-      // Giữ lưu cục bộ IndexedDB nếu chưa kết nối phiên máy chủ
+      if (saved.wasEnhanced) {
+        showToast(
+          'success',
+          `Đã làm rõ & nén ảnh "${saved.fileName}" (${saved.originalFileSize} → ${saved.fileSize}) và lưu vào thư mục hồ sơ ${draftTripNumber}.`
+        );
+      }
+    } catch (uploadErr: any) {
+      const errMsg =
+        uploadErr instanceof Error && uploadErr.message
+          ? uploadErr.message
+          : 'Không thể kết nối máy chủ lưu trữ hồ sơ.';
+      serverMeta = {
+        serverUploadStatus: 'FAILED',
+        serverUploadError: errMsg,
+      };
+      showToast(
+        'error',
+        `Lưu tệp "${saved.fileName}" lên máy chủ thất bại: ${errMsg}. Bạn cần lưu lại lên máy chủ thành công trước khi nộp hồ sơ.`
+      );
     }
 
     const newDoc: UploadedDocument = {
@@ -1888,7 +2251,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       fileType: saved.fileType,
       fileSize: saved.fileSize,
       uploadedAt: saved.uploadedAt,
-      previewUrl: saved.previewUrl,
+      previewUrl: undefined,
       storageKey: saved.storageKey,
       ...serverMeta,
       mimeType: saved.mimeType,
@@ -2032,12 +2395,18 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       );
 
       const docId = `DOC-${Date.now()}`;
-      const draftTripNumber =
-        currentDraftTrip.tripNumber || `HS-2026-${String(existingTrips.length + 1).padStart(4, '0')}`;
-      let serverMeta: { serverUrl?: string; serverPath?: string; serverStoredName?: string } = {};
+      const draftTripNumber = getActiveDraftTripNumber();
+      let serverMeta: {
+        serverUrl?: string;
+        serverPath?: string;
+        serverStoredName?: string;
+        serverUploadStatus: 'UPLOADED' | 'FAILED';
+        serverUploadError?: string;
+      } = { serverUploadStatus: 'UPLOADED' };
       try {
-        const srv = await dossierArchiveService.uploadBlobToDossier(draftTripNumber, 'giay-to', file, {
+        const srv = await dossierArchiveService.uploadDataUrlToDossier(draftTripNumber, 'giay-to', {
           fileName: saved.fileName,
+          dataUrlOrBase64: saved.optimizedDataUrl,
           mimeType: saved.mimeType,
           category: targetCategory,
           categoryName: categoryNamesMap[targetCategory],
@@ -2049,9 +2418,28 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           serverUrl: srv.downloadUrl,
           serverPath: srv.relativePath,
           serverStoredName: srv.storedFileName,
+          serverUploadStatus: 'UPLOADED',
+          serverUploadError: undefined,
         };
-      } catch {
-        // Giữ lưu cục bộ IndexedDB nếu chưa kết nối phiên máy chủ
+        if (saved.wasEnhanced) {
+          showToast(
+            'success',
+            `Đã làm rõ & nén ảnh "${saved.fileName}" (${saved.originalFileSize} → ${saved.fileSize}) và lưu vào thư mục hồ sơ ${draftTripNumber}.`
+          );
+        }
+      } catch (uploadErr: any) {
+        const errMsg =
+          uploadErr instanceof Error && uploadErr.message
+            ? uploadErr.message
+            : 'Không thể kết nối máy chủ lưu trữ hồ sơ.';
+        serverMeta = {
+          serverUploadStatus: 'FAILED',
+          serverUploadError: errMsg,
+        };
+        showToast(
+          'error',
+          `Lưu tệp "${saved.fileName}" lên máy chủ thất bại: ${errMsg}. Bạn cần lưu lại lên máy chủ thành công trước khi nộp hồ sơ.`
+        );
       }
 
       const newDoc: UploadedDocument = {
@@ -2062,7 +2450,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         fileType: saved.fileType,
         fileSize: saved.fileSize,
         uploadedAt: saved.uploadedAt,
-        previewUrl: saved.previewUrl,
+        previewUrl: undefined,
         storageKey: saved.storageKey,
         ...serverMeta,
         mimeType: saved.mimeType,
@@ -2102,60 +2490,158 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     setUploadedDocuments(uploadedDocuments.filter((d) => d.id !== id));
   };
 
-  // Chỉ hiển thị cảnh báo lỗi khi AI phát hiện tên trên giấy chứng nhận KHÔNG KHỚP danh bạ
+  // Hiển thị cảnh báo khi tệp lưu lên máy chủ thất bại hoặc tệp không còn trên máy chủ (404)
+  const renderDocServerStatusBox = (doc?: UploadedDocument, onReupload?: () => void) => {
+    if (!doc) return null;
+    const hasLocal = Boolean(doc.storageKey || (doc.previewUrl && doc.previewUrl.startsWith('data:')));
+    const isMissing404 =
+      doc.serverUploadStatus === 'MISSING_ON_SERVER' ||
+      (Boolean(doc.serverUrl) && fileStorageService.isServerUrlKnownMissing(doc.serverUrl) && !hasLocal);
+
+    if (isMissing404) {
+      return (
+        <div className="mt-1.5 px-2.5 py-2 rounded-lg border bg-red-50 border-red-300 text-red-900 text-[11px] space-y-1 leading-snug">
+          <div className="flex items-start gap-1.5 font-extrabold">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
+            <span>{FILE_NOT_FOUND_ON_SERVER_MESSAGE}</span>
+          </div>
+          {onReupload && (
+            <button
+              type="button"
+              onClick={onReupload}
+              className="mt-1 px-2.5 py-1 rounded-md text-[10.5px] font-bold bg-red-600 hover:bg-red-700 text-white cursor-pointer transition inline-flex items-center gap-1"
+            >
+              <Upload className="w-3 h-3" />
+              <span>Tải lại tệp ngay</span>
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    const isServerUploadFailed =
+      doc.serverUploadStatus === 'FAILED' || (Boolean(doc.storageKey) && !doc.serverUrl);
+
+    if (isServerUploadFailed) {
+      const isRetrying = retryingServerDocId === doc.id;
+      return (
+        <div className="mt-1.5 px-2.5 py-2 rounded-lg border bg-rose-50 border-rose-300 text-rose-950 text-[11px] space-y-1 leading-snug">
+          <div className="flex items-start gap-1.5 font-extrabold">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-600" />
+            <span>Chưa lưu được tệp lên máy chủ (không thể nộp hồ sơ)</span>
+          </div>
+          {doc.serverUploadError && (
+            <p className="text-[10.5px] text-rose-800">{doc.serverUploadError}</p>
+          )}
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <button
+              type="button"
+              disabled={isRetrying}
+              onClick={() => void retryUploadDocToServer(doc.id)}
+              className="px-2.5 py-1 rounded-md text-[10.5px] font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer transition inline-flex items-center gap-1 disabled:opacity-60"
+            >
+              {isRetrying ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <RotateCcw className="w-3 h-3" />
+              )}
+              <span>{isRetrying ? 'Đang lưu lại...' : 'Thử lưu lại lên máy chủ'}</span>
+            </button>
+            {onReupload && (
+              <button
+                type="button"
+                onClick={onReupload}
+                className="px-2 py-1 rounded-md text-[10.5px] font-bold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 cursor-pointer transition"
+              >
+                Chọn tệp khác
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    return null;
+  };
+
+  // Hiển thị cảnh báo lỗi máy chủ/404 và lỗi khi AI phát hiện tên trên giấy chứng nhận KHÔNG KHỚP danh bạ
   const renderCrewAiResultBox = (
     cm: { crewId: string; fullName: string },
     linkedDoc?: UploadedDocument
   ) => {
+    const serverStatusBox = renderDocServerStatusBox(linkedDoc, () =>
+      triggerCrewCertUpload(cm.crewId)
+    );
     const liveEval = getLiveCrewAiEvaluation(cm, linkedDoc);
-    if (!liveEval || liveEval.liveStatus !== 'MISMATCH') return null;
+    const showMismatch = Boolean(liveEval && liveEval.liveStatus === 'MISMATCH');
 
-    const { verification, liveNote } = liveEval;
+    if (!serverStatusBox && !showMismatch) return null;
 
     return (
-      <div className="mt-1.5 px-2.5 py-2 rounded-lg border bg-red-50 border-red-300 text-red-900 text-[11px] space-y-1 leading-snug">
-        <div className="flex items-start gap-1.5 font-extrabold">
-          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
-          <span>Lỗi: Tên trên giấy chứng nhận KHÔNG KHỚP danh bạ</span>
-        </div>
+      <>
+        {serverStatusBox}
+        {showMismatch && liveEval && (
+          <div className="mt-1.5 px-2.5 py-2 rounded-lg border bg-red-50 border-red-300 text-red-900 text-[11px] space-y-1 leading-snug">
+            <div className="flex items-start gap-1.5 font-extrabold">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
+              <span>Lỗi: Tên trên giấy chứng nhận KHÔNG KHỚP danh bạ</span>
+            </div>
 
-        <p className="text-[11px] text-red-800">{liveNote}</p>
+            <p className="text-[11px] text-red-800">{liveEval.liveNote}</p>
 
-        {verification.extractedHolderName && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            <button
-              type="button"
-              onClick={() => applyExtractedHolderNameToCrew(cm.crewId, verification.extractedHolderName!)}
-              className="px-2 py-1 rounded-md text-[10.5px] font-bold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 cursor-pointer transition"
-            >
-              Dùng tên trên GCN ({verification.extractedHolderName})
-            </button>
-            <button
-              type="button"
-              onClick={() => triggerCrewCertUpload(cm.crewId)}
-              className="px-2 py-1 rounded-md text-[10.5px] font-bold bg-red-600 hover:bg-red-700 text-white cursor-pointer transition"
-            >
-              Tải lại GCN đúng người
-            </button>
+            {liveEval.verification.extractedHolderName && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyExtractedHolderNameToCrew(
+                      cm.crewId,
+                      liveEval.verification.extractedHolderName!
+                    )
+                  }
+                  className="px-2 py-1 rounded-md text-[10.5px] font-bold bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 cursor-pointer transition"
+                >
+                  Dùng tên trên GCN ({liveEval.verification.extractedHolderName})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => triggerCrewCertUpload(cm.crewId)}
+                  className="px-2 py-1 rounded-md text-[10.5px] font-bold bg-red-600 hover:bg-red-700 text-white cursor-pointer transition"
+                >
+                  Tải lại GCN đúng người
+                </button>
+              </div>
+            )}
           </div>
         )}
-      </div>
+      </>
     );
   };
 
-  // Chỉ hiển thị cảnh báo lỗi khi AI phát hiện giấy tờ phương tiện KHÔNG KHỚP tên/số ĐK tàu
+  // Hiển thị cảnh báo lỗi máy chủ/404 và lỗi khi AI phát hiện giấy tờ phương tiện KHÔNG KHỚP tên/số ĐK tàu
   const renderVesselDocAiResultBox = (doc?: UploadedDocument) => {
+    const serverStatusBox = renderDocServerStatusBox(
+      doc,
+      doc ? () => triggerCategoryDocUpload(doc.category) : undefined
+    );
     const ver = doc?.aiVerification;
-    if (!ver || ver.nameMatchStatus !== 'MISMATCH') return null;
+    const showMismatch = Boolean(ver && ver.nameMatchStatus === 'MISMATCH');
+
+    if (!serverStatusBox && !showMismatch) return null;
 
     return (
-      <div className="mt-1.5 px-2.5 py-2 rounded-lg border bg-red-50 border-red-300 text-red-900 text-[11px] space-y-1 leading-snug">
-        <div className="flex items-start gap-1.5 font-extrabold">
-          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
-          <span>Lỗi: Giấy tờ không khớp tên/số ĐK phương tiện</span>
-        </div>
-        <p className="text-[11px] text-red-800">{ver.comparisonNote}</p>
-      </div>
+      <>
+        {serverStatusBox}
+        {showMismatch && ver && (
+          <div className="mt-1.5 px-2.5 py-2 rounded-lg border bg-red-50 border-red-300 text-red-900 text-[11px] space-y-1 leading-snug">
+            <div className="flex items-start gap-1.5 font-extrabold">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-600" />
+              <span>Lỗi: Giấy tờ không khớp tên/số ĐK phương tiện</span>
+            </div>
+            <p className="text-[11px] text-red-800">{ver.comparisonNote}</p>
+          </div>
+        )}
+      </>
     );
   };
 
@@ -2183,7 +2669,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       });
     }
 
-    setUploadedDocuments([...reusable, ...preserved]);
+    const mergedDocs = [...reusable, ...preserved];
+    setUploadedDocuments(mergedDocs);
+    void syncReusedDocsIntoCurrentTripFolder(mergedDocs, { silent: false });
     const reusedCount = crewCertChecks.filter((c) => c.canReuse).length;
     const reqCount = crewCertChecks.filter((c) => c.requiresStep5Upload).length;
     showToast(
@@ -2206,39 +2694,95 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     setPendingCopyTrip(prev);
   };
 
-  const handleConfirmCopyFromPreviousTrip = () => {
+  const handleConfirmCopyFromPreviousTrip = async () => {
     const prev = pendingCopyTrip;
-    if (!prev) return;
-    setPendingCopyTrip(null);
+    if (!prev || isCopyingPrevTrip) return;
 
-    const copiedCrew = prev.crewMembers.map((c) => ({
-      crewId: c.crewId,
-      fullName: c.fullName,
-      positionTitle: c.positionTitle,
-      certNumber: c.certNumber,
-      certExpireDate: c.certExpireDate,
-      nationality: c.nationality || 'Việt Nam',
-      birthDate: c.birthDate || '1982',
-      birthPlace: c.birthPlace || 'Quảng Ngãi',
-      passportNumber: c.passportNumber || '',
-    }));
-    setCrewMembers(copiedCrew);
-    const copiedCaptain = copiedCrew.find((m) =>
-      (m.positionTitle || '').toLowerCase().includes('thuyền trưởng')
-    );
-    if (copiedCaptain && crewCatalog.some((c) => c.id === copiedCaptain.crewId)) {
-      setSelectedCaptainId(copiedCaptain.crewId);
+    setIsCopyingPrevTrip(true);
+    try {
+      const copiedCrew = prev.crewMembers.map((c) => ({
+        crewId: c.crewId,
+        fullName: c.fullName,
+        positionTitle: c.positionTitle,
+        certNumber: c.certNumber,
+        certExpireDate: c.certExpireDate,
+        nationality: c.nationality || 'Việt Nam',
+        birthDate: c.birthDate || '1982',
+        birthPlace: c.birthPlace || 'Quảng Ngãi',
+        passportNumber: c.passportNumber || '',
+      }));
+      setCrewMembers(copiedCrew);
+      const copiedCaptain = copiedCrew.find((m) =>
+        (m.positionTitle || '').toLowerCase().includes('thuyền trưởng')
+      );
+      if (copiedCaptain && crewCatalog.some((c) => c.id === copiedCaptain.crewId)) {
+        setSelectedCaptainId(copiedCaptain.crewId);
+      }
+      setCargoTons(prev.cargoTons);
+      setCargoDescription(prev.cargoDescription || '');
+      setTripSeqOfDay((prev.tripSeqOfDay || 1) + 1);
+
+      const targetTripNumber = getActiveDraftTripNumber();
+      let copiedCount = 0;
+      let missingNames = '';
+      let failedNames = '';
+
+      if (prev.uploadedDocuments && prev.uploadedDocuments.length > 0) {
+        const preparedDocs: UploadedDocument[] = prev.uploadedDocuments.map((doc) => ({
+          ...doc,
+          serverUploadStatus: undefined,
+          serverUploadError: undefined,
+        }));
+        const copyResult = await dossierArchiveService.ensureTripDocumentsOwnedOnServer(
+          targetTripNumber,
+          preparedDocs,
+          currentUser.fullName
+        );
+        const dbSafeDocs = dossierArchiveService.stripInlinePreviewsForDb(copyResult.updatedDocs);
+        setUploadedDocuments(dbSafeDocs);
+        copiedCount = copyResult.copiedCount + copyResult.uploadedCount;
+        missingNames = copyResult.missingOnServerDocs
+          .map((d) => d.fileName || d.categoryName)
+          .join(', ');
+        failedNames = copyResult.failedDocs
+          .map((d) => d.fileName || d.categoryName)
+          .join(', ');
+      }
+
+      setPendingCopyTrip(null);
+
+      if (missingNames) {
+        showToast(
+          'error',
+          `Đã sao chép thông tin chuyến ${prev.tripNumber}, nhưng có tệp không còn trên máy chủ – vui lòng tải lại ở Bước 5: ${missingNames}.`
+        );
+      } else if (failedNames) {
+        showToast(
+          'error',
+          `Đã sao chép thông tin chuyến ${prev.tripNumber}, nhưng chưa sao chép được tệp vào thư mục ${targetTripNumber}: ${failedNames}.`
+        );
+      } else if (copiedCount > 0) {
+        showToast(
+          'success',
+          `Đã sao chép chuyến ${prev.tripNumber} và copy ${copiedCount} tệp giấy tờ vào thư mục hồ sơ mới ${targetTripNumber}!`
+        );
+      } else {
+        showToast(
+          'success',
+          'Đã sao chép thành công! Thông tin đội ngũ, hàng hóa và giấy tờ đã được nạp sẵn.'
+        );
+      }
+    } catch (err: any) {
+      showToast(
+        'error',
+        err?.message || 'Không thể sao chép tệp giấy tờ từ chuyến trước sang thư mục hồ sơ mới.'
+      );
+    } finally {
+      setIsCopyingPrevTrip(false);
     }
-    setCargoTons(prev.cargoTons);
-    setCargoDescription(prev.cargoDescription || '');
-    setTripSeqOfDay((prev.tripSeqOfDay || 1) + 1);
-    if (prev.uploadedDocuments) {
-      setUploadedDocuments(prev.uploadedDocuments);
-    }
-    showToast('success', 'Đã sao chép thành công! Thông tin đội ngũ, hàng hóa và giấy tờ đã được nạp sẵn.');
   };
 
-  const handleCopyCrewFromPrevious = () => {
+  const handleCopyCrewFromPrevious = async () => {
     const prev = repository.getLatestTripForVessel(selectedVesselId);
     if (!prev || !prev.crewMembers || prev.crewMembers.length === 0) {
       showToast('info', 'Chưa có danh sách thuyền viên chuyến trước của tàu này.');
@@ -2261,6 +2805,38 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     );
     if (copiedCaptain && crewCatalog.some((c) => c.id === copiedCaptain.crewId)) {
       setSelectedCaptainId(copiedCaptain.crewId);
+    }
+
+    // Đồng thời copy tệp chứng chỉ thuyền viên từ chuyến trước vào thư mục hồ sơ mới trên Server
+    const prevCrewCertDocs = (prev.uploadedDocuments || []).filter(
+      (d) => d.category === 'CREW_CERTIFICATE' && (d.serverUrl || d.storageKey)
+    );
+    if (prevCrewCertDocs.length > 0) {
+      const targetTripNumber = getActiveDraftTripNumber();
+      const copyRes = await dossierArchiveService.ensureTripDocumentsOwnedOnServer(
+        targetTripNumber,
+        prevCrewCertDocs.map((d) => ({
+          ...d,
+          serverUploadStatus: undefined,
+          serverUploadError: undefined,
+        })),
+        currentUser.fullName
+      );
+      const dbSafeCrewDocs = dossierArchiveService.stripInlinePreviewsForDb(copyRes.updatedDocs);
+      setUploadedDocuments((prevDocs) => {
+        const copiedCrewIds = new Set(dbSafeCrewDocs.map((d) => d.crewId).filter(Boolean));
+        const kept = prevDocs.filter(
+          (d) => !(d.category === 'CREW_CERTIFICATE' && d.crewId && copiedCrewIds.has(d.crewId))
+        );
+        return [...kept, ...dbSafeCrewDocs];
+      });
+      if (copyRes.copiedCount + copyRes.uploadedCount > 0) {
+        showToast(
+          'success',
+          `Đã nạp đội ngũ thuyền viên và copy ${copyRes.copiedCount + copyRes.uploadedCount} chứng chỉ từ chuyến ${prev.tripNumber} vào thư mục ${targetTripNumber}!`
+        );
+        return;
+      }
     }
     showToast('success', 'Đã nạp nguyên đội ngũ thuyền viên của chuyến gần nhất!');
   };
@@ -2318,7 +2894,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   };
 
   // Nộp hồ sơ chính thức (Bước 6)
-  const handleSubmitTrip = () => {
+  const handleSubmitTrip = async () => {
+    if (isSubmittingTrip) return;
+
     if (missingOrExpiredCrewCerts.length > 0) {
       const names = missingOrExpiredCrewCerts
         .map((c) => `${c.fullName || c.positionTitle} (${c.isExpired ? 'Hết hạn' : 'Chưa nộp trước đó'})`)
@@ -2339,6 +2917,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           ? `[${firstFailed.code}] ${firstFailed.message}`
           : 'Hồ sơ có hạng mục kiểm tra chưa đạt. Vui lòng khắc phục trước khi gửi.'
       );
+      if (firstFailed?.targetStep === 5) {
+        setCurrentStep(5);
+      }
       return;
     }
 
@@ -2360,71 +2941,108 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       return;
     }
 
-    const res = repository.submitTripDossier(
-      {
-        ...currentDraftTrip,
-        id: existingTrip?.id || stableNewTripIdRef.current,
-        tripNumber: existingTrip?.tripNumber || stableNewTripNumberRef.current,
+    const targetTripNumber = getActiveDraftTripNumber();
+    setIsSubmittingTrip(true);
+    try {
+      // Bảo đảm toàn bộ tệp mới tải lên và tệp dùng lại đều đã lưu/sao chép vào đúng thư mục máy chủ của hồ sơ hiện tại
+      const serverSyncCheck = await dossierArchiveService.ensureTripDocumentsOwnedOnServer(
+        targetTripNumber,
         uploadedDocuments,
-        feeTransactionCode: feeTransactionCode.trim() || undefined,
-      } as TripRecord,
-      currentUser
-    );
+        currentUser.fullName
+      );
+      // Cơ sở dữ liệu chỉ lưu đường dẫn trên Server (loại bỏ dữ liệu ảnh base64 nội tuyến)
+      const finalDocuments = dossierArchiveService.stripInlinePreviewsForDb(
+        serverSyncCheck.updatedDocs
+      );
+      setUploadedDocuments(finalDocuments);
 
-    if (!res.success || !res.trip) {
-      showToast('error', res.error || 'Không thể nộp hồ sơ. Vui lòng kiểm tra lại.');
-      return;
+      if (serverSyncCheck.missingOnServerDocs.length > 0) {
+        const missingNames = serverSyncCheck.missingOnServerDocs
+          .map((d) => d.fileName || d.categoryName)
+          .join(', ');
+        showToast(
+          'error',
+          `Không thể nộp hồ sơ: ${FILE_NOT_FOUND_ON_SERVER_MESSAGE} (${missingNames}).`
+        );
+        setCurrentStep(5);
+        return;
+      }
+
+      const unsyncedDocs = finalDocuments.filter(
+        (d) => d.serverUploadStatus === 'FAILED' || (Boolean(d.storageKey) && !d.serverUrl)
+      );
+      if (serverSyncCheck.failedDocs.length > 0 || unsyncedDocs.length > 0) {
+        const failedNames = [
+          ...serverSyncCheck.failedDocs.map((d) => d.fileName || d.categoryName),
+          ...unsyncedDocs.map((d) => d.fileName || d.categoryName),
+        ]
+          .filter((v, idx, arr) => arr.indexOf(v) === idx)
+          .join(', ');
+        showToast(
+          'error',
+          `Không thể nộp hồ sơ vì có tệp chưa lưu được lên máy chủ: ${failedNames}. Vui lòng kiểm tra và tải lại ở Bước 5.`
+        );
+        setCurrentStep(5);
+        return;
+      }
+
+      const res = repository.submitTripDossier(
+        {
+          ...currentDraftTrip,
+          id: existingTrip?.id || stableNewTripIdRef.current,
+          tripNumber: targetTripNumber,
+          uploadedDocuments: finalDocuments,
+          feeTransactionCode: feeTransactionCode.trim() || undefined,
+        } as TripRecord,
+        currentUser
+      );
+
+      if (!res.success || !res.trip) {
+        showToast('error', res.error || 'Không thể nộp hồ sơ. Vui lòng kiểm tra lại.');
+        return;
+      }
+
+      const submittedTrip = res.trip;
+      syncTripCrewAndCertificatesToSystem(crewMembers, selectedVesselId, finalDocuments, currentUser);
+      void firestoreSyncService.flushBucketNow('trips');
+
+      try {
+        await dossierArchiveService.syncTripToServer(submittedTrip, {
+          actorName: currentUser.fullName,
+          syncPendingAttachments: false,
+        });
+      } catch (archiveErr: any) {
+        console.warn('[CreateTripPage] Đồng bộ bản ghi ho-so-chuyen.json sau nộp hồ sơ thất bại:', archiveErr);
+      }
+
+      const emailStage =
+        normalizeStatus(submittedTrip.status) === 'CHO_SO_XU_LY'
+          ? 'RESUBMITTED_TO_DEPT'
+          : 'NEW_DOSSIER_TO_PORT';
+      void dispatchNewDossierEmailNotification({
+        trip: submittedTrip,
+        actor: currentUser,
+        stage: emailStage,
+        isResubmission: existingTrip ? normalizeStatus(existingTrip.status) === 'TRA_CHU_TAU' : false,
+      }).catch(() => {});
+
+      const destinationText =
+        normalizeStatus(submittedTrip.status) === 'CHO_SO_XU_LY'
+          ? 'Hồ sơ đã chuyển thẳng về Chuyên viên Phòng ATGT (Sở Xây dựng) và gửi email thông báo nhóm xử lý tiếp theo (Giám đốc BQL Cảng, Trưởng phòng ATGT).'
+          : `Hồ sơ đã chuyển về Ban Quản lý Cảng (${submittedTrip.departurePortName}) và gửi email thông báo nhóm xử lý tiếp theo (Giám đốc BQL Cảng, Trưởng phòng ATGT).`;
+      showToast(
+        'success',
+        `Nộp hồ sơ ${submittedTrip.tripNumber} thành công! ${destinationText}`
+      );
+      setTimeout(() => onNavigate('trip-detail', submittedTrip.id), 650);
+    } catch (err: any) {
+      showToast(
+        'error',
+        err?.message || 'Không thể xác nhận lưu tệp lên máy chủ. Vui lòng kiểm tra kết nối và thử lại.'
+      );
+    } finally {
+      setIsSubmittingTrip(false);
     }
-
-    const submittedTrip = res.trip;
-    syncTripCrewAndCertificatesToSystem(crewMembers, selectedVesselId, uploadedDocuments, currentUser);
-    void firestoreSyncService.flushBucketNow('trips');
-    void dossierArchiveService
-      .syncTripToServer(submittedTrip, {
-        actorName: currentUser.fullName,
-        syncPendingAttachments: true,
-      })
-      .then((syncRes) => {
-        if (syncRes.uploadedCount > 0 && submittedTrip.uploadedDocuments?.length) {
-          const latest = repository.getTripById(submittedTrip.id);
-          if (latest) {
-            const byId = new Map(submittedTrip.uploadedDocuments.map((d) => [d.id, d]));
-            const mergedDocs = (latest.uploadedDocuments || []).map((doc) => {
-              const syncedDoc = byId.get(doc.id);
-              if (!syncedDoc?.serverUrl || doc.serverUrl) return doc;
-              return {
-                ...doc,
-                serverUrl: syncedDoc.serverUrl,
-                serverPath: syncedDoc.serverPath,
-                serverStoredName: syncedDoc.serverStoredName,
-              };
-            });
-            repository.saveTrip({ ...latest, uploadedDocuments: mergedDocs });
-          }
-        }
-      })
-      .catch(() => {});
-
-    const emailStage =
-      normalizeStatus(submittedTrip.status) === 'CHO_SO_XU_LY'
-        ? 'RESUBMITTED_TO_DEPT'
-        : 'NEW_DOSSIER_TO_PORT';
-    void dispatchNewDossierEmailNotification({
-      trip: submittedTrip,
-      actor: currentUser,
-      stage: emailStage,
-      isResubmission: existingTrip ? normalizeStatus(existingTrip.status) === 'TRA_CHU_TAU' : false,
-    }).catch(() => {});
-
-    const destinationText =
-      normalizeStatus(submittedTrip.status) === 'CHO_SO_XU_LY'
-        ? 'Hồ sơ đã chuyển thẳng về Chuyên viên Phòng ATGT (Sở Xây dựng) và gửi email thông báo nhóm xử lý tiếp theo (Giám đốc BQL Cảng, Trưởng phòng ATGT).'
-        : `Hồ sơ đã chuyển về Ban Quản lý Cảng (${submittedTrip.departurePortName}) và gửi email thông báo nhóm xử lý tiếp theo (Giám đốc BQL Cảng, Trưởng phòng ATGT).`;
-    showToast(
-      'success',
-      `Nộp hồ sơ ${submittedTrip.tripNumber} thành công! ${destinationText}`
-    );
-    setTimeout(() => onNavigate('trip-detail', submittedTrip.id), 650);
   };
 
   // Chat AI
@@ -3948,15 +4566,72 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                onClick={handleReloadDefaultShipDocs}
-                className="px-3.5 py-2 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-2xs"
-                title="Tự động nạp và cập nhật lại các giấy tờ tái sử dụng của tàu và thuyền viên"
+                onClick={() => void handleRunSequentialStep5AiCheck()}
+                className={`px-3.5 py-2 text-xs font-bold rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-2xs border ${
+                  batchAiProgress?.running
+                    ? 'text-rose-800 bg-rose-50 hover:bg-rose-100 border-rose-300'
+                    : 'text-blue-800 bg-blue-50 hover:bg-blue-100 border-blue-300'
+                }`}
+                title="Kiểm tra AI lần lượt từng giấy tờ, có thời gian chờ và tự thử lại khi gặp lỗi 429"
               >
-                <RotateCcw className="w-4 h-4 text-emerald-600" />
-                <span>Đồng bộ giấy tờ dùng lại của tàu</span>
+                {batchAiProgress?.running ? (
+                  <Loader2 className="w-4 h-4 text-rose-600 animate-spin" />
+                ) : (
+                  <Sparkles className="w-4 h-4 text-blue-600" />
+                )}
+                <span>
+                  {batchAiProgress?.running
+                    ? `Dừng kiểm tra AI (${batchAiProgress.current}/${batchAiProgress.total})`
+                    : 'Kiểm tra AI lần lượt'}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={isSyncingReusedDocs}
+                onClick={handleReloadDefaultShipDocs}
+                className="px-3.5 py-2 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-2xs disabled:opacity-60"
+                title="Tự động nạp và sao chép các giấy tờ tái sử dụng của tàu và thuyền viên sang thư mục hồ sơ hiện tại"
+              >
+                {isSyncingReusedDocs ? (
+                  <Loader2 className="w-4 h-4 text-emerald-600 animate-spin" />
+                ) : (
+                  <RotateCcw className="w-4 h-4 text-emerald-600" />
+                )}
+                <span>{isSyncingReusedDocs ? 'Đang sao chép tệp...' : 'Đồng bộ giấy tờ dùng lại của tàu'}</span>
               </button>
             </div>
           </div>
+
+          {batchAiProgress?.running && (
+            <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-950 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0" />
+                <div className="min-w-0">
+                  <p className="font-bold truncate">
+                    Đang kiểm tra AI lần lượt ({batchAiProgress.current}/{batchAiProgress.total}): {batchAiProgress.label}
+                  </p>
+                  {batchAiProgress.retryNotice ? (
+                    <p className="text-[11px] text-amber-800 font-semibold mt-0.5">
+                      {batchAiProgress.retryNotice}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-blue-700 mt-0.5">
+                      Hệ thống xử lý từng giấy tờ kèm khoảng chờ để tránh giới hạn tốc độ 429.
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  batchAiCancelRef.current = true;
+                }}
+                className="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 font-bold text-[11px] cursor-pointer shrink-0"
+              >
+                Dừng lại
+              </button>
+            </div>
+          )}
 
           {/* Thanh tổng hợp tình trạng hồ sơ giấy tờ */}
           <div
@@ -5235,12 +5910,16 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             ) : (
               <button
                 type="button"
-                disabled={step6InspectionSummary.hasBlockingFailure || isBpBlocked}
-                onClick={handleSubmitTrip}
+                disabled={step6InspectionSummary.hasBlockingFailure || isBpBlocked || isSubmittingTrip}
+                onClick={() => void handleSubmitTrip()}
                 className="px-8 py-4 text-base font-black text-white bg-blue-600 hover:bg-blue-700 active:bg-blue-800 disabled:bg-slate-300 disabled:cursor-not-allowed rounded-xl flex items-center gap-3 shadow-lg transition cursor-pointer"
               >
-                <Send className="w-5 h-5" />
-                <span>Xác nhận khai và gửi hồ sơ</span>
+                {isSubmittingTrip ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Send className="w-5 h-5" />
+                )}
+                <span>{isSubmittingTrip ? 'Đang lưu tệp & gửi hồ sơ...' : 'Xác nhận khai và gửi hồ sơ'}</span>
               </button>
             )}
           </div>
@@ -5358,22 +6037,25 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
               Sao chép thông tin từ chuyến {pendingCopyTrip.tripNumber}?
             </h3>
             <p className="text-slate-600 leading-relaxed">
-              Hệ thống sẽ nạp lại danh sách thuyền viên ({pendingCopyTrip.crewMembers.length} người), hàng hóa ({pendingCopyTrip.cargoTons} tấn) và giấy tờ đính kèm ({pendingCopyTrip.uploadedDocuments?.length || 4} tệp). Bạn chỉ cần cập nhật giờ xuất bến.
+              Hệ thống sẽ nạp lại danh sách thuyền viên ({pendingCopyTrip.crewMembers.length} người), hàng hóa ({pendingCopyTrip.cargoTons} tấn) và tự động <strong>sao chép {pendingCopyTrip.uploadedDocuments?.length || 0} tệp giấy tờ</strong> từ thư mục <span className="font-mono font-bold text-slate-800">{pendingCopyTrip.tripNumber}</span> sang thư mục hồ sơ mới <span className="font-mono font-bold text-blue-700">{getActiveDraftTripNumber()}</span> trên Server. Bạn chỉ cần cập nhật giờ xuất bến.
             </p>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={isCopyingPrevTrip}
                 onClick={() => setPendingCopyTrip(null)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-semibold cursor-pointer"
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-semibold cursor-pointer disabled:opacity-50"
               >
                 Hủy bỏ
               </button>
               <button
                 type="button"
-                onClick={handleConfirmCopyFromPreviousTrip}
-                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold cursor-pointer"
+                disabled={isCopyingPrevTrip}
+                onClick={() => void handleConfirmCopyFromPreviousTrip()}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
               >
-                Đồng ý sao chép
+                {isCopyingPrevTrip && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isCopyingPrevTrip ? 'Đang sao chép ảnh...' : 'Đồng ý sao chép'}</span>
               </button>
             </div>
           </div>

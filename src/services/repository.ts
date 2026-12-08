@@ -5403,6 +5403,10 @@ class Repository {
   }
 
   public exportFullBackupJson(): string {
+    const safeUsers = this.getAllUsers().map((u) => {
+      const { password: _pw, ...rest } = u;
+      return rest;
+    });
     return JSON.stringify(
       {
         schema: 'VRSB_QUANG_NGAI_BACKUP_V1',
@@ -5411,10 +5415,13 @@ class Repository {
         data: {
           trips: this.getTrips(),
           incomingDossiers: this.getIncomingDossiers(),
+          incomingConfig: this.getItem(STORAGE_KEYS.INCOMING_CONFIG, null),
+          orderConfig: this.getItem(STORAGE_KEYS.ORDER_CONFIG, null),
           vessels: this.getVessels(),
           crew: this.getCrew(),
           ports: this.getPorts(),
           routes: this.getRoutes(),
+          users: safeUsers,
           weather: this.getWeather(),
           rules: this.getRulesConfig(),
           shifts: this.getDutyShifts(),
@@ -5452,6 +5459,8 @@ class Repository {
       }
       this.setItem(STORAGE_KEYS.TRIPS, d.trips.map((t: TripRecord) => ({ ...t, status: normalizeStatus(t.status) })));
       if (Array.isArray(d.incomingDossiers)) this.setItem(STORAGE_KEYS.INCOMING_DOSSIERS, d.incomingDossiers);
+      if (d.incomingConfig) this.setItem(STORAGE_KEYS.INCOMING_CONFIG, d.incomingConfig);
+      if (d.orderConfig) this.setItem(STORAGE_KEYS.ORDER_CONFIG, d.orderConfig);
       this.setItem(STORAGE_KEYS.VESSELS, d.vessels);
       this.setItem(STORAGE_KEYS.CREW, d.crew);
       if (Array.isArray(d.ports)) this.setItem(STORAGE_KEYS.PORTS, d.ports);

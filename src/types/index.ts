@@ -357,6 +357,8 @@ export interface UploadedDocument {
   serverUrl?: string;
   serverPath?: string;
   serverStoredName?: string;
+  serverUploadStatus?: 'UPLOADED' | 'FAILED' | 'MISSING_ON_SERVER';
+  serverUploadError?: string;
   mimeType?: string;
   crewId?: string;
   note?: string;

@@ -3,9 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { IncomingDossier, TripRecord } from '../types';
+import { IncomingDossier, TripRecord, UploadedDocument } from '../types';
 import { sessionManager } from './sessionManager';
-import { fileStorageService } from './fileStorageService';
+import {
+  FILE_NOT_FOUND_ON_SERVER_MESSAGE,
+  fileStorageService,
+} from './fileStorageService';
 
 export type ServerDossierSubFolder = 'giay-to' | 'lenh-cap-phep';
 
@@ -238,7 +241,320 @@ export const dossierArchiveService = {
   },
 
   /**
-   * Đồng bộ dữ liệu hồ sơ chuyến + các giấy tờ đã lưu cục bộ (nếu chưa đẩy lên server) vào `<root>/<mã_hồ_sơ>/`
+   * Sao chép tệp dùng lại từ thư mục hồ sơ khác sang thư mục hồ sơ hiện tại trên Server.
+   */
+  async copyFileToDossier(
+    targetTripNumber: string,
+    params: {
+      sourceServerUrl: string;
+      targetSubFolder?: ServerDossierSubFolder;
+      fileName?: string;
+      category?: string;
+      categoryName?: string;
+      docId?: string;
+      note?: string;
+      uploadedByName?: string;
+      overwriteSameName?: boolean;
+    }
+  ): Promise<{ file: ServerArchivedFile | null; notFound?: boolean; error?: string }> {
+    const cleanCode = targetTripNumber?.trim();
+    if (!cleanCode) {
+      return { file: null, error: 'Thiếu mã hồ sơ đích để sao chép tệp trên Server.' };
+    }
+
+    const res = await fetch(`/api/dossiers/${encodeURIComponent(cleanCode)}/copy-file`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
+      body: JSON.stringify({
+        sourceServerUrl: params.sourceServerUrl,
+        targetSubFolder: params.targetSubFolder || 'giay-to',
+        fileName: params.fileName,
+        category: params.category,
+        categoryName: params.categoryName,
+        docId: params.docId,
+        note: params.note,
+        uploadedByName: params.uploadedByName,
+        overwriteSameName: params.overwriteSameName ?? false,
+      }),
+    });
+
+    if (res.status === 401) {
+      sessionManager.handleUnauthorizedResponse();
+      throw new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+    }
+
+    const data = await res.json().catch(() => null);
+    if (res.status === 404) {
+      fileStorageService.markServerUrlMissing(params.sourceServerUrl);
+      return {
+        file: null,
+        notFound: true,
+        error: data?.message || FILE_NOT_FOUND_ON_SERVER_MESSAGE,
+      };
+    }
+
+    if (!res.ok || !data?.success || !data?.file) {
+      return {
+        file: null,
+        error: data?.message || data?.error || 'Không thể sao chép tệp sang thư mục hồ sơ hiện tại.',
+      };
+    }
+
+    fileStorageService.clearMissingServerUrl(data.file.downloadUrl);
+    return { file: data.file as ServerArchivedFile };
+  },
+
+  /**
+   * Kiểm tra xem một serverUrl đã thuộc thư mục hồ sơ hiện tại hay đang trỏ sang hồ sơ khác.
+   */
+  isServerUrlOwnedByTrip(serverUrl: string | undefined, tripNumber: string): boolean {
+    if (!serverUrl || !tripNumber?.trim()) return false;
+    const match = serverUrl.trim().match(/^\/api\/dossiers\/([^/?#]+)\/files\//i);
+    if (!match) return false;
+    try {
+      const ownerCode = decodeURIComponent(match[1]).trim();
+      const targetCode = tripNumber.trim().replace(/\s+/g, '_');
+      return ownerCode === tripNumber.trim() || ownerCode === targetCode;
+    } catch {
+      return false;
+    }
+  },
+
+  /**
+   * Loại bỏ chuỗi ảnh base64 nội tuyến (`previewUrl`) khi tài liệu đã có đường dẫn máy chủ (`serverUrl`),
+   * đảm bảo cơ sở dữ liệu chỉ lưu đường dẫn tệp thay vì dữ liệu nhị phân.
+   */
+  stripInlinePreviewsForDb(docs: UploadedDocument[]): UploadedDocument[] {
+    if (!Array.isArray(docs)) return [];
+    return docs.map((doc) => {
+      if (doc.previewUrl && doc.previewUrl.startsWith('data:') && doc.serverUrl) {
+        const cleaned: UploadedDocument = { ...doc };
+        delete cleaned.previewUrl;
+        return cleaned;
+      }
+      return doc;
+    });
+  },
+
+  /**
+   * Đảm bảo mọi giấy tờ đính kèm của hồ sơ đều có tệp vật lý nằm trong chính thư mục `<tripNumber>/giay-to/` trên Server:
+   * - Nếu dùng lại từ hồ sơ khác (`serverUrl` thuộc mã hồ sơ khác) -> gọi API copy sang thư mục hiện tại.
+   * - Nếu chỉ có bản cục bộ (`storageKey`/`previewUrl`) hoặc tải lên trước đó bị lỗi -> tải lên Server.
+   * - Nếu nguồn trả về 404 và không có bản cục bộ -> đánh dấu `MISSING_ON_SERVER` kèm thông báo rõ ràng.
+   */
+  async ensureTripDocumentsOwnedOnServer(
+    tripNumber: string,
+    docs: UploadedDocument[],
+    actorName?: string
+  ): Promise<{
+    updatedDocs: UploadedDocument[];
+    copiedCount: number;
+    uploadedCount: number;
+    failedDocs: UploadedDocument[];
+    missingOnServerDocs: UploadedDocument[];
+  }> {
+    const cleanCode = tripNumber?.trim();
+    if (!cleanCode || !Array.isArray(docs) || docs.length === 0) {
+      return {
+        updatedDocs: docs || [],
+        copiedCount: 0,
+        uploadedCount: 0,
+        failedDocs: [],
+        missingOnServerDocs: [],
+      };
+    }
+
+    let copiedCount = 0;
+    let uploadedCount = 0;
+    const failedDocs: UploadedDocument[] = [];
+    const missingOnServerDocs: UploadedDocument[] = [];
+    const updatedDocs: UploadedDocument[] = [];
+
+    for (const origDoc of docs) {
+      const doc: UploadedDocument = { ...origDoc };
+      const hasLocalSource = Boolean(
+        doc.storageKey || (doc.previewUrl && doc.previewUrl.startsWith('data:'))
+      );
+
+      // 1. Nếu có serverUrl thuộc hồ sơ KHÁC -> sao chép sang thư mục hồ sơ hiện tại
+      if (doc.serverUrl && !this.isServerUrlOwnedByTrip(doc.serverUrl, cleanCode)) {
+        try {
+          const copyRes = await this.copyFileToDossier(cleanCode, {
+            sourceServerUrl: doc.serverUrl,
+            targetSubFolder: 'giay-to',
+            fileName: doc.fileName,
+            category: doc.category,
+            categoryName: doc.categoryName,
+            docId: doc.id,
+            note: doc.note,
+            uploadedByName: actorName,
+            overwriteSameName: true,
+          });
+
+          if (copyRes.file) {
+            doc.serverUrl = copyRes.file.downloadUrl;
+            doc.serverPath = copyRes.file.relativePath;
+            doc.serverStoredName = copyRes.file.storedFileName;
+            doc.fileSize = `${Math.max(1, Math.round(copyRes.file.sizeBytes / 1024))} KB`;
+            doc.serverUploadStatus = 'UPLOADED';
+            doc.serverUploadError = undefined;
+            if (doc.previewUrl && doc.previewUrl.startsWith('data:')) {
+              delete doc.previewUrl;
+            }
+            copiedCount += 1;
+            updatedDocs.push(doc);
+            continue;
+          }
+
+          if (copyRes.notFound && !hasLocalSource) {
+            doc.serverUploadStatus = 'MISSING_ON_SERVER';
+            doc.serverUploadError = FILE_NOT_FOUND_ON_SERVER_MESSAGE;
+            missingOnServerDocs.push(doc);
+            updatedDocs.push(doc);
+            continue;
+          }
+
+          // Nếu nguồn 404 hoặc lỗi nhưng còn bản cục bộ trong IndexedDB -> đẩy bản cục bộ lên thư mục hiện tại
+          if (hasLocalSource) {
+            const localData = await fileStorageService.resolveFileDataUrl(
+              doc.storageKey,
+              doc.previewUrl && doc.previewUrl.startsWith('data:') ? doc.previewUrl : undefined
+            );
+            if (localData && localData.startsWith('data:')) {
+              const saved = await this.uploadDataUrlToDossier(cleanCode, 'giay-to', {
+                fileName: doc.fileName || `${doc.id}.pdf`,
+                dataUrlOrBase64: localData,
+                mimeType: doc.mimeType,
+                category: doc.category,
+                categoryName: doc.categoryName,
+                docId: doc.id,
+                note: doc.note,
+                uploadedByName: actorName,
+                overwriteSameName: true,
+              });
+              doc.serverUrl = saved.downloadUrl;
+              doc.serverPath = saved.relativePath;
+              doc.serverStoredName = saved.storedFileName;
+              doc.fileSize = `${Math.max(1, Math.round(saved.sizeBytes / 1024))} KB`;
+              doc.serverUploadStatus = 'UPLOADED';
+              doc.serverUploadError = undefined;
+              if (doc.previewUrl && doc.previewUrl.startsWith('data:')) {
+                delete doc.previewUrl;
+              }
+              fileStorageService.clearMissingServerUrl(saved.downloadUrl);
+              uploadedCount += 1;
+              updatedDocs.push(doc);
+              continue;
+            }
+          }
+
+          doc.serverUploadStatus = copyRes.notFound ? 'MISSING_ON_SERVER' : 'FAILED';
+          doc.serverUploadError =
+            copyRes.error || 'Không thể sao chép tệp sang thư mục hồ sơ hiện tại.';
+          if (copyRes.notFound) {
+            missingOnServerDocs.push(doc);
+          } else {
+            failedDocs.push(doc);
+          }
+          updatedDocs.push(doc);
+          continue;
+        } catch (err: any) {
+          doc.serverUploadStatus = 'FAILED';
+          doc.serverUploadError =
+            err?.message || 'Không thể sao chép tệp sang thư mục hồ sơ hiện tại.';
+          failedDocs.push(doc);
+          updatedDocs.push(doc);
+          continue;
+        }
+      }
+
+      // 2. Nếu serverUrl thuộc chính hồ sơ hiện tại nhưng đã được phát hiện là 404
+      if (doc.serverUrl && fileStorageService.isServerUrlKnownMissing(doc.serverUrl)) {
+        if (!hasLocalSource) {
+          doc.serverUploadStatus = 'MISSING_ON_SERVER';
+          doc.serverUploadError = FILE_NOT_FOUND_ON_SERVER_MESSAGE;
+          missingOnServerDocs.push(doc);
+          updatedDocs.push(doc);
+          continue;
+        }
+        // Thử phục hồi từ bản cục bộ lên lại Server
+        doc.serverUrl = undefined;
+      }
+
+      // 3. Nếu chưa có serverUrl (tệp mới tải cục bộ hoặc lượt upload trước bị lỗi)
+      if (!doc.serverUrl && hasLocalSource) {
+        try {
+          const localData = await fileStorageService.resolveFileDataUrl(
+            doc.storageKey,
+            doc.previewUrl && doc.previewUrl.startsWith('data:') ? doc.previewUrl : undefined
+          );
+          if (!localData || !localData.startsWith('data:')) {
+            doc.serverUploadStatus = 'FAILED';
+            doc.serverUploadError =
+              'Không đọc được tệp cục bộ để lưu lên máy chủ. Vui lòng chọn và tải lại tệp.';
+            failedDocs.push(doc);
+            updatedDocs.push(doc);
+            continue;
+          }
+          const saved = await this.uploadDataUrlToDossier(cleanCode, 'giay-to', {
+            fileName: doc.fileName || `${doc.id}.pdf`,
+            dataUrlOrBase64: localData,
+            mimeType: doc.mimeType,
+            category: doc.category,
+            categoryName: doc.categoryName,
+            docId: doc.id,
+            note: doc.note,
+            uploadedByName: actorName,
+            overwriteSameName: true,
+          });
+          doc.serverUrl = saved.downloadUrl;
+          doc.serverPath = saved.relativePath;
+          doc.serverStoredName = saved.storedFileName;
+          doc.fileSize = `${Math.max(1, Math.round(saved.sizeBytes / 1024))} KB`;
+          doc.serverUploadStatus = 'UPLOADED';
+          doc.serverUploadError = undefined;
+          if (doc.previewUrl && doc.previewUrl.startsWith('data:')) {
+            delete doc.previewUrl;
+          }
+          fileStorageService.clearMissingServerUrl(saved.downloadUrl);
+          uploadedCount += 1;
+          updatedDocs.push(doc);
+          continue;
+        } catch (err: any) {
+          doc.serverUploadStatus = 'FAILED';
+          doc.serverUploadError =
+            err?.message || 'Lưu tệp lên máy chủ thất bại. Vui lòng tải lại tệp.';
+          failedDocs.push(doc);
+          updatedDocs.push(doc);
+          continue;
+        }
+      }
+
+      if (doc.serverUploadStatus === 'FAILED') {
+        failedDocs.push(doc);
+      } else if (doc.serverUploadStatus === 'MISSING_ON_SERVER') {
+        missingOnServerDocs.push(doc);
+      }
+
+      if (doc.previewUrl && doc.previewUrl.startsWith('data:') && doc.serverUrl) {
+        delete doc.previewUrl;
+      }
+
+      updatedDocs.push(doc);
+    }
+
+    return {
+      updatedDocs,
+      copiedCount,
+      uploadedCount,
+      failedDocs,
+      missingOnServerDocs,
+    };
+  },
+
+  /**
+   * Đồng bộ dữ liệu hồ sơ chuyến + các giấy tờ đã lưu cục bộ / dùng lại từ hồ sơ khác vào `<root>/<mã_hồ_sơ>/`
    */
   async syncTripToServer(
     trip: TripRecord,
@@ -247,40 +563,24 @@ export const dossierArchiveService = {
       actorName?: string;
       syncPendingAttachments?: boolean;
     }
-  ): Promise<{ dossier: ServerDossierDetails | null; uploadedCount: number }> {
+  ): Promise<{ dossier: ServerDossierDetails | null; uploadedCount: number; copiedCount: number }> {
     const cleanCode = trip.tripNumber?.trim();
     if (!cleanCode) {
-      return { dossier: null, uploadedCount: 0 };
+      return { dossier: null, uploadedCount: 0, copiedCount: 0 };
     }
 
     let uploadedCount = 0;
+    let copiedCount = 0;
 
     if (options?.syncPendingAttachments !== false && Array.isArray(trip.uploadedDocuments)) {
-      for (const doc of trip.uploadedDocuments) {
-        if (doc.serverUrl) continue;
-        if (!doc.storageKey && !doc.previewUrl) continue;
-        try {
-          const dataUrl = await fileStorageService.resolveFileDataUrl(doc.storageKey, doc.previewUrl);
-          if (!dataUrl || !dataUrl.startsWith('data:')) continue;
-          const saved = await this.uploadDataUrlToDossier(cleanCode, 'giay-to', {
-            fileName: doc.fileName || `${doc.id}.pdf`,
-            dataUrlOrBase64: dataUrl,
-            mimeType: doc.mimeType,
-            category: doc.category,
-            categoryName: doc.categoryName,
-            docId: doc.id,
-            note: doc.note,
-            uploadedByName: options?.actorName,
-            overwriteSameName: true,
-          });
-          doc.serverUrl = saved.downloadUrl;
-          doc.serverPath = saved.relativePath;
-          doc.serverStoredName = saved.storedFileName;
-          uploadedCount += 1;
-        } catch {
-          // Tiếp tục đồng bộ phần JSON dù một tệp đính kèm gặp lỗi
-        }
-      }
+      const owned = await this.ensureTripDocumentsOwnedOnServer(
+        cleanCode,
+        trip.uploadedDocuments,
+        options?.actorName
+      );
+      trip.uploadedDocuments = owned.updatedDocs;
+      uploadedCount = owned.uploadedCount;
+      copiedCount = owned.copiedCount;
     }
 
     const res = await fetch(`/api/dossiers/${encodeURIComponent(cleanCode)}/sync`, {
@@ -295,7 +595,7 @@ export const dossierArchiveService = {
     });
 
     if (res.status === 401) {
-      return { dossier: null, uploadedCount };
+      return { dossier: null, uploadedCount, copiedCount };
     }
 
     const data = await res.json().catch(() => null);
@@ -306,6 +606,7 @@ export const dossierArchiveService = {
     return {
       dossier: (data.dossier as ServerDossierDetails) || null,
       uploadedCount,
+      copiedCount,
     };
   },
 
@@ -480,13 +781,13 @@ export const dossierArchiveService = {
   },
 
   /**
-   * Xóa một tệp đã lưu trong thư mục hồ sơ trên Server
+   * Xóa một tệp đã lưu trong thư mục hồ sơ trên Server (trả về chi tiết nếu tệp đang được hồ sơ khác sử dụng).
    */
-  async deleteDossierFile(
+  async deleteDossierFileDetailed(
     tripNumber: string,
     subFolder: ServerDossierSubFolder,
     storedFileName: string
-  ): Promise<boolean> {
+  ): Promise<{ success: boolean; error?: string; code?: string }> {
     const res = await fetch(
       `/api/dossiers/${encodeURIComponent(tripNumber)}/files/${subFolder}/${encodeURIComponent(storedFileName)}`,
       {
@@ -497,10 +798,29 @@ export const dossierArchiveService = {
     );
     if (res.status === 401) {
       sessionManager.handleUnauthorizedResponse();
-      return false;
+      return { success: false, error: 'Phiên đăng nhập đã hết hạn.' };
     }
     const data = await res.json().catch(() => null);
-    return Boolean(res.ok && data?.success);
+    if (res.ok && data?.success) {
+      return { success: true };
+    }
+    return {
+      success: false,
+      code: data?.error,
+      error: data?.message || data?.error || 'Không thể xóa tệp trên Server.',
+    };
+  },
+
+  /**
+   * Xóa một tệp đã lưu trong thư mục hồ sơ trên Server
+   */
+  async deleteDossierFile(
+    tripNumber: string,
+    subFolder: ServerDossierSubFolder,
+    storedFileName: string
+  ): Promise<boolean> {
+    const res = await this.deleteDossierFileDetailed(tripNumber, subFolder, storedFileName);
+    return res.success;
   },
 
   /**

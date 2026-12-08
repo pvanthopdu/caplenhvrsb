@@ -23,10 +23,15 @@ import {
 } from './server/sessionService.ts';
 import {
   DossierStorageService,
+  FileReferencedByOtherDossierError,
   IssuedPermitLockedError,
   resolveDossierStorageRoot,
 } from './server/dossierStorageService.ts';
 import { EmailNotificationService } from './server/emailNotificationService.ts';
+import {
+  BackupScope,
+  SystemBackupService,
+} from './server/systemBackupService.ts';
 import {
   compareCrewCertificateName,
   compareVesselDocumentIdentity,
@@ -85,21 +90,39 @@ function createRateLimiter(options: {
   };
 }
 
-function resolveFirebaseProjectId(): string {
-  if (process.env.FIREBASE_PROJECT_ID) {
-    return process.env.FIREBASE_PROJECT_ID;
-  }
+function resolveFirebaseConfig(): { projectId: string; firestoreDatabaseId: string } {
+  let projectId = process.env.FIREBASE_PROJECT_ID || '';
+  let firestoreDatabaseId = process.env.FIRESTORE_DATABASE_ID || '';
   try {
     const raw = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8');
-    const parsed = JSON.parse(raw) as { projectId?: string };
-    if (parsed.projectId) return parsed.projectId;
+    const parsed = JSON.parse(raw) as { projectId?: string; firestoreDatabaseId?: string };
+    if (!projectId && parsed.projectId) projectId = parsed.projectId;
+    if (!firestoreDatabaseId && parsed.firestoreDatabaseId) {
+      firestoreDatabaseId = parsed.firestoreDatabaseId;
+    }
   } catch {
     // Fallback below
   }
-  return 'caplenh-vrsb';
+  return {
+    projectId: projectId || 'caplenh-vrsb',
+    firestoreDatabaseId: firestoreDatabaseId || '(default)',
+  };
 }
 
-const FIREBASE_PROJECT_ID = resolveFirebaseProjectId();
+const { projectId: FIREBASE_PROJECT_ID, firestoreDatabaseId: FIRESTORE_DATABASE_ID } =
+  resolveFirebaseConfig();
+
+const EXTRA_ADMIN_EMAILS = new Set(
+  String(process.env.ADMIN_EMAILS || '')
+    .split(/[,;]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+);
+
+function isConfiguredAdminEmail(email: string): boolean {
+  const normalized = email.trim().toLowerCase();
+  return SUPER_ADMIN_EMAILS.has(normalized) || EXTRA_ADMIN_EMAILS.has(normalized);
+}
 
 // Khởi tạo Gemini client trên Server-side
 const apiKey = process.env.GEMINI_API_KEY || '';
@@ -128,6 +151,15 @@ export async function createApp(options: CreateAppOptions = {}) {
   const sessionStore = options.sessionStore ?? new SessionStore();
   const verifyToken = options.verifyIdTokenFn ?? verifyFirebaseIdToken;
   const dossierStorage = new DossierStorageService(options.dossierStorageDir);
+  const systemBackupService = new SystemBackupService(options.dossierStorageDir);
+
+  // Bộ hẹn giờ kiểm tra sao lưu định kỳ tự động trên Server (mỗi 15 phút)
+  if (options.enableStaticAndVite !== false) {
+    const backupScheduleTimer = setInterval(() => {
+      void systemBackupService.maybeRunScheduledBackup();
+    }, 15 * 60 * 1000);
+    backupScheduleTimer.unref();
+  }
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -172,6 +204,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     windowMs: 5 * 60 * 1000,
     maxRequests: 60,
     message: 'Quá nhiều yêu cầu cập nhật lịch ca trực. Vui lòng thử lại sau ít phút.',
+  });
+  const adminBackupRateLimiter = createRateLimiter({
+    windowMs: 5 * 60 * 1000,
+    maxRequests: 30,
+    message: 'Quá nhiều yêu cầu sao lưu/khôi phục trong thời gian ngắn. Vui lòng thử lại sau ít phút.',
   });
 
   // Health check endpoint (không gia hạn session)
@@ -742,7 +779,109 @@ export async function createApp(options: CreateAppOptions = {}) {
   let activeCertAiJobs = 0;
   const MAX_CONCURRENT_CERT_AI = 2;
   const certAiWaitQueue: Array<() => void> = [];
-  let upstreamCertAiCooldownUntil = 0;
+  const CERT_AI_MODELS = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+  const certModelCooldownUntil = new Map<string, number>();
+  const certModelOverloadUntil = new Map<string, number>();
+
+  const isGeminiQuotaError = (err: any): boolean => {
+    const rawMsg = String(err?.message || err || '');
+    const statusCode = Number(err?.status || err?.code || 0);
+    return (
+      statusCode === 429 ||
+      /RESOURCE_EXHAUSTED|TOO_MANY_REQUESTS|QUOTA|RATE_LIMIT|429/i.test(rawMsg)
+    );
+  };
+
+  const isGeminiTransientUnavailableError = (err: any): boolean => {
+    const rawMsg = String(err?.message || err || '');
+    const statusCode = Number(err?.status || err?.code || 0);
+    return (
+      statusCode === 503 ||
+      statusCode === 502 ||
+      statusCode === 504 ||
+      /UNAVAILABLE|HIGH\s+DEMAND|OVERLOADED|TRY\s+AGAIN\s+LATER|SERVICE_UNAVAILABLE|DEADLINE_EXCEEDED|"code"\s*:\s*503/i.test(
+        rawMsg
+      )
+    );
+  };
+
+  const getAllCertModelsCooldownRemainingSec = (): number => {
+    const now = Date.now();
+    let minWaitMs = Infinity;
+    for (const modelName of CERT_AI_MODELS) {
+      const until = certModelCooldownUntil.get(modelName) || 0;
+      if (until <= now) return 0;
+      minWaitMs = Math.min(minWaitMs, until - now);
+    }
+    return minWaitMs === Infinity ? 0 : Math.max(5, Math.ceil(minWaitMs / 1000));
+  };
+
+  const generateCertWithFallback = async (
+    contents: any,
+    schemaConfig: Record<string, any> = {}
+  ): Promise<{ text: string; modelUsed: string }> => {
+    let lastErr: any = null;
+    const maxPasses = 2;
+
+    for (let pass = 0; pass < maxPasses; pass += 1) {
+      const now = Date.now();
+      const nonQuotaModels = CERT_AI_MODELS.filter(
+        (modelName) => (certModelCooldownUntil.get(modelName) || 0) <= now
+      );
+      const basePool = nonQuotaModels.length > 0 ? nonQuotaModels : [...CERT_AI_MODELS];
+      // Ưu tiên mô hình không bị 503 quá tải gần đây trước, vẫn giữ mô hình còn lại để dự phòng
+      const orderedModels = [...basePool].sort((a, b) => {
+        const aBusy = (certModelOverloadUntil.get(a) || 0) > now ? 1 : 0;
+        const bBusy = (certModelOverloadUntil.get(b) || 0) > now ? 1 : 0;
+        return aBusy - bBusy;
+      });
+      let sawTransientUnavailable = false;
+
+      for (const modelName of orderedModels) {
+        try {
+          const modelConfig =
+            modelName === 'gemini-4-hydrogen'
+              ? {
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                  ...schemaConfig,
+                }
+              : { ...schemaConfig };
+
+          const response = await ai!.models.generateContent({
+            model: modelName,
+            contents,
+            config: Object.keys(modelConfig).length > 0 ? modelConfig : undefined,
+          });
+          certModelOverloadUntil.delete(modelName);
+          return { text: response.text || '', modelUsed: modelName };
+        } catch (err: any) {
+          lastErr = err;
+          if (isGeminiQuotaError(err)) {
+            certModelCooldownUntil.set(modelName, Date.now() + 60 * 1000);
+            console.warn(`[AI] Model ${modelName} đạt giới hạn (429), chuyển sang mô hình dự phòng...`);
+            continue;
+          }
+          if (isGeminiTransientUnavailableError(err)) {
+            sawTransientUnavailable = true;
+            certModelOverloadUntil.set(modelName, Date.now() + 15 * 1000);
+            console.warn(
+              `[AI] Model ${modelName} đang quá tải tạm thời (503), chuyển sang mô hình dự phòng...`
+            );
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      if (sawTransientUnavailable && pass < maxPasses - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        continue;
+      }
+      break;
+    }
+
+    throw lastErr || new Error('AI_TEMPORARILY_UNAVAILABLE');
+  };
 
   const acquireCertAiSlot = async (): Promise<void> => {
     if (activeCertAiJobs < MAX_CONCURRENT_CERT_AI) {
@@ -822,15 +961,14 @@ export async function createApp(options: CreateAppOptions = {}) {
         return res.json({ success: true, verification: cached.verification });
       }
 
-      const now = Date.now();
-      if (now < upstreamCertAiCooldownUntil) {
-        const retryAfterSeconds = Math.max(5, Math.ceil((upstreamCertAiCooldownUntil - now) / 1000));
-        res.setHeader('Retry-After', String(retryAfterSeconds));
+      const cooldownRemaining = getAllCertModelsCooldownRemainingSec();
+      if (cooldownRemaining > 0) {
+        res.setHeader('Retry-After', String(cooldownRemaining));
         return res.status(429).json({
           success: false,
           error: 'AI_RATE_LIMITED',
-          retryAfterSeconds,
-          message: `Hệ thống AI tạm thời đạt giới hạn lượt gọi. Vui lòng thử lại sau ${retryAfterSeconds} giây.`,
+          retryAfterSeconds: cooldownRemaining,
+          message: `Hệ thống AI tạm thời đạt giới hạn lượt gọi. Vui lòng thử lại sau ${cooldownRemaining} giây.`,
         });
       }
 
@@ -842,17 +980,14 @@ export async function createApp(options: CreateAppOptions = {}) {
       if (cachedAfterWait && cachedAfterWait.expiresAt > Date.now()) {
         return res.json({ success: true, verification: cachedAfterWait.verification });
       }
-      if (Date.now() < upstreamCertAiCooldownUntil) {
-        const retryAfterSeconds = Math.max(
-          5,
-          Math.ceil((upstreamCertAiCooldownUntil - Date.now()) / 1000)
-        );
-        res.setHeader('Retry-After', String(retryAfterSeconds));
+      const cooldownAfterWait = getAllCertModelsCooldownRemainingSec();
+      if (cooldownAfterWait > 0) {
+        res.setHeader('Retry-After', String(cooldownAfterWait));
         return res.status(429).json({
           success: false,
           error: 'AI_RATE_LIMITED',
-          retryAfterSeconds,
-          message: `Hệ thống AI tạm thời đạt giới hạn lượt gọi. Vui lòng thử lại sau ${retryAfterSeconds} giây.`,
+          retryAfterSeconds: cooldownAfterWait,
+          message: `Hệ thống AI tạm thời đạt giới hạn lượt gọi. Vui lòng thử lại sau ${cooldownAfterWait} giây.`,
         });
       }
 
@@ -892,11 +1027,9 @@ export async function createApp(options: CreateAppOptions = {}) {
           '7. Viết summary ngắn gọn bằng tiếng Việt (1 câu).',
         ].join('\n');
 
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: { parts: [inlinePart, { text: prompt }] },
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        const { text: rawResponseText, modelUsed } = await generateCertWithFallback(
+          { parts: [inlinePart, { text: prompt }] },
+          {
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -917,10 +1050,10 @@ export async function createApp(options: CreateAppOptions = {}) {
                 summary: { type: Type.STRING, description: 'Tóm tắt ngắn gọn kết quả đọc chứng chỉ' },
               },
             },
-          },
-        });
+          }
+        );
 
-        const parsed = parseGeminiJsonObject(response.text);
+        const parsed = parseGeminiJsonObject(rawResponseText);
         const extractedHolderName = String(parsed.holderName || '').trim();
         const extractedCertNumber = String(parsed.certNumber || '').trim();
         const extractedIssueDate = normalizeExtractedIsoDate(parsed.issueDate);
@@ -943,7 +1076,7 @@ export async function createApp(options: CreateAppOptions = {}) {
         const verification = {
           mode: 'CREW_CERTIFICATE',
           checkedAt: new Date().toISOString(),
-          model: 'gemini-4-hydrogen',
+          model: modelUsed,
           confidence,
           expectedName: expectedFullName,
           extractedHolderName,
@@ -980,11 +1113,9 @@ export async function createApp(options: CreateAppOptions = {}) {
         .filter(Boolean)
         .join('\n');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: { parts: [inlinePart, { text: vesselPrompt }] },
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      const { text: rawVesselText, modelUsed: vesselModelUsed } = await generateCertWithFallback(
+        { parts: [inlinePart, { text: vesselPrompt }] },
+        {
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1001,10 +1132,10 @@ export async function createApp(options: CreateAppOptions = {}) {
               summary: { type: Type.STRING, description: 'Tóm tắt ngắn gọn kết quả bóc tách' },
             },
           },
-        },
-      });
+        }
+      );
 
-      const parsed = parseGeminiJsonObject(response.text);
+      const parsed = parseGeminiJsonObject(rawVesselText);
       const extractedVesselName = String(parsed.vesselName || '').trim();
       const extractedVesselRegNumber = String(parsed.vesselRegNumber || '').trim();
       const extractedCertNumber = String(parsed.certNumber || '').trim();
@@ -1033,7 +1164,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       const verification = {
         mode: 'VESSEL_DOCUMENT',
         checkedAt: new Date().toISOString(),
-        model: 'gemini-4-hydrogen',
+        model: vesselModelUsed,
         confidence,
         expectedName: [expectedVesselName, expectedVesselRegNumber].filter(Boolean).join(' — '),
         extractedDocumentTitle: String(parsed.documentTitle || '').trim(),
@@ -1056,12 +1187,10 @@ export async function createApp(options: CreateAppOptions = {}) {
       const statusCode = Number(err?.status || err?.code || 0);
       console.error('Lỗi AI phân tích giấy chứng nhận (/api/ai/analyze-certificate):', rawMsg);
       const isKeyErr = statusCode === 403 || /API_KEY_INVALID|PERMISSION_DENIED|403/i.test(rawMsg);
-      const isQuotaErr =
-        statusCode === 429 ||
-        /RESOURCE_EXHAUSTED|TOO_MANY_REQUESTS|QUOTA|RATE_LIMIT|429/i.test(rawMsg);
+      const isQuotaErr = isGeminiQuotaError(err);
+      const isUnavailableErr = !isKeyErr && isGeminiTransientUnavailableError(err);
       if (isQuotaErr) {
-        const retryAfterSeconds = 45;
-        upstreamCertAiCooldownUntil = Date.now() + retryAfterSeconds * 1000;
+        const retryAfterSeconds = Math.max(45, getAllCertModelsCooldownRemainingSec());
         res.setHeader('Retry-After', String(retryAfterSeconds));
         return res.status(429).json({
           success: false,
@@ -1070,12 +1199,23 @@ export async function createApp(options: CreateAppOptions = {}) {
           message: `Hệ thống AI tạm thời đạt giới hạn lượt gọi (429). Vui lòng thử lại sau ${retryAfterSeconds} giây.`,
         });
       }
+      if (isUnavailableErr) {
+        const retryAfterSeconds = 8;
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+        return res.status(503).json({
+          success: false,
+          error: 'AI_TEMPORARILY_UNAVAILABLE',
+          retryAfterSeconds,
+          message:
+            'Mô hình AI đang quá tải tạm thời (503). Hệ thống sẽ tự động chờ vài giây và thử lại.',
+        });
+      }
       const friendlyMsg = isKeyErr
         ? 'Khóa GEMINI_API_KEY trên máy chủ không hợp lệ hoặc bị từ chối quyền truy cập. Vui lòng kiểm tra trong Settings > Secrets.'
         : 'AI chưa thể phân tích tệp giấy chứng nhận này. Vui lòng kiểm tra chất lượng ảnh/PDF và thử lại.';
       return res.status(isKeyErr ? 503 : 500).json({
         success: false,
-        error: 'AI_ANALYSIS_FAILED',
+        error: isKeyErr ? 'INVALID_GEMINI_API_KEY' : 'AI_ANALYSIS_FAILED',
         message: friendlyMsg,
       });
     } finally {
@@ -1735,6 +1875,79 @@ export async function createApp(options: CreateAppOptions = {}) {
     }
   });
 
+  // 5b. Sao chép tệp dùng lại từ hồ sơ nguồn sang thư mục hồ sơ hiện tại (mỗi hồ sơ giữ bản sao độc lập)
+  app.post('/api/dossiers/:tripNumber/copy-file', async (req: Request, res: Response) => {
+    try {
+      const {
+        sourceServerUrl,
+        sourceTripNumber,
+        sourceSubFolder,
+        sourceFileName,
+        targetSubFolder,
+        fileName,
+        category,
+        categoryName,
+        docId,
+        note,
+        uploadedByName,
+        overwriteSameName,
+      } = req.body || {};
+
+      if (
+        typeof sourceServerUrl !== 'string' &&
+        (typeof sourceTripNumber !== 'string' || typeof sourceFileName !== 'string')
+      ) {
+        return res.status(400).json({
+          success: false,
+          error: 'INVALID_COPY_PAYLOAD',
+          message: 'Thiếu đường dẫn hoặc thông tin tệp nguồn để sao chép sang hồ sơ hiện tại.',
+        });
+      }
+
+      const authSession = (req as any).authSession;
+      const entry = await dossierStorage.copyDossierFile(req.params.tripNumber, {
+        sourceServerUrl: typeof sourceServerUrl === 'string' ? sourceServerUrl : undefined,
+        sourceTripNumber: typeof sourceTripNumber === 'string' ? sourceTripNumber : undefined,
+        sourceSubFolder: typeof sourceSubFolder === 'string' ? sourceSubFolder : undefined,
+        sourceFileName: typeof sourceFileName === 'string' ? sourceFileName : undefined,
+        targetSubFolder: typeof targetSubFolder === 'string' ? targetSubFolder : 'giay-to',
+        fileName: typeof fileName === 'string' ? fileName : undefined,
+        category: typeof category === 'string' ? category : undefined,
+        categoryName: typeof categoryName === 'string' ? categoryName : undefined,
+        docId: typeof docId === 'string' ? docId : undefined,
+        note: typeof note === 'string' ? note : undefined,
+        uploadedByName:
+          typeof uploadedByName === 'string' && uploadedByName.trim()
+            ? uploadedByName.trim()
+            : authSession?.email,
+        overwriteSameName: Boolean(overwriteSameName),
+      });
+
+      if (!entry) {
+        return res.status(404).json({
+          success: false,
+          error: 'FILE_NOT_FOUND',
+          message: 'Tệp không còn trên máy chủ – vui lòng tải lại',
+        });
+      }
+
+      return res.json({ success: true, file: entry });
+    } catch (err: any) {
+      if (err instanceof IssuedPermitLockedError) {
+        return res.status(409).json({
+          success: false,
+          error: err.code,
+          message: err.message,
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        error: err?.message || 'Không thể sao chép tệp sang thư mục hồ sơ hiện tại.',
+        message: err?.message || 'Không thể sao chép tệp sang thư mục hồ sơ hiện tại.',
+      });
+    }
+  });
+
   // 6. Đọc / tải tệp từ thư mục hồ sơ trên Server
   app.get('/api/dossiers/:tripNumber/files/:subFolder/:fileName', async (req: Request, res: Response) => {
     try {
@@ -1744,7 +1957,11 @@ export async function createApp(options: CreateAppOptions = {}) {
         req.params.fileName
       );
       if (!result) {
-        return res.status(404).json({ success: false, error: 'FILE_NOT_FOUND' });
+        return res.status(404).json({
+          success: false,
+          error: 'FILE_NOT_FOUND',
+          message: 'Tệp không còn trên máy chủ – vui lòng tải lại',
+        });
       }
       const asciiSafeName = result.storedFileName.replace(/[^A-Za-z0-9._-]/g, '_');
       const utf8EncodedName = encodeURIComponent(result.originalFileName);
@@ -1765,7 +1982,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     }
   });
 
-  // 7. Xóa một tệp đã lưu trong thư mục hồ sơ trên Server
+  // 7. Xóa một tệp đã lưu trong thư mục hồ sơ trên Server (tự động từ chối nếu đang được hồ sơ khác dùng)
   app.delete('/api/dossiers/:tripNumber/files/:subFolder/:fileName', async (req: Request, res: Response) => {
     try {
       const removed = await dossierStorage.deleteDossierFile(
@@ -1774,7 +1991,11 @@ export async function createApp(options: CreateAppOptions = {}) {
         req.params.fileName
       );
       if (!removed) {
-        return res.status(404).json({ success: false, error: 'FILE_NOT_FOUND' });
+        return res.status(404).json({
+          success: false,
+          error: 'FILE_NOT_FOUND',
+          message: 'Tệp không còn trên máy chủ – vui lòng tải lại',
+        });
       }
       return res.json({ success: true });
     } catch (err: any) {
@@ -1785,9 +2006,393 @@ export async function createApp(options: CreateAppOptions = {}) {
           message: err.message,
         });
       }
+      if (err instanceof FileReferencedByOtherDossierError) {
+        return res.status(409).json({
+          success: false,
+          error: err.code,
+          referencingDossiers: err.referencingDossiers,
+          message: err.message,
+        });
+      }
       return res.status(400).json({
         success: false,
         error: err?.message || 'Không thể xóa tệp trên Server.',
+      });
+    }
+  });
+
+  // =========================================================================
+  // SAO LƯU & KHÔI PHỤC DỮ LIỆU, HỒ SƠ TOÀN HỆ THỐNG (CHỈ QUẢN TRỊ HỆ THỐNG)
+  // =========================================================================
+  const verifiedAdminRoleCache = new Map<string, { isAdmin: boolean; expiresAt: number }>();
+
+  const requireSystemAdmin = async (req: Request, res: Response, next: NextFunction) => {
+    const authSession = (req as any).authSession as { uid?: string; email?: string } | undefined;
+    const callerEmail = String(authSession?.email || '').trim().toLowerCase();
+    const callerUid = String(authSession?.uid || '').trim();
+
+    if (!callerEmail || !callerUid) {
+      return res.status(401).json({
+        success: false,
+        error: 'UNAUTHORIZED',
+        message: 'Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.',
+      });
+    }
+
+    if (isConfiguredAdminEmail(callerEmail)) {
+      return next();
+    }
+
+    // Kiểm tra quyền ADMIN được phân quyền trên Firestore thông qua Firebase ID Token đã ký RS256
+    const cached = verifiedAdminRoleCache.get(callerUid);
+    if (cached && cached.expiresAt > Date.now()) {
+      if (cached.isAdmin) return next();
+      return res.status(403).json({
+        success: false,
+        error: 'FORBIDDEN',
+        message: 'Chỉ tài khoản Quản trị hệ thống mới được phép sử dụng chức năng sao lưu và khôi phục.',
+      });
+    }
+
+    const firebaseIdToken =
+      typeof req.headers['x-firebase-id-token'] === 'string'
+        ? req.headers['x-firebase-id-token'].trim()
+        : '';
+
+    if (firebaseIdToken) {
+      try {
+        const verified = await verifyToken(firebaseIdToken, FIREBASE_PROJECT_ID);
+        if (verified.uid === callerUid) {
+          const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+            FIREBASE_PROJECT_ID
+          )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/users/${encodeURIComponent(
+            verified.uid
+          )}`;
+          const fsRes = await fetch(docUrl, {
+            headers: { Authorization: `Bearer ${firebaseIdToken}` },
+          });
+          if (fsRes.ok) {
+            const docJson = (await fsRes.json()) as {
+              fields?: {
+                role?: { stringValue?: string };
+                status?: { stringValue?: string };
+              };
+            };
+            const roleVal = docJson?.fields?.role?.stringValue || '';
+            const statusVal = docJson?.fields?.status?.stringValue || '';
+            const isAdmin = roleVal === 'ADMIN' && statusVal === 'ACTIVE';
+            verifiedAdminRoleCache.set(callerUid, {
+              isAdmin,
+              expiresAt: Date.now() + 30_000,
+            });
+            if (isAdmin) return next();
+          }
+        }
+      } catch {
+        // Không thể xác minh token/vai trò -> từ chối
+      }
+    }
+
+    return res.status(403).json({
+      success: false,
+      error: 'FORBIDDEN',
+      message: 'Chỉ tài khoản Quản trị hệ thống mới được phép sử dụng chức năng sao lưu và khôi phục.',
+    });
+  };
+
+  app.use(
+    '/api/admin',
+    (_req: Request, res: Response, next: NextFunction) => {
+      res.setHeader('Cache-Control', 'no-store');
+      next();
+    },
+    adminBackupRateLimiter,
+    requireActiveSession,
+    requireSystemAdmin,
+    requireMutationCsrfCheck
+  );
+
+  // 1. Danh sách các bản sao lưu trên Server + thống kê & cấu hình lịch tự động
+  app.get('/api/admin/backups', async (_req: Request, res: Response) => {
+    try {
+      const [backupOverview, dossiersOverview] = await Promise.all([
+        systemBackupService.listBackups(),
+        dossierStorage.listAllArchivedDossiers(),
+      ]);
+      return res.json({
+        success: true,
+        ...backupOverview,
+        dossiersSummary: {
+          totalFolders: dossiersOverview.totalFolders,
+          totalFiles: dossiersOverview.totalFiles,
+          totalSizeBytes: dossiersOverview.totalSizeBytes,
+        },
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: err?.message || 'Không thể tải danh sách bản sao lưu trên máy chủ.',
+      });
+    }
+  });
+
+  // 2. Tạo bản sao lưu trọn gói (.zip) gồm dữ liệu hệ thống + toàn bộ thư mục hồ sơ trên Server
+  app.post('/api/admin/backups', async (req: Request, res: Response) => {
+    try {
+      const authSession = (req as any).authSession as { email: string };
+      const rawScope = String(req.body?.scope || 'FULL').trim().toUpperCase();
+      const allowedScopes = new Set<BackupScope>([
+        'FULL',
+        'DATABASE_ONLY',
+        'DOSSIERS_ONLY',
+        'SELECTED_DOSSIERS',
+      ]);
+      if (!allowedScopes.has(rawScope as BackupScope)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Phạm vi sao lưu không hợp lệ.',
+        });
+      }
+
+      const selectedTripNumbers = Array.isArray(req.body?.selectedTripNumbers)
+        ? req.body.selectedTripNumbers
+            .slice(0, 500)
+            .map((v: unknown) => String(v || '').trim())
+            .filter(Boolean)
+        : undefined;
+
+      if (rawScope === 'SELECTED_DOSSIERS' && (!selectedTripNumbers || selectedTripNumbers.length === 0)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Vui lòng chọn ít nhất 01 mã hồ sơ để sao lưu.',
+        });
+      }
+
+      const actorName =
+        typeof req.body?.actorName === 'string' && req.body.actorName.trim()
+          ? req.body.actorName.trim().slice(0, 140)
+          : authSession.email;
+
+      const record = await systemBackupService.createBackupArchive({
+        scope: rawScope as BackupScope,
+        trigger: 'MANUAL',
+        createdByEmail: authSession.email,
+        createdByName: actorName,
+        note: typeof req.body?.note === 'string' ? req.body.note : undefined,
+        databaseSnapshot: req.body?.databaseSnapshot,
+        selectedTripNumbers,
+      });
+
+      return res.status(201).json({
+        success: true,
+        backup: record,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: err?.message || 'Không thể tạo gói sao lưu trên máy chủ.',
+      });
+    }
+  });
+
+  // 3. Tải tệp gói sao lưu .zip về máy quản trị viên
+  app.get('/api/admin/backups/:backupId/download', async (req: Request, res: Response) => {
+    try {
+      const found = await systemBackupService.getBackupArchiveForDownload(req.params.backupId);
+      if (!found) {
+        return res.status(404).json({
+          success: false,
+          message: 'Không tìm thấy bản sao lưu trên máy chủ.',
+        });
+      }
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${found.record.fileName.replace(/["\\\r\n]/g, '_')}"`
+      );
+      res.setHeader('Content-Length', String(found.buffer.length));
+      return res.send(found.buffer);
+    } catch (err: any) {
+      return res.status(400).json({
+        success: false,
+        message: err?.message || 'Mã bản sao lưu không hợp lệ.',
+      });
+    }
+  });
+
+  // 4. Đọc bản dữ liệu JSON bên trong 1 gói sao lưu trên Server (phục vụ khôi phục dữ liệu)
+  app.get('/api/admin/backups/:backupId/database', async (req: Request, res: Response) => {
+    try {
+      const found = await systemBackupService.readBackupDatabaseJson(req.params.backupId);
+      if (!found) {
+        return res.status(404).json({
+          success: false,
+          message: 'Không tìm thấy bản sao lưu trên máy chủ.',
+        });
+      }
+      return res.json({
+        success: true,
+        backup: found.record,
+        hasDatabaseSnapshot: Boolean(found.databaseJson),
+        databaseJson: found.databaseJson,
+      });
+    } catch (err: any) {
+      return res.status(400).json({
+        success: false,
+        message: err?.message || 'Không thể đọc dữ liệu bên trong gói sao lưu.',
+      });
+    }
+  });
+
+  // 5. Khôi phục tệp hồ sơ & trả về dữ liệu hệ thống từ 1 bản sao lưu đã lưu trên Server
+  app.post('/api/admin/backups/:backupId/restore', async (req: Request, res: Response) => {
+    try {
+      const authSession = (req as any).authSession as { email: string };
+      const actorName =
+        typeof req.body?.actorName === 'string' && req.body.actorName.trim()
+          ? req.body.actorName.trim().slice(0, 140)
+          : authSession.email;
+
+      const result = await systemBackupService.restoreFromStoredBackup(req.params.backupId, {
+        actorEmail: authSession.email,
+        actorName,
+        overwriteExisting: Boolean(req.body?.overwriteExisting),
+        restoreDossierFiles: req.body?.restoreDossierFiles !== false,
+        restoreServerConfig: req.body?.restoreServerConfig !== false,
+      });
+
+      if (!result) {
+        return res.status(404).json({
+          success: false,
+          message: 'Không tìm thấy bản sao lưu cần khôi phục trên máy chủ.',
+        });
+      }
+
+      return res.json({
+        success: true,
+        result,
+      });
+    } catch (err: any) {
+      return res.status(400).json({
+        success: false,
+        message: err?.message || 'Không thể khôi phục từ bản sao lưu này.',
+      });
+    }
+  });
+
+  // 6. Tải lên tệp gói sao lưu .zip từ máy quản trị viên để khôi phục tệp hồ sơ & dữ liệu
+  app.post(
+    '/api/admin/backups/restore-upload',
+    express.raw({
+      type: ['application/zip', 'application/x-zip-compressed', 'application/octet-stream'],
+      limit: '150mb',
+    }),
+    async (req: Request, res: Response) => {
+      try {
+        if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+          return res.status(400).json({
+            success: false,
+            message: 'Thiếu nội dung tệp gói sao lưu .zip tải lên.',
+          });
+        }
+        const authSession = (req as any).authSession as { email: string };
+        const overwriteExisting = String(req.query.overwriteExisting || 'false') === 'true';
+        const restoreDossierFiles = String(req.query.restoreDossierFiles || 'true') !== 'false';
+        const restoreServerConfig = String(req.query.restoreServerConfig || 'true') !== 'false';
+        const actorName =
+          typeof req.headers['x-actor-name'] === 'string' && req.headers['x-actor-name'].trim()
+            ? decodeURIComponent(req.headers['x-actor-name'].trim()).slice(0, 140)
+            : authSession.email;
+
+        const result = await systemBackupService.restoreFromZipBuffer(req.body, {
+          actorEmail: authSession.email,
+          actorName,
+          overwriteExisting,
+          restoreDossierFiles,
+          restoreServerConfig,
+          createPreRestoreSnapshot: true,
+        });
+
+        return res.json({
+          success: true,
+          result,
+        });
+      } catch (err: any) {
+        return res.status(400).json({
+          success: false,
+          message: err?.message || 'Không thể giải nén và khôi phục tệp sao lưu .zip đã tải lên.',
+        });
+      }
+    }
+  );
+
+  // 7. Xóa bản sao lưu cũ trên Server
+  app.delete('/api/admin/backups/:backupId', async (req: Request, res: Response) => {
+    try {
+      const removed = await systemBackupService.deleteBackup(req.params.backupId);
+      if (!removed) {
+        return res.status(404).json({
+          success: false,
+          message: 'Không tìm thấy bản sao lưu để xóa.',
+        });
+      }
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(400).json({
+        success: false,
+        message: err?.message || 'Không thể xóa bản sao lưu trên máy chủ.',
+      });
+    }
+  });
+
+  // 8. Cập nhật lịch sao lưu tự động định kỳ trên Server
+  app.put('/api/admin/backups/schedule', async (req: Request, res: Response) => {
+    try {
+      const authSession = (req as any).authSession as { email: string };
+      const saved = await systemBackupService.saveScheduleConfig(
+        {
+          enabled: Boolean(req.body?.enabled),
+          frequency: req.body?.frequency === 'WEEKLY' ? 'WEEKLY' : 'DAILY',
+          runHour: Number(req.body?.runHour ?? 2),
+          retentionCount: Number(req.body?.retentionCount ?? 7),
+        },
+        authSession.email
+      );
+      return res.json({
+        success: true,
+        schedule: saved,
+      });
+    } catch (err: any) {
+      return res.status(400).json({
+        success: false,
+        message: err?.message || 'Không thể lưu cấu hình lịch sao lưu tự động.',
+      });
+    }
+  });
+
+  // 9. Tải gói .zip riêng lẻ cho 01 mã hồ sơ (toàn bộ giấy tờ, lệnh cấp phép và JSON hồ sơ)
+  app.get('/api/admin/dossiers/:tripNumber/export-zip', async (req: Request, res: Response) => {
+    try {
+      const exported = await systemBackupService.exportSingleDossierZip(req.params.tripNumber);
+      if (!exported) {
+        return res.status(404).json({
+          success: false,
+          message: 'Chưa có thư mục hoặc tệp lưu trữ trên Server cho mã hồ sơ này.',
+        });
+      }
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${exported.fileName.replace(/["\\\r\n]/g, '_')}"`
+      );
+      res.setHeader('Content-Length', String(exported.buffer.length));
+      return res.send(exported.buffer);
+    } catch (err: any) {
+      return res.status(400).json({
+        success: false,
+        message: err?.message || 'Không thể xuất gói hồ sơ .zip.',
       });
     }
   });

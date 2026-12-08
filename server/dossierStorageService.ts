@@ -80,6 +80,37 @@ export class IssuedPermitLockedError extends Error {
   }
 }
 
+export class FileReferencedByOtherDossierError extends Error {
+  public readonly code = 'FILE_REFERENCED_BY_OTHER_DOSSIER';
+  public readonly referencingDossiers: string[];
+  constructor(referencingDossiers: string[]) {
+    super(
+      `Không thể xóa tệp vì đang được hồ sơ khác sử dụng (${referencingDossiers.join(', ')}).`
+    );
+    this.name = 'FileReferencedByOtherDossierError';
+    this.referencingDossiers = referencingDossiers;
+  }
+}
+
+export function parseDossierDownloadUrl(rawUrl?: string): {
+  tripNumber: string;
+  subFolder: DossierSubFolder;
+  fileName: string;
+} | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  const match = trimmed.match(/^\/api\/dossiers\/([^/?#]+)\/files\/(giay-to|lenh-cap-phep)\/([^/?#]+)$/i);
+  if (!match) return null;
+  try {
+    const tripNumber = decodeURIComponent(match[1]);
+    const subFolder = sanitizeSubFolder(match[2].toLowerCase());
+    const fileName = decodeURIComponent(match[3]);
+    return { tripNumber, subFolder, fileName };
+  } catch {
+    return null;
+  }
+}
+
 const ISSUED_LOCKED_STATUSES = new Set(['ISSUED', 'COMPLETED', 'EXPIRED']);
 
 const ALLOWED_EXTENSION_MIME: Record<string, string> = {
@@ -357,13 +388,29 @@ export class DossierStorageService {
         'Lưu trữ hồ sơ 5 năm theo quy định chứng từ hàng hải & ẩn danh dữ liệu cá nhân sau 12 tháng theo Nghị định 356/2025/NĐ-CP',
     };
 
+    const sanitizedTripForJson: Record<string, any> = {
+      ...trip,
+      ...(Array.isArray(trip.uploadedDocuments)
+        ? {
+            uploadedDocuments: trip.uploadedDocuments.map((doc: any) => {
+              if (!doc || typeof doc !== 'object') return doc;
+              if (typeof doc.previewUrl === 'string' && doc.previewUrl.startsWith('data:')) {
+                const { previewUrl: _removed, ...rest } = doc;
+                return rest;
+              }
+              return doc;
+            }),
+          }
+        : {}),
+    };
+
     const tripJsonPath = resolveConfinedPath(dirPath, 'ho-so-chuyen.json');
     await writeJsonAtomic(tripJsonPath, {
       archivedAt: now,
       archivedBy: actorName || actorEmail || 'Hệ thống',
       dossierCode: folderName,
       storagePolicy,
-      trip,
+      trip: sanitizedTripForJson,
     });
 
     if (incomingDossier && typeof incomingDossier === 'object') {
@@ -616,6 +663,212 @@ export class DossierStorageService {
     };
   }
 
+  /**
+   * Sao chép tệp thực tế từ thư mục hồ sơ nguồn sang thư mục hồ sơ đích (tránh trỏ chéo sang thư mục hồ sơ khác).
+   */
+  public async copyDossierFile(
+    rawTargetTripNumber: string,
+    params: {
+      sourceServerUrl?: string;
+      sourceTripNumber?: string;
+      sourceSubFolder?: string;
+      sourceFileName?: string;
+      targetSubFolder?: string;
+      fileName?: string;
+      category?: string;
+      categoryName?: string;
+      docId?: string;
+      note?: string;
+      uploadedByName?: string;
+      overwriteSameName?: boolean;
+    }
+  ): Promise<ArchivedFileEntry | null> {
+    let srcTrip = params.sourceTripNumber;
+    let srcSub = params.sourceSubFolder;
+    let srcFile = params.sourceFileName;
+
+    if (params.sourceServerUrl) {
+      const parsed = parseDossierDownloadUrl(params.sourceServerUrl);
+      if (!parsed) {
+        throw new Error('Đường dẫn tệp nguồn không hợp lệ để sao chép.');
+      }
+      srcTrip = parsed.tripNumber;
+      srcSub = parsed.subFolder;
+      srcFile = parsed.fileName;
+    }
+
+    if (!srcTrip || !srcSub || !srcFile) {
+      throw new Error('Thiếu thông tin tệp nguồn để sao chép sang hồ sơ hiện tại.');
+    }
+
+    const sourceSubFolder = sanitizeSubFolder(srcSub);
+    const targetSubFolder = sanitizeSubFolder(params.targetSubFolder || sourceSubFolder);
+    const { folderName: sourceFolderName, dirPath: sourceDirPath } = this.getDossierDir(srcTrip);
+    const safeSourceFileName = sanitizeStoredFileName(srcFile);
+    const sourceFilePath = resolveConfinedPath(sourceDirPath, sourceSubFolder, safeSourceFileName);
+
+    if (!(await fileExists(sourceFilePath))) {
+      return null;
+    }
+
+    // Xác minh không vượt ra ngoài storageRoot (chống symlink) và kiểm tra giới hạn dung lượng
+    const resolvedRoot = await fs.realpath(this.storageRoot).catch(() => path.resolve(this.storageRoot));
+    const realSourcePath = await fs.realpath(sourceFilePath);
+    if (!realSourcePath.startsWith(resolvedRoot + path.sep)) {
+      throw new Error('Đường dẫn tệp nguồn nằm ngoài phạm vi thư mục lưu trữ cho phép.');
+    }
+    const sourceStat = await fs.stat(realSourcePath);
+    if (!sourceStat.isFile()) {
+      return null;
+    }
+    if (sourceStat.size > MAX_SERVER_UPLOAD_BYTES) {
+      throw new Error('Dung lượng tệp nguồn vượt quá giới hạn tối đa 15 MB.');
+    }
+
+    const { folderName: targetFolderName, dirPath: targetDirPath } =
+      await this.ensureDossierFolder(rawTargetTripNumber);
+
+    if (targetSubFolder === 'lenh-cap-phep') {
+      const [locked, hasExistingPermit] = await Promise.all([
+        this.isIssuedPermitLocked(targetDirPath),
+        this.hasPermitBinaryFiles(targetDirPath),
+      ]);
+      if (locked && hasExistingPermit) {
+        throw new IssuedPermitLockedError();
+      }
+    }
+
+    const sourceManifest = await readJsonSafe<DossierManifest>(
+      resolveConfinedPath(sourceDirPath, 'manifest.json')
+    );
+    const sourceMeta = sourceManifest?.files.find(
+      (f) => f.subFolder === sourceSubFolder && f.storedFileName === safeSourceFileName
+    );
+
+    const desiredFileName = sanitizeStoredFileName(
+      params.fileName || sourceMeta?.originalFileName || safeSourceFileName
+    );
+    const { mimeType } = validateUploadExtensionAndMime(desiredFileName);
+
+    // Nếu nguồn và đích trùng thư mục + trùng tệp thì trả về ngay bản ghi hiện có
+    if (
+      sourceFolderName === targetFolderName &&
+      sourceSubFolder === targetSubFolder &&
+      safeSourceFileName === desiredFileName
+    ) {
+      const existingUrl = `/api/dossiers/${encodeURIComponent(targetFolderName)}/files/${targetSubFolder}/${encodeURIComponent(safeSourceFileName)}`;
+      return (
+        sourceMeta || {
+          id: params.docId || `SRV-${Date.now()}`,
+          subFolder: targetSubFolder,
+          storedFileName: safeSourceFileName,
+          originalFileName: desiredFileName,
+          mimeType,
+          sizeBytes: sourceStat.size,
+          relativePath: `${targetFolderName}/${targetSubFolder}/${safeSourceFileName}`,
+          downloadUrl: existingUrl,
+          category: params.category,
+          categoryName: params.categoryName,
+          docId: params.docId,
+          note: params.note,
+          uploadedAt: new Date().toISOString(),
+          uploadedByName: params.uploadedByName,
+        }
+      );
+    }
+
+    let storedFileName = desiredFileName;
+    if (!params.overwriteSameName) {
+      const targetCheckPath = resolveConfinedPath(targetDirPath, targetSubFolder, storedFileName);
+      if (await fileExists(targetCheckPath)) {
+        const ext = path.extname(desiredFileName);
+        const stem = ext ? desiredFileName.slice(0, desiredFileName.length - ext.length) : desiredFileName;
+        const suffix = Date.now().toString().slice(-6);
+        storedFileName = `${stem}_${suffix}${ext}`;
+      }
+    }
+
+    const targetFilePath = resolveConfinedPath(targetDirPath, targetSubFolder, storedFileName);
+    await fs.copyFile(realSourcePath, targetFilePath);
+
+    const now = new Date().toISOString();
+    const downloadUrl = `/api/dossiers/${encodeURIComponent(targetFolderName)}/files/${targetSubFolder}/${encodeURIComponent(storedFileName)}`;
+    const relativePath = `${targetFolderName}/${targetSubFolder}/${storedFileName}`;
+
+    const targetManifest = await this.readOrInitManifest(targetFolderName, targetDirPath);
+    const existingIdx = targetManifest.files.findIndex(
+      (f) => f.subFolder === targetSubFolder && f.storedFileName === storedFileName
+    );
+
+    const entry: ArchivedFileEntry = {
+      id: params.docId || `SRV-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      subFolder: targetSubFolder,
+      storedFileName,
+      originalFileName:
+        (params.fileName ? path.basename(params.fileName.trim()) : '') ||
+        sourceMeta?.originalFileName ||
+        storedFileName,
+      mimeType: sourceMeta?.mimeType || mimeType,
+      sizeBytes: sourceStat.size,
+      relativePath,
+      downloadUrl,
+      category: params.category || sourceMeta?.category,
+      categoryName: params.categoryName || sourceMeta?.categoryName,
+      docId: params.docId,
+      note: params.note || sourceMeta?.note,
+      uploadedAt: now,
+      uploadedByName: params.uploadedByName || sourceMeta?.uploadedByName,
+    };
+
+    if (existingIdx >= 0) {
+      targetManifest.files[existingIdx] = entry;
+    } else {
+      targetManifest.files.unshift(entry);
+    }
+    targetManifest.updatedAt = now;
+
+    await writeJsonAtomic(resolveConfinedPath(targetDirPath, 'manifest.json'), targetManifest);
+    return entry;
+  }
+
+  /**
+   * Kiểm tra xem một tệp có đang được bất kỳ hồ sơ chuyến nào khác tham chiếu hay không.
+   */
+  public async findOtherDossiersReferencingFile(
+    ownerFolderName: string,
+    subFolder: DossierSubFolder,
+    storedFileName: string
+  ): Promise<string[]> {
+    const encodedUrl = `/api/dossiers/${encodeURIComponent(ownerFolderName)}/files/${subFolder}/${encodeURIComponent(storedFileName)}`;
+    const plainUrl = `/api/dossiers/${ownerFolderName}/files/${subFolder}/${storedFileName}`;
+    const relPath = `${ownerFolderName}/${subFolder}/${storedFileName}`;
+
+    const entries = await fs.readdir(this.storageRoot, { withFileTypes: true }).catch(() => []);
+    const referencing: string[] = [];
+
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name.startsWith('_')) continue;
+      if (entry.name === ownerFolderName) continue;
+      try {
+        const otherDir = resolveConfinedPath(this.storageRoot, entry.name);
+        const tripJsonPath = resolveConfinedPath(otherDir, 'ho-so-chuyen.json');
+        const rawTrip = await fs.readFile(tripJsonPath, 'utf8').catch(() => '');
+        if (!rawTrip) continue;
+        if (
+          rawTrip.includes(encodedUrl) ||
+          rawTrip.includes(plainUrl) ||
+          rawTrip.includes(relPath)
+        ) {
+          referencing.push(entry.name);
+        }
+      } catch {
+        // Bỏ qua thư mục không hợp lệ
+      }
+    }
+
+    return referencing;
+  }
+
   public async readDossierTripSnapshot(rawTripNumber: string): Promise<Record<string, any> | null> {
     const { dirPath } = this.getDossierDir(rawTripNumber);
     const tripJsonPath = resolveConfinedPath(dirPath, 'ho-so-chuyen.json');
@@ -637,6 +890,16 @@ export class DossierStorageService {
 
     if (!(await fileExists(filePath))) {
       return false;
+    }
+
+    // Bảo vệ tuyệt đối: không xóa tệp nếu đang được hồ sơ khác tham chiếu
+    const referencingDossiers = await this.findOtherDossiersReferencingFile(
+      folderName,
+      subFolder,
+      safeFileName
+    );
+    if (referencingDossiers.length > 0) {
+      throw new FileReferencedByOtherDossierError(referencingDossiers);
     }
 
     await fs.unlink(filePath);
@@ -776,7 +1039,7 @@ export class DossierStorageService {
     let totalSizeBytes = 0;
 
     for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name.startsWith('_')) continue;
       try {
         const details = await this.getDossierArchiveDetails(entry.name);
         if (!details.exists) continue;

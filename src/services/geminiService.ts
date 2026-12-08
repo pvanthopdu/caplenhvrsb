@@ -6,7 +6,10 @@
 import { AiDocumentVerification, TripRecord, UploadedDocument } from '../types';
 import { repository } from './repository';
 import { SESSION_EXPIRED_MESSAGE, sessionManager } from './sessionManager';
-import { fileStorageService } from './fileStorageService';
+import {
+  FILE_NOT_FOUND_ON_SERVER_MESSAGE,
+  fileStorageService,
+} from './fileStorageService';
 
 /**
  * Ẩn danh hóa dữ liệu trước khi gửi cho AI:
@@ -480,15 +483,52 @@ export class GeminiService {
   }
 
   private static certificateAiCooldownUntil = 0;
+  private static certificateAiQueueTail: Promise<void> = Promise.resolve();
+  private static lastCertificateAiFinishedAt = 0;
 
   public static isCertificateAiCoolingDown(): boolean {
     return Date.now() < this.certificateAiCooldownUntil;
   }
 
+  private static sleepMs(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      if (typeof window !== 'undefined') {
+        window.setTimeout(resolve, ms);
+      } else {
+        setTimeout(resolve, ms);
+      }
+    });
+  }
+
+  /**
+   * Hàng đợi tuần tự đảm bảo kiểm tra AI chỉ chạy 1 tệp tại một thời điểm và có khoảng nghỉ giữa các tệp.
+   */
+  private static enqueueCertificateTask<T>(task: () => Promise<T>, minGapMs = 1200): Promise<T> {
+    const run = async (): Promise<T> => {
+      const elapsed = Date.now() - this.lastCertificateAiFinishedAt;
+      if (this.lastCertificateAiFinishedAt > 0 && elapsed < minGapMs) {
+        await this.sleepMs(minGapMs - elapsed);
+      }
+      try {
+        return await task();
+      } finally {
+        this.lastCertificateAiFinishedAt = Date.now();
+      }
+    };
+
+    const nextPromise = this.certificateAiQueueTail.then(run, run);
+    this.certificateAiQueueTail = nextPromise.then(
+      () => undefined,
+      () => undefined
+    );
+    return nextPromise;
+  }
+
   /**
    * (c) Đọc ảnh / PDF giấy chứng nhận thuyền viên hoặc giấy tờ phương tiện bằng Gemini AI:
-   * - Kiểm tra tên chọn từ danh bạ có khớp với tên in trên giấy chứng nhận hay không
-   * - Tự động bóc tách Số GCNKNCM, Hạn bằng / Thời hạn hiệu lực
+   * - Xếp hàng chạy lần lượt từng giấy (có thời gian chờ giữa các lần gọi)
+   * - Tự động chờ và thử lại khi gặp lỗi giới hạn 429
+   * - Báo rõ "Tệp không còn trên máy chủ – vui lòng tải lại" nếu tệp trả về 404
    */
   public static async analyzeCertificateDocument(params: {
     mode: 'CREW_CERTIFICATE' | 'VESSEL_DOCUMENT';
@@ -500,117 +540,178 @@ export class GeminiService {
     expectedVesselRegNumber?: string;
     documentCategory?: string;
     skipAuditLog?: boolean;
+    maxRetriesOn429?: number;
+    onRetryWait?: (info: {
+      attempt: number;
+      maxRetries: number;
+      waitSeconds: number;
+      message: string;
+    }) => void;
   }): Promise<AiDocumentVerification> {
-    if (this.isCertificateAiCoolingDown()) {
-      const waitSec = Math.max(
-        5,
-        Math.ceil((this.certificateAiCooldownUntil - Date.now()) / 1000)
-      );
-      const err = new Error(
-        `Hệ thống AI đang tạm nghỉ do đạt giới hạn lượt gọi (429). Vui lòng thử lại sau ${waitSec} giây.`
-      ) as Error & { isRateLimited?: boolean };
-      err.isRateLimited = true;
-      throw err;
-    }
+    return this.enqueueCertificateTask(async () => {
+      let dataUrl: string | null = null;
+      let mimeType = '';
 
-    let dataUrl: string | null = null;
-    let mimeType = '';
-
-    // Ưu tiên bản ảnh đã nén gọn trong IndexedDB (storageKey) để giảm dung lượng gửi AI và tránh lỗi 500/TPM
-    if (params.document?.storageKey) {
-      dataUrl = await fileStorageService.resolveFileDataUrl(
-        params.document.storageKey,
-        undefined,
-        undefined
-      );
-      if (dataUrl) {
-        mimeType = params.document.mimeType || '';
+      // Ưu tiên bản ảnh đã nén gọn trong IndexedDB (storageKey) để giảm dung lượng gửi AI và tránh lỗi 500/TPM
+      if (params.document?.storageKey) {
+        const localRes = await fileStorageService.resolveFileDataUrlDetailed(
+          params.document.storageKey,
+          undefined,
+          undefined
+        );
+        if (localRes.dataUrl) {
+          dataUrl = localRes.dataUrl;
+          mimeType = params.document.mimeType || '';
+        }
       }
-    }
 
-    if (!dataUrl && params.file) {
-      mimeType = params.file.type || '';
-      dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (typeof reader.result === 'string') resolve(reader.result);
-          else reject(new Error('Không thể đọc nội dung tệp tải lên để gửi AI.'));
-        };
-        reader.onerror = () => reject(new Error('Lỗi đọc tệp từ thiết bị.'));
-        reader.readAsDataURL(params.file!);
-      });
-    } else if (!dataUrl && params.document) {
-      mimeType = params.document.mimeType || '';
-      dataUrl = await fileStorageService.resolveFileDataUrl(
-        params.document.storageKey,
-        params.document.previewUrl,
-        params.document.serverUrl
-      );
-    }
+      if (!dataUrl && params.file) {
+        mimeType = params.file.type || '';
+        dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === 'string') resolve(reader.result);
+            else reject(new Error('Không thể đọc nội dung tệp tải lên để gửi AI.'));
+          };
+          reader.onerror = () => reject(new Error('Lỗi đọc tệp từ thiết bị.'));
+          reader.readAsDataURL(params.file!);
+        });
+      } else if (!dataUrl && params.document) {
+        mimeType = params.document.mimeType || '';
+        const resolved = await fileStorageService.resolveFileDataUrlDetailed(
+          params.document.storageKey,
+          params.document.previewUrl,
+          params.document.serverUrl
+        );
+        if (resolved.status === 'NOT_FOUND_ON_SERVER') {
+          const notFoundErr = new Error(FILE_NOT_FOUND_ON_SERVER_MESSAGE) as Error & {
+            isNotFoundOnServer?: boolean;
+          };
+          notFoundErr.isNotFoundOnServer = true;
+          throw notFoundErr;
+        }
+        dataUrl = resolved.dataUrl;
+      }
 
-    if (!dataUrl || !dataUrl.startsWith('data:')) {
-      throw new Error(
-        'Tài liệu này chưa có tệp ảnh hoặc PDF gốc trên thiết bị/máy chủ. Vui lòng bấm "Bổ sung" hoặc "Thay tệp" để tải ảnh/PDF giấy chứng nhận thật cho AI đọc và đối chiếu.'
-      );
-    }
+      if (!dataUrl || !dataUrl.startsWith('data:')) {
+        throw new Error(
+          'Tài liệu này chưa có tệp ảnh hoặc PDF gốc trên thiết bị/máy chủ. Vui lòng bấm "Bổ sung" hoặc "Thay tệp" để tải ảnh/PDF giấy chứng nhận thật cho AI đọc và đối chiếu.'
+        );
+      }
 
-    const response = await fetch('/api/ai/analyze-certificate', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
-        ...sessionManager.getSessionHeaders(),
-      },
-      body: JSON.stringify({
-        mode: params.mode,
-        fileBase64: dataUrl,
-        mimeType,
-        expectedFullName: params.expectedFullName || '',
-        expectedPositionTitle: params.expectedPositionTitle || '',
-        expectedVesselName: params.expectedVesselName || '',
-        expectedVesselRegNumber: params.expectedVesselRegNumber || '',
-        documentCategory: params.documentCategory || params.document?.category || '',
-      }),
-    });
+      const maxRetries = Math.max(0, Math.min(3, params.maxRetriesOn429 ?? 2));
 
-    if (response.status === 401) {
-      sessionManager.handleUnauthorizedResponse();
-      throw new Error(SESSION_EXPIRED_MESSAGE);
-    }
+      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        // Nếu đang có khoảng nghỉ 429 từ lượt trước, chờ hết khoảng nghỉ ngắn rồi mới gửi tiếp
+        if (this.isCertificateAiCoolingDown()) {
+          const remainSec = Math.max(
+            2,
+            Math.ceil((this.certificateAiCooldownUntil - Date.now()) / 1000)
+          );
+          if (attempt < maxRetries && remainSec <= 25) {
+            params.onRetryWait?.({
+              attempt: attempt + 1,
+              maxRetries,
+              waitSeconds: remainSec,
+              message: `AI đang chờ ${remainSec} giây trước khi kiểm tra tiếp...`,
+            });
+            await this.sleepMs(remainSec * 1000);
+          }
+        }
 
-    const payload = await response.json().catch(() => null);
+        const response = await fetch('/api/ai/analyze-certificate', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...sessionManager.getSessionHeaders(),
+          },
+          body: JSON.stringify({
+            mode: params.mode,
+            fileBase64: dataUrl,
+            mimeType,
+            expectedFullName: params.expectedFullName || '',
+            expectedPositionTitle: params.expectedPositionTitle || '',
+            expectedVesselName: params.expectedVesselName || '',
+            expectedVesselRegNumber: params.expectedVesselRegNumber || '',
+            documentCategory: params.documentCategory || params.document?.category || '',
+          }),
+        });
 
-    if (response.status === 429) {
-      const retryAfterSec =
-        Number(payload?.retryAfterSeconds) ||
-        Number(response.headers.get('Retry-After')) ||
-        60;
-      this.certificateAiCooldownUntil = Date.now() + Math.max(15, retryAfterSec) * 1000;
-      const err = new Error(
-        payload?.message ||
-          `Hệ thống AI tạm thời đạt giới hạn lượt gọi (429). Vui lòng thử lại sau ${retryAfterSec} giây.`
-      ) as Error & { isRateLimited?: boolean };
-      err.isRateLimited = true;
-      throw err;
-    }
+        if (response.status === 401) {
+          sessionManager.handleUnauthorizedResponse();
+          throw new Error(SESSION_EXPIRED_MESSAGE);
+        }
 
-    if (!response.ok || !payload?.success || !payload?.verification) {
-      throw new Error(
-        payload?.message ||
-          payload?.error ||
-          `Không thể chạy AI kiểm tra giấy tờ (mã lỗi ${response.status}).`
-      );
-    }
+        const payload = await response.json().catch(() => null);
 
-    if (!params.skipAuditLog) {
-      this.logAiUsage(
-        params.mode === 'CREW_CERTIFICATE'
-          ? 'AI_ĐỐI_CHIẾU_CHỨNG_CHỈ_THUYỀN_VIÊN'
-          : 'AI_BÓC_TÁCH_GIẤY_TỜ_PHƯƠNG_TIỆN'
-      );
-    }
+        const isTransientUnavailable =
+          response.status === 503 &&
+          payload?.error !== 'MISSING_GEMINI_API_KEY' &&
+          payload?.error !== 'INVALID_GEMINI_API_KEY';
 
-    return payload.verification as AiDocumentVerification;
+        if (response.status === 429 || isTransientUnavailable) {
+          const is503 = isTransientUnavailable;
+          const serverRetrySec =
+            Number(payload?.retryAfterSeconds) ||
+            Number(response.headers.get('Retry-After')) ||
+            (is503 ? 6 : 15);
+
+          if (attempt < maxRetries) {
+            // Chờ theo thời gian khuyến nghị rồi tự thử lại khi gặp 429 hoặc 503 quá tải tạm thời
+            const capSec = is503 ? (attempt === 0 ? 10 : 18) : attempt === 0 ? 15 : 25;
+            const minSec = is503 ? 4 : 5;
+            const waitSeconds = Math.min(capSec, Math.max(minSec, serverRetrySec));
+            this.certificateAiCooldownUntil = Date.now() + waitSeconds * 1000;
+            params.onRetryWait?.({
+              attempt: attempt + 1,
+              maxRetries,
+              waitSeconds,
+              message: is503
+                ? `Mô hình AI đang quá tải tạm thời (503), đang chờ ${waitSeconds} giây để tự thử lại lần ${attempt + 1}/${maxRetries}...`
+                : `Gặp giới hạn AI (429), đang chờ ${waitSeconds} giây để tự thử lại lần ${attempt + 1}/${maxRetries}...`,
+            });
+            await this.sleepMs(waitSeconds * 1000);
+            continue;
+          }
+
+          this.certificateAiCooldownUntil =
+            Date.now() + Math.max(is503 ? 8 : 15, serverRetrySec) * 1000;
+          const err = new Error(
+            payload?.message ||
+              (is503
+                ? `Mô hình AI đang quá tải tạm thời (503) sau ${maxRetries} lần tự thử lại. Vui lòng thử lại sau ít giây.`
+                : `Hệ thống AI tạm thời đạt giới hạn lượt gọi (429) sau ${maxRetries} lần tự thử lại. Vui lòng thử lại sau ít phút.`)
+          ) as Error & { isRateLimited?: boolean; isTemporarilyUnavailable?: boolean };
+          if (is503) {
+            err.isTemporarilyUnavailable = true;
+          } else {
+            err.isRateLimited = true;
+          }
+          throw err;
+        }
+
+        if (!response.ok || !payload?.success || !payload?.verification) {
+          throw new Error(
+            payload?.message ||
+              payload?.error ||
+              `Không thể chạy AI kiểm tra giấy tờ (mã lỗi ${response.status}).`
+          );
+        }
+
+        if (!params.skipAuditLog) {
+          this.logAiUsage(
+            params.mode === 'CREW_CERTIFICATE'
+              ? 'AI_ĐỐI_CHIẾU_CHỨNG_CHỈ_THUYỀN_VIÊN'
+              : 'AI_BÓC_TÁCH_GIẤY_TỜ_PHƯƠNG_TIỆN'
+          );
+        }
+
+        return payload.verification as AiDocumentVerification;
+      }
+
+      throw new Error('Không thể hoàn tất kiểm tra AI cho giấy tờ này.');
+    }, 1200);
   }
 }

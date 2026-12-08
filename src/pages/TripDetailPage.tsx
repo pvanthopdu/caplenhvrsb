@@ -64,6 +64,10 @@ import {
   ServerDossierDetails,
   ServerDossierSubFolder,
 } from '../services/dossierArchiveService';
+import {
+  fileStorageService,
+  FILE_NOT_FOUND_ON_SERVER_MESSAGE,
+} from '../services/fileStorageService';
 
 interface TripDetailPageProps {
   tripId: string;
@@ -1273,21 +1277,49 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
                               setIsUploadingServerFile(true);
                               setServerActionNotice(null);
                               try {
-                                const saved = await dossierArchiveService.uploadBlobToDossier(
-                                  trip.tripNumber,
-                                  targetFolder,
-                                  file,
-                                  {
-                                    fileName: file.name,
-                                    mimeType: file.type,
-                                    category: targetFolder === 'lenh-cap-phep' ? 'ISSUED_ORDER_PDF' : 'OTHER',
-                                    categoryName:
-                                      targetFolder === 'lenh-cap-phep'
-                                        ? 'Giấy phép rời cảng có dấu đỏ (Office)'
-                                        : 'Giấy tờ hồ sơ bổ sung',
-                                    uploadedByName: currentUser.fullName,
-                                  }
-                                );
+                                const isImageFile =
+                                  file.type.startsWith('image/') ||
+                                  /\.(jpg|jpeg|png|webp|gif|bmp)$/i.test(file.name);
+                                const saved = isImageFile
+                                  ? await (async () => {
+                                      const opt = await fileStorageService.optimizeDocumentImageFile(file);
+                                      return dossierArchiveService.uploadDataUrlToDossier(
+                                        trip.tripNumber,
+                                        targetFolder,
+                                        {
+                                          fileName: opt.fileName,
+                                          dataUrlOrBase64: opt.dataUrl,
+                                          mimeType: opt.mimeType,
+                                          category:
+                                            targetFolder === 'lenh-cap-phep'
+                                              ? 'ISSUED_ORDER_PDF'
+                                              : 'OTHER',
+                                          categoryName:
+                                            targetFolder === 'lenh-cap-phep'
+                                              ? 'Giấy phép rời cảng có dấu đỏ (Office)'
+                                              : 'Giấy tờ hồ sơ bổ sung',
+                                          uploadedByName: currentUser.fullName,
+                                        }
+                                      );
+                                    })()
+                                  : await dossierArchiveService.uploadBlobToDossier(
+                                      trip.tripNumber,
+                                      targetFolder,
+                                      file,
+                                      {
+                                        fileName: file.name,
+                                        mimeType: file.type,
+                                        category:
+                                          targetFolder === 'lenh-cap-phep'
+                                            ? 'ISSUED_ORDER_PDF'
+                                            : 'OTHER',
+                                        categoryName:
+                                          targetFolder === 'lenh-cap-phep'
+                                            ? 'Giấy phép rời cảng có dấu đỏ (Office)'
+                                            : 'Giấy tờ hồ sơ bổ sung',
+                                        uploadedByName: currentUser.fullName,
+                                      }
+                                    );
                                 if (
                                   targetFolder === 'giay-to' &&
                                   (saved.mimeType === 'application/pdf' || saved.mimeType.startsWith('image/'))
@@ -1452,12 +1484,18 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
                             )}
                             <button
                               type="button"
-                              onClick={() =>
-                                dossierArchiveService.downloadServerFile(
+                              onClick={async () => {
+                                const ok = await dossierArchiveService.downloadServerFile(
                                   srvFile.downloadUrl,
                                   srvFile.originalFileName
-                                )
-                              }
+                                );
+                                if (!ok) {
+                                  setServerActionNotice({
+                                    type: 'error',
+                                    text: `${srvFile.originalFileName}: ${FILE_NOT_FOUND_ON_SERVER_MESSAGE}`,
+                                  });
+                                }
+                              }}
                               className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg font-bold flex items-center gap-1 cursor-pointer"
                             >
                               <Download className="w-3.5 h-3.5" />
@@ -1467,13 +1505,24 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
                               <button
                                 type="button"
                                 onClick={async () => {
-                                  const ok = await dossierArchiveService.deleteDossierFile(
+                                  const res = await dossierArchiveService.deleteDossierFileDetailed(
                                     trip.tripNumber,
                                     srvFile.subFolder,
                                     srvFile.storedFileName
                                   );
-                                  if (ok) {
+                                  if (res.success) {
+                                    setServerActionNotice({
+                                      type: 'success',
+                                      text: `Đã xóa tệp "${srvFile.originalFileName}" khỏi thư mục hồ sơ ${trip.tripNumber}.`,
+                                    });
                                     await loadServerArchive(trip.tripNumber);
+                                  } else {
+                                    setServerActionNotice({
+                                      type: 'error',
+                                      text:
+                                        res.error ||
+                                        'Không thể xóa tệp trên máy chủ vì đang được hồ sơ khác sử dụng hoặc đã bị khóa.',
+                                    });
                                   }
                                 }}
                                 className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer"
@@ -1536,6 +1585,16 @@ export const TripDetailPage: React.FC<TripDetailPageProps> = ({
                         </p>
                         {doc.note && <p className="text-[11px] text-slate-500 mt-1 italic">Ghi chú: {doc.note}</p>}
                         <p className="text-[10px] text-slate-400 mt-1">Tải lên: {formatDateTime(doc.uploadedAt)}</p>
+                        {(doc.serverUploadStatus === 'MISSING_ON_SERVER' ||
+                          (Boolean(doc.serverUrl) &&
+                            fileStorageService.isServerUrlKnownMissing(doc.serverUrl) &&
+                            !doc.storageKey &&
+                            !(doc.previewUrl && doc.previewUrl.startsWith('data:')))) && (
+                          <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-red-50 border border-red-200 text-[11px] font-bold text-red-700 flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-red-600" />
+                            <span>{FILE_NOT_FOUND_ON_SERVER_MESSAGE}</span>
+                          </div>
+                        )}
                       </div>
 
                       <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-end gap-2">
