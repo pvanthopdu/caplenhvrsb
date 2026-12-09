@@ -170,8 +170,8 @@ export const KpiOverdueExclusionTab: React.FC<KpiOverdueExclusionTabProps> = ({
             </h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[220px]">
+          <div className="w-full lg:w-auto grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2">
+            <div className="relative col-span-2 w-full sm:w-auto sm:min-w-[220px]">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
@@ -189,7 +189,7 @@ export const KpiOverdueExclusionTab: React.FC<KpiOverdueExclusionTabProps> = ({
                   e.target.value as 'ALL' | 'NO_EXCLUSION' | 'cho_duyet' | 'da_duyet' | 'tu_choi'
                 )
               }
-              className="px-3 py-2 text-xs font-semibold border border-slate-300 rounded-xl bg-white text-slate-700"
+              className="col-span-2 w-full sm:w-auto px-3 py-2 text-xs font-semibold border border-slate-300 rounded-xl bg-white text-slate-700"
             >
               <option value="ALL">Tất cả ({overdueRows.length})</option>
               <option value="NO_EXCLUSION">Chưa có đề nghị loại trừ</option>
@@ -207,9 +207,9 @@ export const KpiOverdueExclusionTab: React.FC<KpiOverdueExclusionTabProps> = ({
                   setSortAsc(false);
                 }
               }}
-              className="px-3 py-2 text-xs font-bold border border-slate-300 rounded-xl bg-white hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
+              className="w-full sm:w-auto justify-center px-3 py-2 text-xs font-bold border border-slate-300 rounded-xl bg-white hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
             >
-              <ArrowUpDown className="w-3.5 h-3.5" />
+              <ArrowUpDown className="w-3.5 h-3.5 shrink-0" />
               <span>Số phút trễ</span>
             </button>
 
@@ -222,9 +222,9 @@ export const KpiOverdueExclusionTab: React.FC<KpiOverdueExclusionTabProps> = ({
                   setSortAsc(false);
                 }
               }}
-              className="px-3 py-2 text-xs font-bold border border-slate-300 rounded-xl bg-white hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
+              className="w-full sm:w-auto justify-center px-3 py-2 text-xs font-bold border border-slate-300 rounded-xl bg-white hover:bg-slate-50 inline-flex items-center gap-1 cursor-pointer"
             >
-              <ArrowUpDown className="w-3.5 h-3.5" />
+              <ArrowUpDown className="w-3.5 h-3.5 shrink-0" />
               <span>Ngày</span>
             </button>
           </div>

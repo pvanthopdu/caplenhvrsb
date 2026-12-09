@@ -3490,9 +3490,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
               {/* Bảng danh sách thông tin chung với màu nền chẵn / lẻ */}
               <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[760px] text-left text-xs border-collapse">
-                    <thead className="bg-[#d9e8fc] text-[#07244d] text-[11px] font-extrabold border-b border-[#bdd5f6]">
+                <div className="md:overflow-x-auto">
+                  <table className="w-full md:min-w-[760px] text-left text-xs border-collapse block md:table">
+                    <thead className="hidden md:table-header-group bg-[#d9e8fc] text-[#07244d] text-[11px] font-extrabold border-b border-[#bdd5f6]">
                       <tr>
                         <th className="py-3 px-3 w-12 text-center">STT</th>
                         <th className="py-3 px-3 w-[25%]">Hạng mục kê khai</th>
@@ -3500,19 +3500,22 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                         <th className="py-3 px-3 w-[30%]">Thông tin đối chiếu / Ghi chú</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-200">
+                    <tbody className="block md:table-row-group divide-y divide-slate-200">
                       {/* Dòng 1 (lẻ) - Người làm thủ tục */}
-                      <tr className="bg-white hover:bg-blue-50/70 transition-colors">
-                        <td className="py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
+                      <tr className="block md:table-row p-3.5 md:p-0 space-y-2.5 md:space-y-0 bg-white hover:bg-blue-50/70 transition-colors">
+                        <td className="hidden md:table-cell py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
                           1
                         </td>
-                        <td className="py-3.5 px-3 align-top">
-                          <p className="font-bold text-slate-900">Người làm thủ tục</p>
+                        <td className="block md:table-cell md:py-3.5 md:px-3 align-top">
+                          <p className="font-bold text-slate-900 flex items-center gap-1.5 md:block">
+                            <span className="md:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-black shrink-0 tabular-nums">1</span>
+                            <span>Người làm thủ tục</span>
+                          </p>
                           <p className="text-[11px] text-slate-500 mt-0.5">Khai trực tiếp hoặc khai thay</p>
                         </td>
-                        <td className="py-3.5 px-3 align-top space-y-2.5">
+                        <td className="block md:table-cell md:py-3.5 md:px-3 align-top space-y-2.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-bold text-slate-800">
+                            <span className="font-bold text-slate-800 break-words">
                               <strong className="text-blue-950">{declarantName || currentUser.fullName}</strong>
                               <span className="mx-1.5 text-slate-400" aria-hidden="true">·</span>
                               <span className="font-mono text-slate-700">{declarantPhone || currentUser.phone}</span>
@@ -3567,7 +3570,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             </div>
                           )}
                         </td>
-                        <td className="py-3.5 px-3 align-top text-[11px] text-slate-600">
+                        <td className="block md:table-cell pt-2 md:py-3.5 md:px-3 border-t border-slate-200/70 md:border-t-0 align-top text-[11px] text-slate-600">
                           {declaredByStaff
                             ? 'Hồ sơ ghi nhận cán bộ Ban Quản lý Cảng thực hiện kê khai thay.'
                             : 'Tự động điền theo tài khoản đang đăng nhập.'}
@@ -3575,15 +3578,18 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       </tr>
 
                       {/* Dòng 2 (chẵn) - Phương tiện VR-SB */}
-                      <tr className="bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors">
-                        <td className="py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
+                      <tr className="block md:table-row p-3.5 md:p-0 space-y-2.5 md:space-y-0 bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors">
+                        <td className="hidden md:table-cell py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
                           2
                         </td>
-                        <td className="py-3.5 px-3 align-top">
-                          <p className="font-bold text-slate-900">Phương tiện VR-SB (*)</p>
+                        <td className="block md:table-cell md:py-3.5 md:px-3 align-top">
+                          <p className="font-bold text-slate-900 flex items-center gap-1.5 md:block">
+                            <span className="md:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-blue-200/80 text-blue-900 text-[10px] font-black shrink-0 tabular-nums">2</span>
+                            <span>Phương tiện VR-SB (*)</span>
+                          </p>
                           <p className="text-[11px] text-slate-500 mt-0.5">Tàu thực hiện chuyến đi</p>
                         </td>
-                        <td className="py-3.5 px-3 align-top">
+                        <td className="block md:table-cell md:py-3.5 md:px-3 align-top">
                           {selectableVessels.length === 0 ? (
                             <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl space-y-2">
                               <p className="text-xs font-bold text-amber-900">
@@ -3595,15 +3601,15 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onNavigate('vessels')}
-                                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg transition cursor-pointer"
+                                className="w-full sm:w-auto px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg transition cursor-pointer"
                               >
                                 Mở Danh mục Phương tiện
                               </button>
                             </div>
                           ) : currentUser.role === 'CAPTAIN' && selectableVessels.length <= 1 ? (
                             <div className="flex items-center justify-between gap-2 px-3 py-2 bg-white border border-blue-300 rounded-xl">
-                              <div>
-                                <p className="text-sm font-black text-slate-900">
+                              <div className="min-w-0">
+                                <p className="text-sm font-black text-slate-900 break-words">
                                   {selectedVessel?.name} ({selectedVessel?.regNumber})
                                 </p>
                                 <p className="text-[11px] text-blue-700 font-semibold">
@@ -3632,7 +3638,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             </div>
                           )}
                         </td>
-                        <td className="py-3.5 px-3 align-top text-[11px] text-slate-700 space-y-1 tabular-nums">
+                        <td className="block md:table-cell pt-2 md:py-3.5 md:px-3 border-t border-blue-200/70 md:border-t-0 align-top text-[11px] text-slate-700 space-y-1 tabular-nums">
                           {selectedVessel && (
                             <>
                               <p>
@@ -3656,39 +3662,45 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       </tr>
 
                       {/* Dòng 3 (lẻ) - Số chuyến trong ngày */}
-                      <tr className="bg-white hover:bg-blue-50/70 transition-colors">
-                        <td className="py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
+                      <tr className="block md:table-row p-3.5 md:p-0 space-y-2.5 md:space-y-0 bg-white hover:bg-blue-50/70 transition-colors">
+                        <td className="hidden md:table-cell py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
                           3
                         </td>
-                        <td className="py-3.5 px-3 align-top">
-                          <p className="font-bold text-slate-900">Số chuyến trong ngày (*)</p>
+                        <td className="block md:table-cell md:py-3.5 md:px-3 align-top">
+                          <p className="font-bold text-slate-900 flex items-center gap-1.5 md:block">
+                            <span className="md:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-black shrink-0 tabular-nums">3</span>
+                            <span>Số chuyến trong ngày (*)</span>
+                          </p>
                           <p className="text-[11px] text-slate-500 mt-0.5">Thứ tự chuyến xuất/nhập bến</p>
                         </td>
-                        <td className="py-3.5 px-3 align-top">
+                        <td className="block md:table-cell md:py-3.5 md:px-3 align-top">
                           <input
                             type="number"
                             min={1}
                             max={20}
                             value={tripSeqOfDay}
                             onChange={(e) => setTripSeqOfDay(Math.max(1, parseInt(e.target.value) || 1))}
-                            className="w-36 px-3 py-2 text-xs sm:text-sm font-bold border border-slate-300 rounded-xl bg-white tabular-nums"
+                            className="w-full sm:w-36 px-3 py-2 text-xs sm:text-sm font-bold border border-slate-300 rounded-xl bg-white tabular-nums"
                           />
                         </td>
-                        <td className="py-3.5 px-3 align-top text-[11px] text-slate-600">
+                        <td className="block md:table-cell pt-2 md:py-3.5 md:px-3 border-t border-slate-200/70 md:border-t-0 align-top text-[11px] text-slate-600">
                           Số thứ tự chuyến trong ngày của tàu ({movementType === 'DEPARTURE' ? 'Lượt rời bến' : 'Lượt đến bến'}).
                         </td>
                       </tr>
 
                       {/* Dòng 4 (chẵn) - Vị trí cầu bến & Số IMO */}
-                      <tr className="bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors">
-                        <td className="py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
+                      <tr className="block md:table-row p-3.5 md:p-0 space-y-2.5 md:space-y-0 bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors">
+                        <td className="hidden md:table-cell py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
                           4
                         </td>
-                        <td className="py-3.5 px-3 align-top">
-                          <p className="font-bold text-slate-900">Vị trí tại cảng / Cầu bến</p>
+                        <td className="block md:table-cell md:py-3.5 md:px-3 align-top">
+                          <p className="font-bold text-slate-900 flex items-center gap-1.5 md:block">
+                            <span className="md:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-blue-200/80 text-blue-900 text-[10px] font-black shrink-0 tabular-nums">4</span>
+                            <span>Vị trí tại cảng / Cầu bến</span>
+                          </p>
                           <p className="text-[11px] text-slate-500 mt-0.5">Cầu cảng neo đậu &amp; số IMO</p>
                         </td>
-                        <td className="py-3.5 px-3 align-top space-y-2">
+                        <td className="block md:table-cell md:py-3.5 md:px-3 align-top space-y-2">
                           <input
                             type="text"
                             value={berthLocation}
@@ -3704,33 +3716,36 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               + Nhập số IMO (nếu có)
                             </button>
                           ) : (
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2">
                               <span className="text-[11px] font-semibold text-slate-600 shrink-0">Số IMO:</span>
                               <input
                                 type="text"
                                 value={imoNumber}
                                 onChange={(e) => setImoNumber(e.target.value)}
                                 placeholder="VD: 9876543"
-                                className="flex-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-mono"
+                                className="w-full sm:flex-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-mono"
                               />
                             </div>
                           )}
                         </td>
-                        <td className="py-3.5 px-3 align-top text-[11px] text-slate-600">
+                        <td className="block md:table-cell pt-2 md:py-3.5 md:px-3 border-t border-blue-200/70 md:border-t-0 align-top text-[11px] text-slate-600">
                           Phương tiện nội địa ẩn số IMO mặc định; bấm mở rộng nếu tàu có số IMO.
                         </td>
                       </tr>
 
                       {/* Dòng 5 (lẻ) - Tuyến hành trình & Cảng đi / đích */}
-                      <tr className="bg-white hover:bg-blue-50/70 transition-colors">
-                        <td className="py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
+                      <tr className="block md:table-row p-3.5 md:p-0 space-y-2.5 md:space-y-0 bg-white hover:bg-blue-50/70 transition-colors">
+                        <td className="hidden md:table-cell py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
                           5
                         </td>
-                        <td className="py-3.5 px-3 align-top">
-                          <p className="font-bold text-slate-900">Tuyến hành trình (*)</p>
+                        <td className="block md:table-cell md:py-3.5 md:px-3 align-top">
+                          <p className="font-bold text-slate-900 flex items-center gap-1.5 md:block">
+                            <span className="md:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-black shrink-0 tabular-nums">5</span>
+                            <span>Tuyến hành trình (*)</span>
+                          </p>
                           <p className="text-[11px] text-slate-500 mt-0.5">Cảng rời &amp; cảng đích</p>
                         </td>
-                        <td className="py-3.5 px-3 align-top">
+                        <td className="block md:table-cell md:py-3.5 md:px-3 align-top">
                           <select
                             value={selectedRouteId}
                             onChange={(e) => {
@@ -3750,7 +3765,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             ))}
                           </select>
                         </td>
-                        <td className="py-3.5 px-3 align-top text-[11px] text-slate-700 space-y-1">
+                        <td className="block md:table-cell pt-2 md:py-3.5 md:px-3 border-t border-slate-200/70 md:border-t-0 align-top text-[11px] text-slate-700 space-y-1">
                           <p>
                             Cảng đi: <strong className="text-slate-900">{ports.find((p) => p.id === departurePortId)?.name || 'Bến Lý Sơn'}</strong>
                           </p>
@@ -3764,20 +3779,23 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       <tr
                         className={
                           departureValidation.isTooSoon
-                            ? 'bg-rose-100/75 hover:bg-rose-100 border-l-4 border-l-rose-500 transition-colors'
-                            : 'bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors'
+                            ? 'block md:table-row p-3.5 md:p-0 space-y-2.5 md:space-y-0 bg-rose-100/75 hover:bg-rose-100 border-l-4 border-l-rose-500 transition-colors'
+                            : 'block md:table-row p-3.5 md:p-0 space-y-2.5 md:space-y-0 bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors'
                         }
                       >
-                        <td className="py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
+                        <td className="hidden md:table-cell py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
                           6
                         </td>
-                        <td className="py-3.5 px-3 align-top">
-                          <p className="font-bold text-slate-900">Thời gian dự kiến rời bến (*)</p>
+                        <td className="block md:table-cell md:py-3.5 md:px-3 align-top">
+                          <p className="font-bold text-slate-900 flex items-center gap-1.5 md:block">
+                            <span className="md:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-blue-200/80 text-blue-900 text-[10px] font-black shrink-0 tabular-nums">6</span>
+                            <span>Thời gian dự kiến rời bến (*)</span>
+                          </p>
                           <p className="text-[11px] text-slate-500 mt-0.5">Tối thiểu sau hiện tại 30 phút</p>
                         </td>
-                        <td className="py-3.5 px-3 align-top space-y-2">
-                          <div className="grid grid-cols-3 gap-2">
-                            <div>
+                        <td className="block md:table-cell md:py-3.5 md:px-3 align-top space-y-2">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                            <div className="col-span-2 sm:col-span-1">
                               <label className="block text-[10px] text-slate-600 font-bold mb-1">Ngày</label>
                               <input
                                 type="date"
@@ -3829,14 +3847,14 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             <button
                               type="button"
                               onClick={handleSetQuickValidTime}
-                              className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1.5"
+                              className="w-full sm:w-auto justify-center px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1.5"
                             >
                               <Clock className="w-3.5 h-3.5" />
                               <span>Đặt giờ hợp lệ nhanh (+45 phút)</span>
                             </button>
                           )}
                         </td>
-                        <td className="py-3.5 px-3 align-top text-[11px] space-y-1 tabular-nums">
+                        <td className="block md:table-cell pt-2 md:py-3.5 md:px-3 border-t border-blue-200/70 md:border-t-0 align-top text-[11px] space-y-1 tabular-nums">
                           {departureValidation.isTooSoon ? (
                             <>
                               <p className="font-extrabold text-rose-700 inline-flex items-center gap-1">
@@ -3865,16 +3883,19 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       </tr>
 
                       {/* Dòng 7 (lẻ) - Mớn nước & Dung tích */}
-                      <tr className="bg-white hover:bg-blue-50/70 transition-colors">
-                        <td className="py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
+                      <tr className="block md:table-row p-3.5 md:p-0 space-y-2.5 md:space-y-0 bg-white hover:bg-blue-50/70 transition-colors">
+                        <td className="hidden md:table-cell py-3.5 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
                           7
                         </td>
-                        <td className="py-3.5 px-3 align-top">
-                          <p className="font-bold text-slate-900">Mớn nước thực tế trước rời bến</p>
+                        <td className="block md:table-cell md:py-3.5 md:px-3 align-top">
+                          <p className="font-bold text-slate-900 flex items-center gap-1.5 md:block">
+                            <span className="md:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-black shrink-0 tabular-nums">7</span>
+                            <span>Mớn nước thực tế trước rời bến</span>
+                          </p>
                           <p className="text-[11px] text-slate-500 mt-0.5">Thông số kỹ thuật tàu</p>
                         </td>
-                        <td className="py-3.5 px-3 align-top">
-                          <div className="grid grid-cols-2 gap-3 max-w-md">
+                        <td className="block md:table-cell md:py-3.5 md:px-3 align-top">
+                          <div className="grid grid-cols-2 gap-2.5 sm:gap-3 w-full md:max-w-md">
                             <div>
                               <label className="block text-[10px] text-slate-600 font-bold mb-1">Mớn nước mũi (m)</label>
                               <input
@@ -3897,7 +3918,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             </div>
                           </div>
                         </td>
-                        <td className="py-3.5 px-3 align-top text-[11px] text-slate-700 space-y-1 tabular-nums">
+                        <td className="block md:table-cell pt-2 md:py-3.5 md:px-3 border-t border-slate-200/70 md:border-t-0 align-top text-[11px] text-slate-700 space-y-1 tabular-nums">
                           <p>
                             Dung tích toàn phần: <strong className="text-slate-900">{selectedVessel?.grossTonnage || 6} GT</strong>
                           </p>
@@ -3974,7 +3995,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           {/* Thanh chọn Thuyền trưởng chỉ huy trực ca (cho phép điều động đa tàu, chặn trùng khung ngày/giờ xuất bến) */}
           <div className="p-3.5 bg-blue-50/70 rounded-2xl border border-blue-200 space-y-2.5 text-xs">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="shrink-0">
+              <div className="min-w-0">
                 <p className="font-extrabold text-slate-900">
                   Thuyền trưởng chỉ huy trực ca (*)
                 </p>
@@ -4021,7 +4042,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 });
 
                 return (
-                  <div className="w-full sm:max-w-xl">
+                  <div className="w-full min-w-0 sm:max-w-xl">
                     <SearchableCrewSelect
                       value={allCaptains.some((c) => c.id === selectedCaptainId) ? selectedCaptainId : ''}
                       options={captainOptions}
@@ -4090,10 +4111,10 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           </div>
 
           {/* Thanh tóm tắt tình trạng chứng chỉ thuyền viên */}
-          <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
-            <div className="flex items-center gap-2 text-slate-700">
-              <FileCheck className="w-4 h-4 text-blue-600 shrink-0" />
-              <span>
+          <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 text-xs tabular-nums">
+            <div className="flex items-start sm:items-center gap-2 text-slate-700 min-w-0">
+              <FileCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5 sm:mt-0" />
+              <span className="leading-relaxed">
                 Đội ngũ trực ca: <strong className="text-slate-900">{crewMembers.length} người</strong>
                 <span className="mx-1.5 text-slate-400" aria-hidden="true">·</span>
                 Chứng chỉ hợp lệ / tự đọc lại: <strong className="text-emerald-700">{readyCrewCertCount}/{crewMembers.length}</strong>
@@ -4110,21 +4131,22 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             </span>
           </div>
 
-          {/* BẢNG DANH SÁCH THUYỀN VIÊN TRỰC CA */}
-          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[880px] text-left text-xs border-collapse">
-                <thead className="bg-[#d9e8fc] text-[#07244d] text-[11px] font-extrabold border-b border-[#bdd5f6]">
-                  <tr>
-                    <th className="py-3 px-2.5 w-11 text-center">STT</th>
-                    <th className="py-3 px-2.5 w-36">Chức danh (*)</th>
-                    <th className="py-3 px-2.5 min-w-[220px]">Họ và tên (*) / Chọn từ danh bạ</th>
-                    <th className="py-3 px-2.5 w-44">Số GCNKNCM &amp; Hạn bằng</th>
-                    <th className="py-3 px-2.5 min-w-[200px]">Giấy chứng nhận (Ảnh / PDF)</th>
-                    <th className="py-3 px-2.5 w-44 text-right">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
+          {/* DANH SÁCH THUYỀN VIÊN TRỰC CA (FLEXBOX: LƯỚI BẢNG TRÊN MÀN HÌNH LỚN, 1 CỘT / 1 NGƯỜI TRÊN MOBILE) */}
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden text-xs">
+            <div className="lg:overflow-x-auto">
+              <div className="w-full lg:min-w-[860px] flex flex-col">
+                {/* Hàng tiêu đề lưới bảng (chỉ hiển thị trên màn hình lớn lg+) */}
+                <div className="hidden lg:flex items-center bg-[#d9e8fc] text-[#07244d] text-[11px] font-extrabold border-b border-[#bdd5f6]">
+                  <div className="py-3 px-2.5 lg:w-10 xl:w-11 shrink-0 text-center">STT</div>
+                  <div className="py-3 px-2.5 lg:w-32 xl:w-36 shrink-0">Chức danh (*)</div>
+                  <div className="py-3 px-2.5 lg:flex-[1.35] min-w-0">Họ và tên (*) / Chọn từ danh bạ</div>
+                  <div className="py-3 px-2.5 lg:w-40 xl:w-44 shrink-0">Số GCNKNCM &amp; Hạn bằng</div>
+                  <div className="py-3 px-2.5 lg:flex-1 min-w-0">Giấy chứng nhận (Ảnh / PDF)</div>
+                  <div className="py-3 px-2.5 lg:w-40 xl:w-44 shrink-0 text-right">Thao tác</div>
+                </div>
+
+                {/* Danh sách từng thuyền viên */}
+                <div className="flex flex-col divide-y divide-slate-200">
                   {crewMembers.map((cm, idx) => {
                     const certCheck = crewCertChecks[idx];
                     const linkedCertDoc = resolveCrewCertDoc(cm, certCheck);
@@ -4145,28 +4167,44 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                     const isEvenRow = idx % 2 === 1;
 
                     return (
-                      <tr
+                      <div
                         key={idx}
-                        className={
+                        className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-3 lg:gap-0 transition-colors ${
                           isMissingName || isCertExpired || hasRowConflict
                             ? isEvenRow
-                              ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500 transition-colors'
-                              : 'bg-red-50/55 hover:bg-red-100/70 border-l-4 border-l-red-500 transition-colors'
+                              ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500'
+                              : 'bg-red-50/55 hover:bg-red-100/70 border-l-4 border-l-red-500'
                             : needsUpload
                             ? isEvenRow
-                              ? 'bg-amber-100/65 hover:bg-amber-100/90 border-l-4 border-l-amber-400 transition-colors'
-                              : 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400 transition-colors'
+                              ? 'bg-amber-100/65 hover:bg-amber-100/90 border-l-4 border-l-amber-400'
+                              : 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400'
                             : isEvenRow
-                            ? 'bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors'
-                            : 'bg-white hover:bg-blue-50/70 transition-colors'
-                        }
+                            ? 'bg-[#eaf2fc] hover:bg-[#dceafb]'
+                            : 'bg-white hover:bg-blue-50/70'
+                        }`}
                       >
-                        <td className="py-3 px-2.5 text-center font-semibold text-slate-500 tabular-nums align-top">
-                          {idx + 1}
-                        </td>
+                        {/* Cột 1: STT (trên mobile hiển thị thanh tiêu đề từng người) */}
+                        <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/80 lg:border-b-0 lg:pb-0 lg:py-3 lg:px-2.5 lg:w-10 xl:w-11 shrink-0 lg:justify-center">
+                          <div className="flex items-center gap-2 lg:block">
+                            <span className="inline-flex items-center justify-center w-6 h-6 lg:w-auto lg:h-auto rounded-full lg:rounded-none bg-[#d9e8fc] lg:bg-transparent text-[#07244d] lg:text-slate-500 font-extrabold lg:font-semibold text-[11px] lg:text-xs tabular-nums shrink-0">
+                              {idx + 1}
+                            </span>
+                            <span className="lg:hidden font-extrabold text-slate-900 text-xs">
+                              {cm.positionTitle || `Thuyền viên #${idx + 1}`}
+                            </span>
+                          </div>
+                          {cm.isTemporary && (
+                            <span className="lg:hidden px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                              Thuyền viên mới
+                            </span>
+                          )}
+                        </div>
 
-                        {/* Chức danh */}
-                        <td className="py-2.5 px-2.5 align-top">
+                        {/* Cột 2: Chức danh */}
+                        <div className="w-full lg:w-32 xl:w-36 shrink-0 lg:py-2.5 lg:px-2.5 flex flex-col gap-1">
+                          <label className="lg:hidden text-[11px] font-bold text-slate-700">
+                            Chức danh (*)
+                          </label>
                           <input
                             type="text"
                             value={cm.positionTitle}
@@ -4179,14 +4217,17 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             className="w-full px-2.5 py-1.5 text-xs font-bold border border-slate-300 bg-white rounded-lg"
                           />
                           {cm.isTemporary && (
-                            <span className="block text-[10px] font-semibold text-amber-700 mt-1">
+                            <span className="hidden lg:block text-[10px] font-semibold text-amber-700 mt-0.5">
                               Thuyền viên mới
                             </span>
                           )}
-                        </td>
+                        </div>
 
-                        {/* Họ tên & đồng bộ danh bạ */}
-                        <td className="py-2.5 px-2.5 align-top space-y-1.5">
+                        {/* Cột 3: Họ tên & đồng bộ danh bạ */}
+                        <div className="w-full lg:flex-[1.35] min-w-0 lg:py-2.5 lg:px-2.5 flex flex-col gap-1.5">
+                          <label className="lg:hidden text-[11px] font-bold text-slate-700">
+                            Họ và tên (*) / Chọn từ danh bạ
+                          </label>
                           <input
                             type="text"
                             value={cm.fullName}
@@ -4231,7 +4272,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                 searchPlaceholder={roleMeta.searchPlaceholder}
                                 emptyText={`Không tìm thấy ${roleMeta.label.toLowerCase()} phù hợp`}
                                 title={`Chọn nhanh ${roleMeta.label.toLowerCase()} từ danh bạ`}
-                                triggerClassName="px-2 py-1 border border-slate-200 rounded-lg bg-slate-50 hover:bg-white text-[11px] text-slate-700 font-medium"
+                                triggerClassName="px-2 py-1.5 lg:py-1 border border-slate-200 rounded-lg bg-slate-50 hover:bg-white text-[11px] text-slate-700 font-medium"
                                 onChange={(pickedId) => {
                                   const picked = roleCatalog.find((c) => c.id === pickedId);
                                   if (!picked) return;
@@ -4258,10 +4299,13 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               />
                             );
                           })()}
-                        </td>
+                        </div>
 
-                        {/* Số GCN & Hạn bằng */}
-                        <td className="py-2.5 px-2.5 align-top space-y-1.5">
+                        {/* Cột 4: Số GCN & Hạn bằng */}
+                        <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-2.5 lg:px-2.5 flex flex-col gap-1.5">
+                          <label className="lg:hidden text-[11px] font-bold text-slate-700">
+                            Số GCNKNCM &amp; Hạn bằng
+                          </label>
                           <input
                             type="text"
                             value={cm.certNumber}
@@ -4283,16 +4327,19 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                 prev.map((item, i) => (i === idx ? { ...item, certExpireDate: val } : item))
                               );
                             }}
-                            className={`w-full px-2 py-1 text-[11px] font-bold border rounded-lg tabular-nums ${
+                            className={`w-full px-2 py-1.5 lg:py-1 text-[11px] font-bold border rounded-lg tabular-nums ${
                               isCertExpired
                                 ? 'border-red-300 text-red-700 bg-red-50'
                                 : 'border-slate-200 text-slate-700 bg-white'
                             }`}
                           />
-                        </td>
+                        </div>
 
-                        {/* Trạng thái & tệp Giấy chứng nhận */}
-                        <td className="py-2.5 px-2.5 align-top space-y-1">
+                        {/* Cột 5: Trạng thái & tệp Giấy chứng nhận */}
+                        <div className="w-full lg:flex-1 min-w-0 lg:py-2.5 lg:px-2.5 flex flex-col gap-1">
+                          <span className="lg:hidden text-[11px] font-bold text-slate-700">
+                            Giấy chứng nhận (Ảnh / PDF)
+                          </span>
                           {!needsUpload ? (
                             <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700">
                               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -4314,7 +4361,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
                           {linkedCertDoc ? (
                             <p
-                              className="text-[11px] text-slate-600 truncate max-w-[240px]"
+                              className="text-[11px] text-slate-600 break-all lg:break-normal lg:truncate lg:max-w-[240px]"
                               title={linkedCertDoc.fileName}
                             >
                               <span className="font-mono font-bold text-slate-700 mr-1">
@@ -4329,19 +4376,19 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           )}
 
                           {renderCrewAiResultBox(cm, linkedCertDoc)}
-                        </td>
+                        </div>
 
-                        {/* Thao tác */}
-                        <td className="py-2.5 px-2.5 text-right align-top whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                        {/* Cột 6: Thao tác */}
+                        <div className="w-full lg:w-40 xl:w-44 shrink-0 pt-2.5 border-t border-slate-200/70 lg:border-t-0 lg:pt-2.5 lg:py-2.5 lg:px-2.5 flex items-center lg:justify-end">
+                          <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
                             {linkedCertDoc && (
                               <button
                                 type="button"
                                 onClick={() => setPreviewDocModal(linkedCertDoc)}
-                                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer transition"
+                                className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap"
                                 title="Xem ảnh hoặc file PDF giấy chứng nhận"
                               >
-                                <Eye className="w-3.5 h-3.5" />
+                                <Eye className="w-3.5 h-3.5 shrink-0" />
                                 <span>Xem</span>
                               </button>
                             )}
@@ -4350,7 +4397,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               type="button"
                               disabled={isUploadingThisCrew}
                               onClick={() => triggerCrewCertUpload(cm.crewId)}
-                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition disabled:opacity-60 ${
+                              className={`flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition disabled:opacity-60 whitespace-nowrap ${
                                 needsUpload
                                   ? 'bg-amber-600 hover:bg-amber-700 text-white'
                                   : 'bg-white hover:bg-slate-100 text-slate-700 border border-slate-300'
@@ -4362,9 +4409,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               }
                             >
                               {isUploadingThisCrew ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                               ) : (
-                                <Upload className="w-3.5 h-3.5" />
+                                <Upload className="w-3.5 h-3.5 shrink-0" />
                               )}
                               <span>
                                 {isUploadingThisCrew
@@ -4379,19 +4426,19 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setCrewMembers(crewMembers.filter((_, i) => i !== idx))}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer transition"
+                                className="p-2 lg:p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer transition shrink-0"
                                 title="Xóa thuyền viên này"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             )}
                           </div>
-                        </td>
-                      </tr>
+                        </div>
+                      </div>
                     );
                   })}
-                </tbody>
-              </table>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -4434,8 +4481,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
           {/* Dải thống kê số khách */}
           <div className="p-4 bg-blue-50 rounded-2xl border border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-            <div>
-              <div className="flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-lg font-black text-blue-950">
                   {passengers.length} hành khách
                 </span>
@@ -4453,11 +4500,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
               </p>
             </div>
 
-            <div className="flex items-center gap-2 text-[11px]">
-              <span className="bg-white px-2.5 py-1 rounded-lg border border-blue-200 text-slate-800 font-semibold">
+            <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="flex-1 sm:flex-initial text-center bg-white px-2.5 py-1 rounded-lg border border-blue-200 text-slate-800 font-semibold">
                 Việt Nam: <strong>{passengers.filter((p) => !p.isForeigner).length}</strong>
               </span>
-              <span className="bg-white px-2.5 py-1 rounded-lg border border-blue-200 text-purple-800 font-semibold">
+              <span className="flex-1 sm:flex-initial text-center bg-white px-2.5 py-1 rounded-lg border border-blue-200 text-purple-800 font-semibold">
                 Nước ngoài: <strong>{passengers.filter((p) => p.isForeigner).length}</strong>
               </span>
             </div>
@@ -4599,7 +4646,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
               <label className="block font-bold text-slate-800 text-sm">
                 Tổng khối lượng hàng hóa (tấn) (*):
               </label>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                 <input
                   type="number"
                   step="0.05"
@@ -4607,12 +4654,12 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                   max={20}
                   value={cargoTons}
                   onChange={(e) => setCargoTons(parseFloat(e.target.value) || 0)}
-                  className="w-full p-3 text-2xl font-black text-slate-900 border-2 border-slate-300 rounded-xl bg-white"
+                  className="w-full min-w-0 sm:flex-1 p-3 text-2xl font-black text-slate-900 border-2 border-slate-300 rounded-xl bg-white"
                 />
                 <button
                   type="button"
                   onClick={() => setCargoTons(0)}
-                  className="px-3 py-3 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
+                  className="w-full sm:w-auto px-3 py-2.5 sm:py-3 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
                 >
                   Không chở hàng
                 </button>
@@ -4736,23 +4783,23 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         return (
         <div className="space-y-5">
           {/* Tiêu đề & nút đồng bộ */}
-          <div className="border-b pb-3 flex items-center justify-between flex-wrap gap-2">
-            <div>
+          <div className="border-b pb-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="min-w-0">
               <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                <Paperclip className="w-5 h-5 text-blue-600" />
-                Bước 5: Hồ sơ và Giấy tờ chứng thực đính kèm
+                <Paperclip className="w-5 h-5 text-blue-600 shrink-0" />
+                <span>Bước 5: Hồ sơ và Giấy tờ chứng thực đính kèm</span>
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
                 Phương tiện: <strong className="text-slate-800">{selectedVessel?.name} ({selectedVessel?.regNumber})</strong> • Thuyền trưởng:{' '}
                 <strong className="text-slate-800">{crewCatalog.find((c) => c.id === selectedCaptainId)?.fullName || selectedVessel?.captainName || '—'}</strong>
               </p>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="w-full lg:w-auto flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
               <button
                 type="button"
                 onClick={() => void handleRunSequentialStep5AiCheck()}
-                className={`px-3.5 py-2 text-xs font-bold rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-2xs border ${
+                className={`w-full sm:flex-1 lg:flex-initial justify-center px-3.5 py-2 text-xs font-bold rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-2xs border ${
                   batchAiProgress?.running
                     ? 'text-rose-800 bg-rose-50 hover:bg-rose-100 border-rose-300'
                     : 'text-blue-800 bg-blue-50 hover:bg-blue-100 border-blue-300'
@@ -4760,9 +4807,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 title="Kiểm tra AI lần lượt từng giấy tờ, có thời gian chờ và tự thử lại khi gặp lỗi 429"
               >
                 {batchAiProgress?.running ? (
-                  <Loader2 className="w-4 h-4 text-rose-600 animate-spin" />
+                  <Loader2 className="w-4 h-4 text-rose-600 animate-spin shrink-0" />
                 ) : (
-                  <Sparkles className="w-4 h-4 text-blue-600" />
+                  <Sparkles className="w-4 h-4 text-blue-600 shrink-0" />
                 )}
                 <span>
                   {batchAiProgress?.running
@@ -4774,13 +4821,13 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 type="button"
                 disabled={isSyncingReusedDocs}
                 onClick={handleReloadDefaultShipDocs}
-                className="px-3.5 py-2 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-2xs disabled:opacity-60"
+                className="w-full sm:flex-1 lg:flex-initial justify-center px-3.5 py-2 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-2xs disabled:opacity-60"
                 title="Tự động nạp và sao chép các giấy tờ tái sử dụng của tàu và thuyền viên sang thư mục hồ sơ hiện tại"
               >
                 {isSyncingReusedDocs ? (
-                  <Loader2 className="w-4 h-4 text-emerald-600 animate-spin" />
+                  <Loader2 className="w-4 h-4 text-emerald-600 animate-spin shrink-0" />
                 ) : (
-                  <RotateCcw className="w-4 h-4 text-emerald-600" />
+                  <RotateCcw className="w-4 h-4 text-emerald-600 shrink-0" />
                 )}
                 <span>{isSyncingReusedDocs ? 'Đang sao chép tệp...' : 'Đồng bộ giấy tờ dùng lại của tàu'}</span>
               </button>
@@ -4788,11 +4835,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           </div>
 
           {batchAiProgress?.running && (
-            <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-950 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0" />
+            <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-start sm:items-center gap-2 min-w-0">
+                <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0 mt-0.5 sm:mt-0" />
                 <div className="min-w-0">
-                  <p className="font-bold truncate">
+                  <p className="font-bold break-words">
                     Đang kiểm tra AI lần lượt ({batchAiProgress.current}/{batchAiProgress.total}): {batchAiProgress.label}
                   </p>
                   {batchAiProgress.retryNotice ? (
@@ -4811,7 +4858,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 onClick={() => {
                   batchAiCancelRef.current = true;
                 }}
-                className="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 font-bold text-[11px] cursor-pointer shrink-0"
+                className="w-full sm:w-auto justify-center px-3 py-1.5 sm:py-1 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 font-bold text-[11px] cursor-pointer shrink-0 inline-flex items-center"
               >
                 Dừng lại
               </button>
@@ -4820,36 +4867,36 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
           {/* Thanh tổng hợp tình trạng hồ sơ giấy tờ */}
           <div
-            className={`p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-3 text-xs ${
+            className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 text-xs ${
               totalMissingCount > 0
                 ? 'bg-amber-50/90 border-amber-300 text-amber-950'
                 : 'bg-emerald-50/90 border-emerald-300 text-emerald-950'
             }`}
           >
-            <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
               {totalMissingCount > 0 ? (
-                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
               ) : (
-                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5 sm:mt-0" />
               )}
-              <div>
+              <div className="min-w-0">
                 <p className="font-extrabold">
                   {totalMissingCount > 0
                     ? `Cảnh báo: Còn ${totalMissingCount} mục giấy tờ chưa đủ hoặc đã hết hạn cần bổ sung`
                     : 'Đầy đủ hồ sơ và giấy tờ chứng thực hợp lệ'}
                 </p>
-                <p className="text-[11px] opacity-85">
+                <p className="text-[11px] opacity-85 mt-0.5 leading-relaxed">
                   Các giấy tờ dài hạn đã lưu trên hệ thống được tự động đọc lại. Bấm nút <strong>Bổ sung</strong> tại từng dòng bị cảnh báo để tải ảnh hoặc file PDF tương ứng.
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0 font-bold text-[11px]">
-              <span className="px-2.5 py-1 rounded-full bg-white border border-emerald-200 text-emerald-800">
+            <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 font-bold text-[11px] shrink-0">
+              <span className="flex-1 sm:flex-initial text-center px-2.5 py-1 rounded-full bg-white border border-emerald-200 text-emerald-800">
                 Đủ hợp lệ: {totalReadyCount}/{totalRequiredItems}
               </span>
               {totalMissingCount > 0 && (
-                <span className="px-2.5 py-1 rounded-full bg-red-600 text-white">
+                <span className="flex-1 sm:flex-initial text-center px-2.5 py-1 rounded-full bg-red-600 text-white">
                   Cần bổ sung: {totalMissingCount}
                 </span>
               )}
@@ -4874,71 +4921,79 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           />
 
           {/* ======================================================= */}
-          {/* DANH SÁCH THỐNG NHẤT HỒ SƠ & GIẤY TỜ CHỨNG THỰC ĐÍNH KÈM */}
+          {/* DANH SÁCH THỐNG NHẤT HỒ SƠ & GIẤY TỜ CHỨNG THỰC ĐÍNH KÈM (FLEXBOX LINH HOẠT) */}
           {/* ======================================================= */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[780px] text-left text-xs border-collapse">
-                <thead className="bg-[#d9e8fc] text-[#07244d] uppercase text-[10px] font-extrabold border-b border-[#bdd5f6]">
-                  <tr>
-                    <th className="py-3 px-3 w-10 text-center">STT</th>
-                    <th className="py-3 px-3">Hồ sơ / Giấy tờ chứng thực</th>
-                    <th className="py-3 px-3 w-44">Tình trạng</th>
-                    <th className="py-3 px-3">Tệp đính kèm / Hiệu lực</th>
-                    <th className="py-3 px-3 text-right w-52">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden text-xs">
+            <div className="lg:overflow-x-auto">
+              <div className="w-full lg:min-w-[820px] flex flex-col">
+                {/* Hàng tiêu đề lưới bảng (hiển thị trên màn hình lớn lg+) */}
+                <div className="hidden lg:flex items-center bg-[#d9e8fc] text-[#07244d] uppercase text-[10px] font-extrabold border-b border-[#bdd5f6]">
+                  <div className="py-3 px-3 lg:w-10 xl:w-11 shrink-0 text-center">STT</div>
+                  <div className="py-3 px-3 lg:flex-[1.2] min-w-0">Hồ sơ / Giấy tờ chứng thực</div>
+                  <div className="py-3 px-3 lg:w-40 xl:w-44 shrink-0">Tình trạng</div>
+                  <div className="py-3 px-3 lg:flex-[1.35] min-w-0">Tệp đính kèm / Hiệu lực</div>
+                  <div className="py-3 px-3 lg:w-48 xl:w-52 shrink-0 text-right">Thao tác</div>
+                </div>
+
+                <div className="flex flex-col divide-y divide-slate-200">
                   {/* NHÓM I: GIẤY TỜ PHƯƠNG TIỆN VR-SB */}
-                  <tr className="bg-slate-100 border-y border-slate-200">
-                    <td colSpan={5} className="py-2 px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
-                      I. Giấy tờ phương tiện VR-SB ({selectedVessel?.name} — {selectedVessel?.regNumber})
-                    </td>
-                  </tr>
+                  <div className="bg-slate-100 py-2 px-3.5 lg:px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
+                    I. Giấy tờ phương tiện VR-SB ({selectedVessel?.name} — {selectedVessel?.regNumber})
+                  </div>
 
                   {/* 1. GCN Đăng ký phương tiện (dòng lẻ) */}
-                  <tr
-                    className={
+                  <div
+                    className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-2.5 lg:gap-0 transition-colors ${
                       !regDoc
-                        ? 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400 transition-colors'
-                        : 'bg-white hover:bg-blue-50/70 transition-colors'
-                    }
+                        ? 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400'
+                        : 'bg-white hover:bg-blue-50/70'
+                    }`}
                   >
-                    <td className="py-3 px-3 text-center font-bold text-slate-500">1</td>
-                    <td className="py-3 px-3">
-                      <p className="font-bold text-slate-900">Giấy chứng nhận đăng ký phương tiện thủy nội địa</p>
-                      <span className="inline-block mt-0.5 text-[10px] font-semibold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
-                        Bắt buộc • Tự động dùng lại
-                      </span>
-                    </td>
-                    <td className="py-3 px-3">
+                    <div className="hidden lg:flex lg:w-10 xl:w-11 shrink-0 py-3 px-3 items-start justify-center font-bold text-slate-500 tabular-nums">
+                      1
+                    </div>
+                    <div className="w-full lg:flex-[1.2] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
+                      <p className="font-bold text-slate-900 flex items-start gap-2 lg:block">
+                        <span className="lg:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#d9e8fc] text-[#07244d] text-[10px] font-extrabold shrink-0 mt-0.5 tabular-nums">
+                          1
+                        </span>
+                        <span>Giấy chứng nhận đăng ký phương tiện thủy nội địa</span>
+                      </p>
+                      <div>
+                        <span className="inline-block text-[10px] font-semibold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
+                          Bắt buộc • Tự động dùng lại
+                        </span>
+                      </div>
+                    </div>
+                    <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-3 lg:px-3 flex items-center justify-between lg:block gap-2">
+                      <span className="lg:hidden text-[11px] font-semibold text-slate-500">Tình trạng:</span>
                       {regDoc ? (
                         hasRealUploadedFile(regDoc) ? (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                            <CheckCircle2 className="w-3 h-3" />
-                            Đã có (Hợp lệ)
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span>Đã có (Hợp lệ)</span>
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
-                            <AlertTriangle className="w-3 h-3" />
-                            Chưa có bản ảnh/PDF
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>Chưa có bản ảnh/PDF</span>
                           </span>
                         )
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
-                          <AlertTriangle className="w-3 h-3" />
-                          Thiếu — Cần bổ sung
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Thiếu — Cần bổ sung</span>
                         </span>
                       )}
-                    </td>
-                    <td className="py-3 px-3">
+                    </div>
+                    <div className="w-full lg:flex-[1.35] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
                       {regDoc ? (
                         <div className="space-y-0.5">
-                          <div className="flex items-center gap-1.5">
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200">
+                          <div className="flex items-start sm:items-center gap-1.5 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
                               {regDoc.fileType}
                             </span>
-                            <span className="font-semibold text-slate-900 truncate max-w-[240px]" title={regDoc.fileName}>
+                            <span className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[240px]" title={regDoc.fileName}>
                               {regDoc.fileName}
                             </span>
                           </div>
@@ -4954,40 +5009,40 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           Chưa có bản scan/ảnh Giấy đăng ký phương tiện. Vui lòng bấm Bổ sung.
                         </p>
                       )}
-                    </td>
-                    <td className="py-3 px-3 text-right">
-                      <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                    </div>
+                    <div className="w-full lg:w-48 xl:w-52 shrink-0 pt-2.5 border-t border-slate-200/70 lg:border-t-0 lg:pt-3 lg:py-3 lg:px-3 flex items-center lg:justify-end">
+                      <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
                         {regDoc ? (
                           <>
                             <button
                               type="button"
                               onClick={() => setPreviewDocModal(regDoc)}
-                              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer"
+                              className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                             >
-                              <Eye className="w-3.5 h-3.5" />
+                              <Eye className="w-3.5 h-3.5 shrink-0" />
                               <span>Xem</span>
                             </button>
                             <button
                               type="button"
                               disabled={uploadingCategory === 'REGISTRATION_CERT'}
                               onClick={() => triggerCategoryDocUpload('REGISTRATION_CERT')}
-                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                              className={`flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap ${
                                 hasRealUploadedFile(regDoc)
                                   ? 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                                   : 'bg-amber-600 hover:bg-amber-700 text-white shadow-2xs'
                               }`}
                             >
                               {uploadingCategory === 'REGISTRATION_CERT' ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                               ) : (
-                                <Upload className="w-3.5 h-3.5" />
+                                <Upload className="w-3.5 h-3.5 shrink-0" />
                               )}
                               <span>{hasRealUploadedFile(regDoc) ? 'Thay tệp' : 'Tải ảnh/PDF'}</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => handleRemoveUploadedDoc(regDoc.id)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                              className="p-2 lg:p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer shrink-0"
                               title="Xóa tệp"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -4998,66 +5053,76 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             type="button"
                             disabled={uploadingCategory === 'REGISTRATION_CERT'}
                             onClick={() => triggerCategoryDocUpload('REGISTRATION_CERT')}
-                            className="px-3 py-1.5 rounded-lg text-[11px] font-extrabold bg-amber-600 hover:bg-amber-700 text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60"
+                            className="w-full lg:w-auto justify-center px-3 py-2 lg:py-1.5 rounded-lg text-[11px] font-extrabold bg-amber-600 hover:bg-amber-700 text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60 whitespace-nowrap"
                           >
                             {uploadingCategory === 'REGISTRATION_CERT' ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                             ) : (
-                              <Upload className="w-3.5 h-3.5" />
+                              <Upload className="w-3.5 h-3.5 shrink-0" />
                             )}
                             <span>Bổ sung</span>
                           </button>
                         )}
                       </div>
-                    </td>
-                  </tr>
+                    </div>
+                  </div>
 
                   {/* 2. GCN An toàn kỹ thuật & BVMT (Đăng kiểm) (dòng chẵn) */}
-                  <tr
-                    className={
+                  <div
+                    className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-2.5 lg:gap-0 transition-colors ${
                       !safetyDoc || isSafetyExpired
-                        ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500 transition-colors'
-                        : 'bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors'
-                    }
+                        ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500'
+                        : 'bg-[#eaf2fc] hover:bg-[#dceafb]'
+                    }`}
                   >
-                    <td className="py-3 px-3 text-center font-bold text-slate-500">2</td>
-                    <td className="py-3 px-3">
-                      <p className="font-bold text-slate-900">Giấy CN an toàn kỹ thuật và BVMT (Đăng kiểm VR-SB)</p>
-                      <span className="inline-block mt-0.5 text-[10px] font-semibold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
-                        Bắt buộc • Hạn đăng kiểm: {selectedVessel?.registryExpireDate ? formatDate(selectedVessel.registryExpireDate) : 'Chưa rõ'}
-                      </span>
-                    </td>
-                    <td className="py-3 px-3">
+                    <div className="hidden lg:flex lg:w-10 xl:w-11 shrink-0 py-3 px-3 items-start justify-center font-bold text-slate-500 tabular-nums">
+                      2
+                    </div>
+                    <div className="w-full lg:flex-[1.2] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
+                      <p className="font-bold text-slate-900 flex items-start gap-2 lg:block">
+                        <span className="lg:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-blue-200/80 text-blue-900 text-[10px] font-extrabold shrink-0 mt-0.5 tabular-nums">
+                          2
+                        </span>
+                        <span>Giấy CN an toàn kỹ thuật và BVMT (Đăng kiểm VR-SB)</span>
+                      </p>
+                      <div>
+                        <span className="inline-block text-[10px] font-semibold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
+                          Bắt buộc • Hạn đăng kiểm: {selectedVessel?.registryExpireDate ? formatDate(selectedVessel.registryExpireDate) : 'Chưa rõ'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-3 lg:px-3 flex items-center justify-between lg:block gap-2">
+                      <span className="lg:hidden text-[11px] font-semibold text-slate-500">Tình trạng:</span>
                       {!safetyDoc ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
-                          <AlertTriangle className="w-3 h-3" />
-                          Thiếu — Cần bổ sung
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Thiếu — Cần bổ sung</span>
                         </span>
                       ) : isSafetyExpired ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
-                          <AlertTriangle className="w-3 h-3" />
-                          Hết hạn đăng kiểm
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Hết hạn đăng kiểm</span>
                         </span>
                       ) : hasRealUploadedFile(safetyDoc) ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                          <CheckCircle2 className="w-3 h-3" />
-                          Đã có (Còn hạn)
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          <span>Đã có (Còn hạn)</span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
-                          <AlertTriangle className="w-3 h-3" />
-                          Chưa có bản ảnh/PDF
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Chưa có bản ảnh/PDF</span>
                         </span>
                       )}
-                    </td>
-                    <td className="py-3 px-3">
+                    </div>
+                    <div className="w-full lg:flex-[1.35] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
                       {safetyDoc ? (
                         <div className="space-y-0.5">
-                          <div className="flex items-center gap-1.5">
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200">
+                          <div className="flex items-start sm:items-center gap-1.5 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
                               {safetyDoc.fileType}
                             </span>
-                            <span className="font-semibold text-slate-900 truncate max-w-[240px]" title={safetyDoc.fileName}>
+                            <span className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[240px]" title={safetyDoc.fileName}>
                               {safetyDoc.fileName}
                             </span>
                           </div>
@@ -5075,16 +5140,16 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           Chưa có Giấy CN an toàn KT &amp; BVMT. Vui lòng bấm Bổ sung.
                         </p>
                       )}
-                    </td>
-                    <td className="py-3 px-3 text-right">
-                      <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                    </div>
+                    <div className="w-full lg:w-48 xl:w-52 shrink-0 pt-2.5 border-t border-blue-200/70 lg:border-t-0 lg:pt-3 lg:py-3 lg:px-3 flex items-center lg:justify-end">
+                      <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
                         {safetyDoc && (
                           <button
                             type="button"
                             onClick={() => setPreviewDocModal(safetyDoc)}
-                            className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer"
+                            className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                           >
-                            <Eye className="w-3.5 h-3.5" />
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
                             <span>Xem</span>
                           </button>
                         )}
@@ -5093,12 +5158,12 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             type="button"
                             disabled={uploadingCategory === 'TECH_SAFETY_CERT'}
                             onClick={() => triggerCategoryDocUpload('TECH_SAFETY_CERT')}
-                            className="px-3 py-1.5 rounded-lg text-[11px] font-extrabold bg-amber-600 hover:bg-amber-700 text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60"
+                            className="flex-1 lg:flex-initial justify-center px-3 py-2 lg:py-1.5 rounded-lg text-[11px] font-extrabold bg-amber-600 hover:bg-amber-700 text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60 whitespace-nowrap"
                           >
                             {uploadingCategory === 'TECH_SAFETY_CERT' ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                             ) : (
-                              <Upload className="w-3.5 h-3.5" />
+                              <Upload className="w-3.5 h-3.5 shrink-0" />
                             )}
                             <span>Bổ sung</span>
                           </button>
@@ -5108,23 +5173,23 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               type="button"
                               disabled={uploadingCategory === 'TECH_SAFETY_CERT'}
                               onClick={() => triggerCategoryDocUpload('TECH_SAFETY_CERT')}
-                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
+                              className={`flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap ${
                                 hasRealUploadedFile(safetyDoc)
                                   ? 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                                   : 'bg-amber-600 hover:bg-amber-700 text-white shadow-2xs'
                               }`}
                             >
                               {uploadingCategory === 'TECH_SAFETY_CERT' ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                               ) : (
-                                <Upload className="w-3.5 h-3.5" />
+                                <Upload className="w-3.5 h-3.5 shrink-0" />
                               )}
                               <span>{hasRealUploadedFile(safetyDoc) ? 'Thay tệp' : 'Tải ảnh/PDF'}</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => handleRemoveUploadedDoc(safetyDoc.id)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                              className="p-2 lg:p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer shrink-0"
                               title="Xóa tệp"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -5132,50 +5197,60 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           </>
                         )}
                       </div>
-                    </td>
-                  </tr>
+                    </div>
+                  </div>
 
                   {/* 3. Bảo hiểm TNDS chủ tàu (dòng lẻ) */}
-                  <tr
-                    className={
+                  <div
+                    className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-2.5 lg:gap-0 transition-colors ${
                       !insuranceDoc || isInsuranceExpired
-                        ? 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400 transition-colors'
-                        : 'bg-white hover:bg-blue-50/70 transition-colors'
-                    }
+                        ? 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400'
+                        : 'bg-white hover:bg-blue-50/70'
+                    }`}
                   >
-                    <td className="py-3 px-3 text-center font-bold text-slate-500">3</td>
-                    <td className="py-3 px-3">
-                      <p className="font-bold text-slate-900">Giấy chứng nhận bảo hiểm trách nhiệm dân sự chủ tàu</p>
-                      <span className="inline-block mt-0.5 text-[10px] font-semibold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
-                        Hạn BH TNDS trên sổ tàu: {selectedVessel?.civilInsuranceExpireDate ? formatDate(selectedVessel.civilInsuranceExpireDate) : 'Chưa cập nhật'}
-                      </span>
-                    </td>
-                    <td className="py-3 px-3">
+                    <div className="hidden lg:flex lg:w-10 xl:w-11 shrink-0 py-3 px-3 items-start justify-center font-bold text-slate-500 tabular-nums">
+                      3
+                    </div>
+                    <div className="w-full lg:flex-[1.2] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
+                      <p className="font-bold text-slate-900 flex items-start gap-2 lg:block">
+                        <span className="lg:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#d9e8fc] text-[#07244d] text-[10px] font-extrabold shrink-0 mt-0.5 tabular-nums">
+                          3
+                        </span>
+                        <span>Giấy chứng nhận bảo hiểm trách nhiệm dân sự chủ tàu</span>
+                      </p>
+                      <div>
+                        <span className="inline-block text-[10px] font-semibold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
+                          Hạn BH TNDS trên sổ tàu: {selectedVessel?.civilInsuranceExpireDate ? formatDate(selectedVessel.civilInsuranceExpireDate) : 'Chưa cập nhật'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-3 lg:px-3 flex items-center justify-between lg:block gap-2">
+                      <span className="lg:hidden text-[11px] font-semibold text-slate-500">Tình trạng:</span>
                       {isInsuranceExpired ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
-                          <AlertTriangle className="w-3 h-3" />
-                          Hết hạn BH TNDS
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Hết hạn BH TNDS</span>
                         </span>
                       ) : insuranceDoc ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                          <CheckCircle2 className="w-3 h-3" />
-                          Đã đính kèm
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          <span>Đã đính kèm</span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
-                          <AlertTriangle className="w-3 h-3" />
-                          Thiếu bản scan/ảnh
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Thiếu bản scan/ảnh</span>
                         </span>
                       )}
-                    </td>
-                    <td className="py-3 px-3">
+                    </div>
+                    <div className="w-full lg:flex-[1.35] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
                       {insuranceDoc ? (
                         <div className="space-y-0.5">
-                          <div className="flex items-center gap-1.5">
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200">
+                          <div className="flex items-start sm:items-center gap-1.5 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
                               {insuranceDoc.fileType}
                             </span>
-                            <span className="font-semibold text-slate-900 truncate max-w-[240px]" title={insuranceDoc.fileName}>
+                            <span className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[240px]" title={insuranceDoc.fileName}>
                               {insuranceDoc.fileName}
                             </span>
                           </div>
@@ -5192,36 +5267,36 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             : 'Chưa đính kèm ảnh/PDF Bảo hiểm TNDS. Bấm Bổ sung nếu có yêu cầu kiểm tra.'}
                         </p>
                       )}
-                    </td>
-                    <td className="py-3 px-3 text-right">
-                      <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                    </div>
+                    <div className="w-full lg:w-48 xl:w-52 shrink-0 pt-2.5 border-t border-slate-200/70 lg:border-t-0 lg:pt-3 lg:py-3 lg:px-3 flex items-center lg:justify-end">
+                      <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
                         {insuranceDoc ? (
                           <>
                             <button
                               type="button"
                               onClick={() => setPreviewDocModal(insuranceDoc)}
-                              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer"
+                              className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                             >
-                              <Eye className="w-3.5 h-3.5" />
+                              <Eye className="w-3.5 h-3.5 shrink-0" />
                               <span>Xem</span>
                             </button>
                             <button
                               type="button"
                               disabled={uploadingCategory === 'CIVIL_INSURANCE'}
                               onClick={() => triggerCategoryDocUpload('CIVIL_INSURANCE')}
-                              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                              className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap"
                             >
                               {uploadingCategory === 'CIVIL_INSURANCE' ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                               ) : (
-                                <Upload className="w-3.5 h-3.5" />
+                                <Upload className="w-3.5 h-3.5 shrink-0" />
                               )}
                               <span>Thay tệp</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => handleRemoveUploadedDoc(insuranceDoc.id)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                              className="p-2 lg:p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer shrink-0"
                               title="Xóa tệp"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -5232,26 +5307,24 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             type="button"
                             disabled={uploadingCategory === 'CIVIL_INSURANCE'}
                             onClick={() => triggerCategoryDocUpload('CIVIL_INSURANCE')}
-                            className="px-3 py-1.5 rounded-lg text-[11px] font-extrabold bg-amber-600 hover:bg-amber-700 text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60"
+                            className="w-full lg:w-auto justify-center px-3 py-2 lg:py-1.5 rounded-lg text-[11px] font-extrabold bg-amber-600 hover:bg-amber-700 text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60 whitespace-nowrap"
                           >
                             {uploadingCategory === 'CIVIL_INSURANCE' ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                             ) : (
-                              <Upload className="w-3.5 h-3.5" />
+                              <Upload className="w-3.5 h-3.5 shrink-0" />
                             )}
                             <span>Bổ sung</span>
                           </button>
                         )}
                       </div>
-                    </td>
-                  </tr>
+                    </div>
+                  </div>
 
                   {/* NHÓM II: GIẤY CHỨNG NHẬN CHUYÊN MÔN THUYỀN VIÊN */}
-                  <tr className="bg-slate-100 border-y border-slate-200">
-                    <td colSpan={5} className="py-2 px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
-                      II. Giấy chứng nhận khả năng chuyên môn thuyền viên trực ca ({crewCertChecks.length} người)
-                    </td>
-                  </tr>
+                  <div className="bg-slate-100 py-2 px-3.5 lg:px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
+                    II. Giấy chứng nhận khả năng chuyên môn thuyền viên trực ca ({crewCertChecks.length} người)
+                  </div>
 
                   {crewCertChecks.map((check, idx) => {
                     const crewIdx = crewMembers.findIndex(
@@ -5267,61 +5340,69 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                     const isEvenRow = rowStt % 2 === 0;
 
                     return (
-                      <tr
+                      <div
                         key={`${check.crewId}-${idx}`}
-                        className={
+                        className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-2.5 lg:gap-0 transition-colors ${
                           check.requiresStep5Upload
                             ? check.isExpired
                               ? isEvenRow
-                                ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500 transition-colors'
-                                : 'bg-red-50/55 hover:bg-red-100/70 border-l-4 border-l-red-500 transition-colors'
+                                ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500'
+                                : 'bg-red-50/55 hover:bg-red-100/70 border-l-4 border-l-red-500'
                               : isEvenRow
-                              ? 'bg-amber-100/65 hover:bg-amber-100/90 border-l-4 border-l-amber-400 transition-colors'
-                              : 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400 transition-colors'
+                              ? 'bg-amber-100/65 hover:bg-amber-100/90 border-l-4 border-l-amber-400'
+                              : 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400'
                             : isEvenRow
-                            ? 'bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors'
-                            : 'bg-white hover:bg-blue-50/70 transition-colors'
-                        }
+                            ? 'bg-[#eaf2fc] hover:bg-[#dceafb]'
+                            : 'bg-white hover:bg-blue-50/70'
+                        }`}
                       >
-                        <td className="py-3 px-3 text-center font-bold text-slate-500">{rowStt}</td>
-                        <td className="py-3 px-3">
-                          <p className="font-bold text-slate-900">
-                            Chứng chỉ {check.positionTitle}:{' '}
-                            <span className="text-blue-800">{check.fullName || '(Chưa nhập họ tên)'}</span>
+                        <div className="hidden lg:flex lg:w-10 xl:w-11 shrink-0 py-3 px-3 items-start justify-center font-bold text-slate-500 tabular-nums">
+                          {rowStt}
+                        </div>
+                        <div className="w-full lg:flex-[1.2] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-0.5">
+                          <p className="font-bold text-slate-900 flex items-start gap-2 lg:block">
+                            <span className="lg:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#d9e8fc] text-[#07244d] text-[10px] font-extrabold shrink-0 mt-0.5 tabular-nums">
+                              {rowStt}
+                            </span>
+                            <span>
+                              Chứng chỉ {check.positionTitle}:{' '}
+                              <span className="text-blue-800">{check.fullName || '(Chưa nhập họ tên)'}</span>
+                            </span>
                           </p>
-                          <p className="text-[11px] text-slate-600 font-mono mt-0.5">
+                          <p className="text-[11px] text-slate-600 font-mono">
                             Số bằng: {check.certNumber || '---'} • Hạn: {check.effectiveExpireDate ? formatDate(check.effectiveExpireDate) : 'Chưa có'}
                           </p>
-                        </td>
-                        <td className="py-3 px-3">
+                        </div>
+                        <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-3 lg:px-3 flex items-center justify-between lg:block gap-2">
+                          <span className="lg:hidden text-[11px] font-semibold text-slate-500">Tình trạng:</span>
                           {check.status === 'REUSE_VALID' ? (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                              <CheckCircle2 className="w-3 h-3" />
-                              Đã có — Tự đọc lại
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>Đã có — Tự đọc lại</span>
                             </span>
                           ) : check.status === 'UPLOADED_IN_STEP5' ? (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-blue-100 text-blue-800 border border-blue-200">
-                              <CheckCircle2 className="w-3 h-3" />
-                              Đã bổ sung hợp lệ
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>Đã bổ sung hợp lệ</span>
                             </span>
                           ) : check.status === 'EXPIRED_REQUIRE_UPLOAD' ? (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
-                              <AlertTriangle className="w-3 h-3" />
-                              Hết hạn — Cần bổ sung
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>Hết hạn — Cần bổ sung</span>
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
-                              <AlertTriangle className="w-3 h-3" />
-                              Thiếu — Cần bổ sung
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>Thiếu — Cần bổ sung</span>
                             </span>
                           )}
-                        </td>
-                        <td className="py-3 px-3">
+                        </div>
+                        <div className="w-full lg:flex-[1.35] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
                           {linkedDoc && !check.requiresStep5Upload ? (
                             <div className="space-y-0.5">
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-start sm:items-center gap-1.5 min-w-0">
                                 <span
-                                  className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold border ${
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold border shrink-0 ${
                                     linkedDoc.fileType === 'PDF'
                                       ? 'bg-red-50 text-red-700 border-red-200'
                                       : 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -5329,7 +5410,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                 >
                                   {linkedDoc.fileType === 'PDF' ? 'PDF' : 'ẢNH'}
                                 </span>
-                                <span className="font-semibold text-slate-900 truncate max-w-[230px]" title={linkedDoc.fileName}>
+                                <span className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[230px]" title={linkedDoc.fileName}>
                                   {linkedDoc.fileName}
                                 </span>
                               </div>
@@ -5349,7 +5430,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                   : 'Chưa có ảnh/file chứng chỉ trên hệ thống — Vui lòng bấm Bổ sung.'}
                               </p>
                               {check.isExpired && memberRow && (
-                                <div className="flex flex-wrap items-center gap-2">
+                                <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
                                   <input
                                     type="text"
                                     value={memberRow.certNumber || ''}
@@ -5360,7 +5441,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                       );
                                     }}
                                     placeholder="Số bằng mới"
-                                    className="px-2 py-1 text-[11px] font-mono border border-slate-300 rounded-lg bg-white w-36"
+                                    className="w-full sm:w-36 px-2 py-1.5 sm:py-1 text-[11px] font-mono border border-slate-300 rounded-lg bg-white"
                                   />
                                   <input
                                     type="date"
@@ -5371,7 +5452,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                         prev.map((item, i) => (i === targetIdx ? { ...item, certExpireDate: val } : item))
                                       );
                                     }}
-                                    className={`px-2 py-1 text-[11px] font-bold border rounded-lg bg-white ${
+                                    className={`w-full sm:w-auto px-2 py-1.5 sm:py-1 text-[11px] font-bold border rounded-lg bg-white ${
                                       (memberRow.certExpireDate || '') < todayIso
                                         ? 'border-red-400 text-red-700'
                                         : 'border-emerald-400 text-emerald-800'
@@ -5380,7 +5461,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                 </div>
                               )}
                               {check.currentStep5Doc && (
-                                <p className="text-[10px] text-amber-800 font-semibold">
+                                <p className="text-[10px] text-amber-800 font-semibold break-words">
                                   Tệp vừa chọn: {check.currentStep5Doc.fileName} (cần hạn ≥ {formatDate(todayIso)})
                                 </p>
                               )}
@@ -5390,16 +5471,16 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               )}
                             </div>
                           )}
-                        </td>
-                        <td className="py-3 px-3 text-right">
-                          <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                        </div>
+                        <div className="w-full lg:w-48 xl:w-52 shrink-0 pt-2.5 border-t border-slate-200/70 lg:border-t-0 lg:pt-3 lg:py-3 lg:px-3 flex items-center lg:justify-end">
+                          <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
                             {linkedDoc && (
                               <button
                                 type="button"
                                 onClick={() => setPreviewDocModal(linkedDoc)}
-                                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer"
+                                className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                               >
-                                <Eye className="w-3.5 h-3.5" />
+                                <Eye className="w-3.5 h-3.5 shrink-0" />
                                 <span>Xem</span>
                               </button>
                             )}
@@ -5408,12 +5489,12 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                 type="button"
                                 disabled={isUploadingCrew}
                                 onClick={() => triggerCrewCertUpload(check.crewId)}
-                                className="px-3 py-1.5 rounded-lg text-[11px] font-extrabold bg-amber-600 hover:bg-amber-700 text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60"
+                                className="flex-1 lg:flex-initial justify-center px-3 py-2 lg:py-1.5 rounded-lg text-[11px] font-extrabold bg-amber-600 hover:bg-amber-700 text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60 whitespace-nowrap"
                               >
                                 {isUploadingCrew ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                                 ) : (
-                                  <Upload className="w-3.5 h-3.5" />
+                                  <Upload className="w-3.5 h-3.5 shrink-0" />
                                 )}
                                 <span>{isUploadingCrew ? 'Đang tải...' : 'Bổ sung'}</span>
                               </button>
@@ -5422,61 +5503,69 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                 type="button"
                                 disabled={isUploadingCrew}
                                 onClick={() => triggerCrewCertUpload(check.crewId)}
-                                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                                className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap"
                               >
                                 {isUploadingCrew ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                                 ) : (
-                                  <Upload className="w-3.5 h-3.5" />
+                                  <Upload className="w-3.5 h-3.5 shrink-0" />
                                 )}
                                 <span>Thay tệp</span>
                               </button>
                             )}
                           </div>
-                        </td>
-                      </tr>
+                        </div>
+                      </div>
                     );
                   })}
 
                   {/* NHÓM III: CHỨNG TỪ NỘP PHÍ, LỆ PHÍ CẢNG BẾN (R11) */}
-                  <tr className="bg-slate-100 border-y border-slate-200">
-                    <td colSpan={5} className="py-2 px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
-                      III. Chứng từ nộp phí, lệ phí cảng bến chuyến này (Quy tắc R11)
-                    </td>
-                  </tr>
+                  <div className="bg-slate-100 py-2 px-3.5 lg:px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
+                    III. Chứng từ nộp phí, lệ phí cảng bến chuyến này (Quy tắc R11)
+                  </div>
 
-                  <tr
-                    className={
+                  <div
+                    className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-2.5 lg:gap-0 transition-colors ${
                       !hasValidFee
                         ? (4 + crewCertChecks.length) % 2 === 0
-                          ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500 transition-colors'
-                          : 'bg-red-50/55 hover:bg-red-100/70 border-l-4 border-l-red-500 transition-colors'
+                          ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500'
+                          : 'bg-red-50/55 hover:bg-red-100/70 border-l-4 border-l-red-500'
                         : (4 + crewCertChecks.length) % 2 === 0
-                        ? 'bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors'
-                        : 'bg-white hover:bg-blue-50/70 transition-colors'
-                    }
+                        ? 'bg-[#eaf2fc] hover:bg-[#dceafb]'
+                        : 'bg-white hover:bg-blue-50/70'
+                    }`}
                   >
-                    <td className="py-3 px-3 text-center font-bold text-slate-500">{4 + crewCertChecks.length}</td>
-                    <td className="py-3 px-3">
-                      <p className="font-bold text-slate-900">Biên lai nộp phí, lệ phí cảng vụ / Chứng từ chuyển khoản</p>
-                      <span className="inline-block mt-0.5 text-[10px] font-semibold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
-                        Bắt buộc (R11) • Tải ảnh/PDF biên lai hoặc nhập mã giao dịch
-                      </span>
-                    </td>
-                    <td className="py-3 px-3">
+                    <div className="hidden lg:flex lg:w-10 xl:w-11 shrink-0 py-3 px-3 items-start justify-center font-bold text-slate-500 tabular-nums">
+                      {4 + crewCertChecks.length}
+                    </div>
+                    <div className="w-full lg:flex-[1.2] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
+                      <p className="font-bold text-slate-900 flex items-start gap-2 lg:block">
+                        <span className="lg:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#d9e8fc] text-[#07244d] text-[10px] font-extrabold shrink-0 mt-0.5 tabular-nums">
+                          {4 + crewCertChecks.length}
+                        </span>
+                        <span>Biên lai nộp phí, lệ phí cảng vụ / Chứng từ chuyển khoản</span>
+                      </p>
+                      <div>
+                        <span className="inline-block text-[10px] font-semibold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
+                          Bắt buộc (R11) • Tải ảnh/PDF biên lai hoặc nhập mã giao dịch
+                        </span>
+                      </div>
+                    </div>
+                    <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-3 lg:px-3 flex items-center justify-between lg:block gap-2">
+                      <span className="lg:hidden text-[11px] font-semibold text-slate-500">Tình trạng:</span>
                       {hasValidFee ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                          <CheckCircle2 className="w-3 h-3" />
-                          {feeDocs.length > 0 ? `Đã có (${feeDocs.length} tệp)` : 'Đã có mã GD'}
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          <span>{feeDocs.length > 0 ? `Đã có (${feeDocs.length} tệp)` : 'Đã có mã GD'}</span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
-                          <AlertTriangle className="w-3 h-3" />
-                          Thiếu — Cần bổ sung
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Thiếu — Cần bổ sung</span>
                         </span>
                       )}
-                    </td>
-                    <td className="py-3 px-3">
+                    </div>
+                    <div className="w-full lg:flex-[1.35] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
                       {feeDocs.length > 0 ? (
                         <div className="space-y-1">
                           {feeDocs.map((doc) => (
@@ -5486,7 +5575,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                   <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-white text-slate-700 border border-slate-200 shrink-0">
                                     {doc.fileType}
                                   </span>
-                                  <span className="font-semibold text-slate-900 truncate max-w-[190px]" title={doc.fileName}>
+                                  <span className="font-semibold text-slate-900 truncate" title={doc.fileName}>
                                     {doc.fileName}
                                   </span>
                                 </div>
@@ -5526,23 +5615,23 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           Chưa có biên lai nộp phí hoặc mã giao dịch. Bấm Bổ sung hoặc nhập mã giao dịch bên dưới.
                         </p>
                       )}
-                    </td>
-                    <td className="py-3 px-3 text-right">
-                      <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                    </div>
+                    <div className="w-full lg:w-48 xl:w-52 shrink-0 pt-2.5 border-t border-slate-200/70 lg:border-t-0 lg:pt-3 lg:py-3 lg:px-3 flex items-center lg:justify-end">
+                      <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
                         <button
                           type="button"
                           disabled={uploadingCategory === 'FEE_RECEIPT'}
                           onClick={() => triggerCategoryDocUpload('FEE_RECEIPT', false)}
-                          className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                          className={`flex-1 lg:flex-initial justify-center px-3 py-2 lg:py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap ${
                             !hasValidFee
                               ? 'bg-amber-600 hover:bg-amber-700 text-white shadow-2xs'
                               : 'bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200'
                           }`}
                         >
                           {uploadingCategory === 'FEE_RECEIPT' ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                           ) : (
-                            <Upload className="w-3.5 h-3.5" />
+                            <Upload className="w-3.5 h-3.5 shrink-0" />
                           )}
                           <span>{feeDocs.length > 0 ? 'Thêm biên lai' : 'Bổ sung'}</span>
                         </button>
@@ -5550,54 +5639,58 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           type="button"
                           disabled={uploadingCategory === 'FEE_RECEIPT'}
                           onClick={() => triggerCategoryDocUpload('FEE_RECEIPT', true)}
-                          className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                          className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap"
                           title="Chụp ảnh biên lai bằng camera"
                         >
-                          <Camera className="w-3.5 h-3.5" />
+                          <Camera className="w-3.5 h-3.5 shrink-0" />
                           <span>Chụp</span>
                         </button>
                       </div>
-                    </td>
-                  </tr>
+                    </div>
+                  </div>
 
                   {/* NHÓM IV: GIẤY TỜ BỔ SUNG KHÁC (NẾU CÓ) */}
                   {otherDocs.length > 0 && (
                     <>
-                      <tr className="bg-slate-100 border-y border-slate-200">
-                        <td colSpan={5} className="py-2 px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
-                          IV. Giấy tờ, biên bản bổ sung khác ({otherDocs.length} tệp)
-                        </td>
-                      </tr>
+                      <div className="bg-slate-100 py-2 px-3.5 lg:px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
+                        IV. Giấy tờ, biên bản bổ sung khác ({otherDocs.length} tệp)
+                      </div>
                       {otherDocs.map((doc, oIdx) => {
                         const otherStt = 5 + crewCertChecks.length + oIdx;
                         return (
-                        <tr
+                        <div
                           key={doc.id}
-                          className={
+                          className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-2.5 lg:gap-0 transition-colors ${
                             otherStt % 2 === 0
-                              ? 'bg-[#eaf2fc] hover:bg-[#dceafb] transition-colors'
-                              : 'bg-white hover:bg-blue-50/70 transition-colors'
-                          }
+                              ? 'bg-[#eaf2fc] hover:bg-[#dceafb]'
+                              : 'bg-white hover:bg-blue-50/70'
+                          }`}
                         >
-                          <td className="py-3 px-3 text-center font-bold text-slate-500">
+                          <div className="hidden lg:flex lg:w-10 xl:w-11 shrink-0 py-3 px-3 items-start justify-center font-bold text-slate-500 tabular-nums">
                             {otherStt}
-                          </td>
-                          <td className="py-3 px-3">
-                            <p className="font-bold text-slate-900">{doc.categoryName}</p>
+                          </div>
+                          <div className="w-full lg:flex-[1.2] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-0.5">
+                            <p className="font-bold text-slate-900 flex items-start gap-2 lg:block">
+                              <span className="lg:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#d9e8fc] text-[#07244d] text-[10px] font-extrabold shrink-0 mt-0.5 tabular-nums">
+                                {otherStt}
+                              </span>
+                              <span>{doc.categoryName}</span>
+                            </p>
                             {doc.note && <p className="text-[11px] text-slate-500">{doc.note}</p>}
-                          </td>
-                          <td className="py-3 px-3">
+                          </div>
+                          <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-3 lg:px-3 flex items-center justify-between lg:block gap-2">
+                            <span className="lg:hidden text-[11px] font-semibold text-slate-500">Tình trạng:</span>
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-blue-100 text-blue-800 border border-blue-200">
-                              <CheckCircle2 className="w-3 h-3" />
-                              Đã đính kèm
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>Đã đính kèm</span>
                             </span>
-                          </td>
-                          <td className="py-3 px-3">
-                            <div className="flex items-center gap-1.5">
-                              <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200">
+                          </div>
+                          <div className="w-full lg:flex-[1.35] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-0.5">
+                            <div className="flex items-start sm:items-center gap-1.5 min-w-0">
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
                                 {doc.fileType}
                               </span>
-                              <span className="font-semibold text-slate-900 truncate max-w-[240px]" title={doc.fileName}>
+                              <span className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[240px]" title={doc.fileName}>
                                 {doc.fileName}
                               </span>
                             </div>
@@ -5606,58 +5699,58 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               {doc.validUntil ? ` • Hạn: ${doc.validUntil}` : ''}
                             </p>
                             {renderVesselDocAiResultBox(doc)}
-                          </td>
-                          <td className="py-3 px-3 text-right">
-                            <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                          </div>
+                          <div className="w-full lg:w-48 xl:w-52 shrink-0 pt-2.5 border-t border-slate-200/70 lg:border-t-0 lg:pt-3 lg:py-3 lg:px-3 flex items-center lg:justify-end">
+                            <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
                               <button
                                 type="button"
                                 onClick={() => setPreviewDocModal(doc)}
-                                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer"
+                                className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                               >
-                                <Eye className="w-3.5 h-3.5" />
+                                <Eye className="w-3.5 h-3.5 shrink-0" />
                                 <span>Xem</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleRemoveUploadedDoc(doc.id)}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                                className="p-2 lg:p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer shrink-0"
                                 title="Xóa tệp"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
-                          </td>
-                        </tr>
+                          </div>
+                        </div>
                         );
                       })}
                     </>
                   )}
-                </tbody>
-              </table>
+                </div>
+              </div>
             </div>
 
-            {/* Thanh bổ sung giấy tờ khác ở cuối bảng */}
-            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
+            {/* Thanh bổ sung giấy tờ khác ở cuối danh sách */}
+            <div className="px-3.5 sm:px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
+              <div className="w-full lg:flex-1 min-w-0">
                 <input
                   type="text"
                   value={docNoteInput}
                   onChange={(e) => setDocNoteInput(e.target.value)}
                   placeholder="Ghi chú / số hiệu giấy tờ khác muốn đính kèm thêm (không bắt buộc)..."
-                  className="flex-1 min-w-[200px] px-3 py-1.5 text-xs border border-slate-300 rounded-xl bg-white"
+                  className="w-full px-3 py-2 lg:py-1.5 text-xs border border-slate-300 rounded-xl bg-white"
                 />
               </div>
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="w-full lg:w-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
                 <button
                   type="button"
                   disabled={uploadingCategory === 'OTHER'}
                   onClick={() => triggerCategoryDocUpload('OTHER', false)}
-                  className="px-3 py-1.5 bg-[#072b61] hover:bg-[#0c4a9c] text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition disabled:opacity-60"
+                  className="w-full sm:flex-1 lg:flex-initial justify-center px-3 py-2 lg:py-1.5 bg-[#072b61] hover:bg-[#0c4a9c] text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition disabled:opacity-60 whitespace-nowrap"
                 >
                   {uploadingCategory === 'OTHER' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   ) : (
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
                   )}
                   <span>Bổ sung giấy tờ khác (PDF / Ảnh)</span>
                 </button>
@@ -5665,9 +5758,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                   type="button"
                   disabled={uploadingCategory === 'OTHER'}
                   onClick={() => triggerCategoryDocUpload('OTHER', true)}
-                  className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition disabled:opacity-60"
+                  className="w-full sm:flex-1 lg:flex-initial justify-center px-3 py-2 lg:py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition disabled:opacity-60 whitespace-nowrap"
                 >
-                  <Camera className="w-3.5 h-3.5" />
+                  <Camera className="w-3.5 h-3.5 shrink-0" />
                   <span>Chụp camera</span>
                 </button>
               </div>
@@ -5762,11 +5855,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-1 p-1 bg-white/90 border border-slate-200 rounded-xl shrink-0">
+            <div className="w-full sm:w-auto grid grid-cols-2 sm:flex sm:items-center gap-1 p-1 bg-white/90 border border-slate-200 rounded-xl">
               <button
                 type="button"
                 onClick={() => setStep6RuleFilter('ALL')}
-                className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`w-full sm:w-auto text-center px-2.5 py-1.5 sm:py-1 text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
                   step6RuleFilter === 'ALL'
                     ? 'bg-[#072b61] text-white'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -5777,7 +5870,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
               <button
                 type="button"
                 onClick={() => setStep6RuleFilter('FAILED')}
-                className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`w-full sm:w-auto text-center px-2.5 py-1.5 sm:py-1 text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
                   step6RuleFilter === 'FAILED'
                     ? 'bg-red-600 text-white'
                     : 'text-red-700 hover:bg-red-50'
@@ -5788,7 +5881,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
               <button
                 type="button"
                 onClick={() => setStep6RuleFilter('WARNING')}
-                className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`w-full sm:w-auto text-center px-2.5 py-1.5 sm:py-1 text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
                   step6RuleFilter === 'WARNING'
                     ? 'bg-amber-600 text-white'
                     : 'text-amber-800 hover:bg-amber-50'
@@ -5799,7 +5892,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
               <button
                 type="button"
                 onClick={() => setStep6RuleFilter('PASSED')}
-                className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`w-full sm:w-auto text-center px-2.5 py-1.5 sm:py-1 text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
                   step6RuleFilter === 'PASSED'
                     ? 'bg-emerald-600 text-white'
                     : 'text-emerald-700 hover:bg-emerald-50'
@@ -6073,16 +6166,16 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       })()}
         </div>
 
-        {/* FOOTER CỦA FORM CÁC BƯỚC */}
-        <footer style={{ backgroundColor: '#dfe1e3' }} className="border-t border-slate-300 p-4 sm:p-5 flex items-center justify-between flex-wrap gap-3">
-          <div className="flex items-center gap-2.5">
+        {/* FOOTER CỦA FORM CÁC BƯỚC (FLEXBOX LINH HOẠT TRÊN MOBILE & DESKTOP) */}
+        <footer className="bg-[#dfe1e3] border-t border-slate-300 p-3.5 sm:p-5 flex flex-col-reverse md:flex-row md:items-center md:justify-between gap-3">
+          <div className="w-full md:w-auto flex flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
             {currentStep > 1 && (
               <button
                 type="button"
                 onClick={() => handleStepChange(currentStep - 1)}
-                className="px-5 py-3 text-sm font-bold text-slate-800 bg-white hover:bg-slate-100 active:bg-slate-200 rounded-xl flex items-center gap-2 transition cursor-pointer border border-slate-300 shadow-2xs"
+                className="flex-1 sm:flex-initial justify-center px-3.5 sm:px-5 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-slate-800 bg-white hover:bg-slate-100 active:bg-slate-200 rounded-xl flex items-center gap-1.5 sm:gap-2 transition cursor-pointer border border-slate-300 shadow-2xs whitespace-nowrap"
               >
-                <ChevronLeft className="w-5 h-5" />
+                <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
                 <span>Quay lại Bước {currentStep - 1}</span>
               </button>
             )}
@@ -6090,9 +6183,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             <button
               type="button"
               onClick={() => handleSaveDraft(true)}
-              className="px-5 py-3 text-sm font-bold text-slate-800 bg-white hover:bg-slate-100 active:bg-slate-200 rounded-xl flex items-center gap-2 transition cursor-pointer border border-slate-300 shadow-2xs"
+              className="flex-1 sm:flex-initial justify-center px-3.5 sm:px-5 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-slate-800 bg-white hover:bg-slate-100 active:bg-slate-200 rounded-xl flex items-center gap-1.5 sm:gap-2 transition cursor-pointer border border-slate-300 shadow-2xs whitespace-nowrap"
             >
-              <Save className="w-5 h-5 text-slate-600" />
+              <Save className="w-4 h-4 sm:w-5 sm:h-5 text-slate-600 shrink-0" />
               <span>Lưu bản nháp</span>
             </button>
 
@@ -6100,35 +6193,35 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
               <button
                 type="button"
                 onClick={() => setShowWithdrawModal(true)}
-                className="px-4 py-3 text-sm font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-xl flex items-center gap-2 transition cursor-pointer border border-rose-300 shadow-2xs"
+                className="w-full sm:w-auto justify-center px-3.5 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-xl flex items-center gap-1.5 sm:gap-2 transition cursor-pointer border border-rose-300 shadow-2xs whitespace-nowrap"
               >
-                <Trash2 className="w-4 h-4" />
+                <Trash2 className="w-4 h-4 shrink-0" />
                 <span>Rút hồ sơ</span>
               </button>
             )}
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="w-full md:w-auto flex items-center justify-end gap-3">
             {currentStep < 6 ? (
               <button
                 type="button"
                 onClick={() => handleStepChange(currentStep + 1)}
-                className="px-7 py-3.5 text-sm sm:text-base font-black text-white bg-blue-600 hover:bg-blue-700 active:bg-blue-800 rounded-xl flex items-center gap-2.5 shadow-md transition cursor-pointer"
+                className="w-full md:w-auto justify-center px-5 sm:px-7 py-3 sm:py-3.5 text-sm sm:text-base font-black text-white bg-blue-600 hover:bg-blue-700 active:bg-blue-800 rounded-xl flex items-center gap-2 sm:gap-2.5 shadow-md transition cursor-pointer whitespace-nowrap"
               >
                 <span>Tiếp tục sang Bước {currentStep + 1}</span>
-                <ChevronRight className="w-5 h-5" />
+                <ChevronRight className="w-5 h-5 shrink-0" />
               </button>
             ) : (
               <button
                 type="button"
                 disabled={step6InspectionSummary.hasBlockingFailure || isBpBlocked || isSubmittingTrip}
                 onClick={() => void handleSubmitTrip()}
-                className="px-8 py-4 text-base font-black text-white bg-blue-600 hover:bg-blue-700 active:bg-blue-800 disabled:bg-slate-300 disabled:cursor-not-allowed rounded-xl flex items-center gap-3 shadow-lg transition cursor-pointer"
+                className="w-full md:w-auto justify-center px-5 sm:px-8 py-3.5 sm:py-4 text-sm sm:text-base font-black text-white bg-blue-600 hover:bg-blue-700 active:bg-blue-800 disabled:bg-slate-300 disabled:cursor-not-allowed rounded-xl flex items-center gap-2.5 sm:gap-3 shadow-lg transition cursor-pointer"
               >
                 {isSubmittingTrip ? (
-                  <Loader2 className="w-5 h-5 animate-spin" />
+                  <Loader2 className="w-5 h-5 animate-spin shrink-0" />
                 ) : (
-                  <Send className="w-5 h-5" />
+                  <Send className="w-5 h-5 shrink-0" />
                 )}
                 <span>{isSubmittingTrip ? 'Đang lưu tệp & gửi hồ sơ...' : 'Xác nhận khai và gửi hồ sơ'}</span>
               </button>

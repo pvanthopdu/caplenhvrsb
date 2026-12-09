@@ -513,14 +513,14 @@ export const TripListPage: React.FC<TripListPageProps> = ({ currentUser, onNavig
                   </div>
 
                   <div className="bg-[#f4f8ff] p-3.5 rounded-2xl space-y-1.5 border border-[#dce8f7]">
-                    <div className="flex items-center justify-between text-[#07244d]">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[#07244d]">
                       <span className="font-black text-sm sm:text-base">{trip.vesselName}</span>
                       <span className="font-mono text-xs sm:text-sm font-bold text-[#27518c]">{trip.vesselRegNumber}</span>
                     </div>
-                    <div className="text-[#27518c] text-xs sm:text-sm font-semibold">
+                    <div className="text-[#27518c] text-xs sm:text-sm font-semibold break-words">
                       {trip.departurePortName} → {trip.arrivalPortName}
                     </div>
-                    <div className="flex items-center justify-between text-xs sm:text-sm text-[#526c93] pt-1.5 border-t border-[#dce8f7] tabular-nums">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs sm:text-sm text-[#526c93] pt-1.5 border-t border-[#dce8f7] tabular-nums">
                       <span>Rời bến: <strong className="text-[#07244d]">{formatDateTime(trip.scheduledDepartureTime)}</strong></span>
                       <span className="font-black text-[#0a4ca8]">
                         {trip.passengerCount} khách {trip.cargoTons > 0 && `· ${trip.cargoTons}T`}
