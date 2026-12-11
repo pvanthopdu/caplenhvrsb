@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { repository } from '../services/repository';
 import { QrVerifyOutcomeCode } from '../types';
 import { getStatusInfo, formatDateTime } from '../utils/formatters';
@@ -35,18 +35,31 @@ const OUTCOME_BANNER: Record<
 };
 
 export const PublicVerifyPage: React.FC<PublicVerifyPageProps> = ({ initialCode = '', onNavigate }) => {
+  const [repoTick, setRepoTick] = useState(0);
   const defaultCode = useMemo(() => {
     if (initialCode) return initialCode;
     const withOrder = repository.getTrips().find((t) => t.orderNumber);
     return withOrder?.orderNumber || '110/2026/AB-LS';
-  }, [initialCode]);
+  }, [initialCode, repoTick]);
 
   const [searchCode, setSearchCode] = useState(defaultCode);
   const [activeQuery, setActiveQuery] = useState(defaultCode);
 
+  useEffect(() => {
+    if (initialCode) {
+      setSearchCode(initialCode);
+      setActiveQuery(initialCode);
+    }
+  }, [initialCode]);
+
+  useEffect(() => {
+    const unsub = repository.subscribe(() => setRepoTick((t) => t + 1));
+    return () => unsub();
+  }, []);
+
   const verifyResult = useMemo(() => {
     return repository.verifyPermitByCode(activeQuery);
-  }, [activeQuery]);
+  }, [activeQuery, repoTick]);
 
   const handleSearch = () => {
     setActiveQuery(searchCode.trim());

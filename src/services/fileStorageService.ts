@@ -467,6 +467,44 @@ export const fileStorageService = {
   },
 
   /**
+   * Kiểm tra nhanh sự tồn tại vật lý của tệp trên máy chủ bằng HEAD request.
+   * Trả về 'NOT_FOUND' và đánh dấu cache 404 nếu máy chủ trả về 404/410.
+   */
+  async checkServerFileExists(serverUrl?: string): Promise<'OK' | 'NOT_FOUND' | 'UNKNOWN'> {
+    if (!serverUrl || !serverUrl.startsWith('/api/dossiers/')) return 'UNKNOWN';
+    if (missingServerUrls.has(serverUrl)) return 'NOT_FOUND';
+    try {
+      const { sessionManager } = await import('./sessionManager');
+      const res = await fetch(serverUrl, {
+        method: 'HEAD',
+        credentials: 'include',
+        headers: sessionManager.getSessionHeaders(),
+      });
+      if (res.ok) {
+        this.clearMissingServerUrl(serverUrl);
+        return 'OK';
+      }
+      if (res.status === 404 || res.status === 410) {
+        this.markServerUrlMissing(serverUrl);
+        return 'NOT_FOUND';
+      }
+      return 'UNKNOWN';
+    } catch {
+      return 'UNKNOWN';
+    }
+  },
+
+  async cacheFileInIndexedDB(key: string, dataUrl: string): Promise<void> {
+    if (!key || !dataUrl) return;
+    await putInIndexedDB(key, dataUrl);
+  },
+
+  async readCachedFileFromIndexedDB(key: string): Promise<string | null> {
+    if (!key) return null;
+    return getFromIndexedDB(key);
+  },
+
+  /**
    * Làm rõ ảnh và nén ảnh tối ưu cho bất kỳ tệp ảnh giấy tờ nào (không ghi IndexedDB).
    */
   async optimizeDocumentImageFile(file: File): Promise<{

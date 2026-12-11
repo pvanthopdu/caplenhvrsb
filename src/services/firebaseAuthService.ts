@@ -19,6 +19,7 @@ import {
   onSnapshot,
   query,
   where,
+  limit,
   serverTimestamp,
   Timestamp,
 } from 'firebase/firestore';
@@ -520,6 +521,42 @@ export function subscribeAllGmailInvites(
       }
     }
   );
+}
+
+/**
+ * Đọc một lần (bounded limit) toàn bộ danh sách tài khoản Gmail và phân quyền trước (dành riêng cho Super Admin)
+ * để đồng bộ danh bạ định tuyến email thông báo theo vai trò lên máy chủ & shared_state/config.
+ */
+export async function fetchAllGmailUsersAndInvitesOnce(
+  currentAuthEmail: string | undefined
+): Promise<UserAccount[]> {
+  if (!isSuperAdminEmail(currentAuthEmail)) {
+    return [];
+  }
+  try {
+    const [usersSnap, invitesSnap] = await Promise.all([
+      getDocs(query(collection(db, 'users'), limit(200))),
+      getDocs(query(collection(db, 'gmail_invites'), limit(200))),
+    ]);
+
+    const signedInUsers = usersSnap.docs.map((d) =>
+      mapFirestoreDocToUserAccount(d.id, d.data() as Record<string, any>, false)
+    );
+    const signedInEmails = new Set(
+      signedInUsers.map((u) => (u.email || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const pendingInvites = invitesSnap.docs
+      .map((d) => mapFirestoreDocToUserAccount(d.id, d.data() as Record<string, any>, true))
+      .filter((inv) => {
+        const email = (inv.email || '').trim().toLowerCase();
+        return Boolean(email) && !signedInEmails.has(email);
+      });
+
+    return [...signedInUsers, ...pendingInvites];
+  } catch (err) {
+    console.warn('[Auth] Không thể đọc danh sách tài khoản để đồng bộ danh bạ email:', err);
+    return [];
+  }
 }
 
 export async function assignUserPermissions(

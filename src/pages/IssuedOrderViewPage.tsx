@@ -27,6 +27,7 @@ import {
   ResolvedIssuedPermitFile,
   resolveIssuedPermitFile,
 } from '../services/issuedPermitSyncService';
+import { PdfCanvasViewer } from '../components/PdfCanvasViewer';
 
 interface IssuedOrderViewPageProps {
   tripId: string;
@@ -261,10 +262,13 @@ export const IssuedOrderViewPage: React.FC<IssuedOrderViewPageProps> = ({
               />
             </div>
           ) : (
-            <iframe
-              title={`Giấy phép đã phát hành ${trip.orderNumber || trip.tripNumber}`}
+            <PdfCanvasViewer
+              blob={resolvedFile.blob}
               src={resolvedFile.blobUrl}
-              className="w-full h-[78vh] min-h-[600px] border-0 bg-slate-100"
+              fileName={signedPdfName}
+              onDownload={() => void handleDownloadPdf()}
+              className="border-0 rounded-none"
+              containerHeightClass="max-h-[76vh] min-h-[520px]"
             />
           )}
         </div>

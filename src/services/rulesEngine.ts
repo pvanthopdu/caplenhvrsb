@@ -772,7 +772,10 @@ export class RulesEngine {
     // ==========================================
     if (isEnabled('R11')) {
       const hasFeeDoc = (trip.uploadedDocuments || []).some(
-        (d) => d.category === 'FEE_RECEIPT'
+        (d) =>
+          d.category === 'FEE_RECEIPT' &&
+          d.serverUploadStatus !== 'MISSING_ON_SERVER' &&
+          d.serverUploadStatus !== 'FAILED'
       );
       const hasFeeCode = Boolean(trip.feeTransactionCode && trip.feeTransactionCode.trim().length >= 3);
 

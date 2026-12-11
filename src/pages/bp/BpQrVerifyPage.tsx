@@ -67,7 +67,12 @@ export const BpQrVerifyPage: React.FC<BpQrVerifyPageProps> = ({ currentUser }) =
     if (!trimmed) return '';
     if (trimmed.includes('/xac-thuc-lenh/')) {
       const part = trimmed.split('/xac-thuc-lenh/').pop() || '';
-      return decodeURIComponent(part.split(/[?#]/)[0]).trim();
+      const rawCode = part.split(/[?#]/)[0];
+      try {
+        return decodeURIComponent(rawCode).trim();
+      } catch {
+        return rawCode.trim();
+      }
     }
     try {
       if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {

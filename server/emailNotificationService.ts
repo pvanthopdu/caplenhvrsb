@@ -36,11 +36,31 @@ export interface EmailDispatchLogEntry {
   triggeredByEmail?: string;
 }
 
+export type DirectoryNotificationRole =
+  | 'PORT_STAFF'
+  | 'OFFICER'
+  | 'DEPT_HEAD'
+  | 'PORT_DIRECTOR';
+
+export interface EmailRecipientDirectoryEntry {
+  email: string;
+  role: DirectoryNotificationRole;
+  assignedPortId?: '' | 'PORT-01' | 'PORT-02';
+  isPortDirector?: boolean;
+}
+
+export interface RoleDirectorySnapshot {
+  entries: EmailRecipientDirectoryEntry[];
+  updatedAt: string | null;
+  updatedByEmail?: string;
+}
+
 export interface DossierEmailNotificationPayload {
   tripNumber: string;
   vesselName: string;
   vesselRegNumber: string;
   routeName: string;
+  departurePortId?: string;
   departurePortName: string;
   arrivalPortName: string;
   scheduledDepartureTime: string;
@@ -61,6 +81,54 @@ export interface DossierEmailNotificationPayload {
 
 const STRICT_EMAIL_REGEX = /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/;
 const MAX_LOG_ENTRIES = 200;
+const MAX_DIRECTORY_ENTRIES = 200;
+const ALLOWED_DIRECTORY_ROLES = new Set<DirectoryNotificationRole>([
+  'PORT_STAFF',
+  'OFFICER',
+  'DEPT_HEAD',
+  'PORT_DIRECTOR',
+]);
+const ALLOWED_PORT_IDS = new Set(['', 'PORT-01', 'PORT-02']);
+
+export function normalizeAssignedPortId(raw: unknown): '' | 'PORT-01' | 'PORT-02' {
+  const cleaned = sanitizeSingleLine(raw, 20).toUpperCase();
+  if (ALLOWED_PORT_IDS.has(cleaned)) {
+    return cleaned as '' | 'PORT-01' | 'PORT-02';
+  }
+  return '';
+}
+
+export function isPortDirectorMetadata(fields: {
+  fullName?: unknown;
+  department?: unknown;
+  notes?: unknown;
+}): boolean {
+  const desc = `${fields.fullName || ''} ${fields.department || ''} ${fields.notes || ''}`.toLowerCase();
+  return desc.includes('giám đốc') && (desc.includes('cảng') || desc.includes('bql'));
+}
+
+export function sanitizeRoleDirectoryEntries(raw: unknown): EmailRecipientDirectoryEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const byEmail = new Map<string, EmailRecipientDirectoryEntry>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const email = sanitizeSingleLine(obj.email, 160).toLowerCase();
+    if (!email || !STRICT_EMAIL_REGEX.test(email)) continue;
+    const rawRole = sanitizeSingleLine(obj.role, 32).toUpperCase() as DirectoryNotificationRole;
+    if (!ALLOWED_DIRECTORY_ROLES.has(rawRole)) continue;
+    const assignedPortId = normalizeAssignedPortId(obj.assignedPortId);
+    const isPortDirector = Boolean(obj.isPortDirector) || rawRole === 'PORT_DIRECTOR';
+    byEmail.set(email, {
+      email,
+      role: rawRole,
+      assignedPortId,
+      isPortDirector,
+    });
+    if (byEmail.size >= MAX_DIRECTORY_ENTRIES) break;
+  }
+  return Array.from(byEmail.values());
+}
 
 export const DEFAULT_SERVER_EMAIL_CONFIG: ServerEmailNotificationConfig = {
   enabled: true,
@@ -110,11 +178,13 @@ export class EmailNotificationService {
   private readonly configDir: string;
   private readonly configFilePath: string;
   private readonly logFilePath: string;
+  private readonly directoryFilePath: string;
 
   constructor(systemConfigDir: string) {
     this.configDir = systemConfigDir;
     this.configFilePath = path.join(systemConfigDir, 'email-notification-config.json');
     this.logFilePath = path.join(systemConfigDir, 'email-dispatch-log.json');
+    this.directoryFilePath = path.join(systemConfigDir, 'email-recipient-directory.json');
   }
 
   public getSmtpSettings() {
@@ -236,6 +306,138 @@ export class EmailNotificationService {
     }
   }
 
+  public readRoleDirectory(): RoleDirectorySnapshot {
+    try {
+      if (fs.existsSync(this.directoryFilePath)) {
+        const raw = fs.readFileSync(this.directoryFilePath, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<RoleDirectorySnapshot>;
+        return {
+          entries: sanitizeRoleDirectoryEntries(parsed?.entries),
+          updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : null,
+          updatedByEmail:
+            typeof parsed?.updatedByEmail === 'string' ? parsed.updatedByEmail : undefined,
+        };
+      }
+    } catch {
+      // ignore malformed directory file
+    }
+    return { entries: [], updatedAt: null };
+  }
+
+  public saveRoleDirectory(
+    rawEntries: unknown,
+    updatedByEmail: string
+  ): RoleDirectorySnapshot {
+    const snapshot: RoleDirectorySnapshot = {
+      entries: sanitizeRoleDirectoryEntries(rawEntries),
+      updatedAt: new Date().toISOString(),
+      updatedByEmail: sanitizeSingleLine(updatedByEmail, 160).toLowerCase(),
+    };
+    fs.mkdirSync(this.configDir, { recursive: true });
+    fs.writeFileSync(this.directoryFilePath, JSON.stringify(snapshot, null, 2), 'utf8');
+    return snapshot;
+  }
+
+  public upsertRoleDirectoryAccount(account: {
+    email: string;
+    role: string;
+    status?: string;
+    assignedPortId?: string;
+    fullName?: string;
+    department?: string;
+    notes?: string;
+  }): RoleDirectorySnapshot {
+    const email = sanitizeSingleLine(account.email, 160).toLowerCase();
+    const current = this.readRoleDirectory();
+    if (!email || !STRICT_EMAIL_REGEX.test(email)) {
+      return current;
+    }
+
+    const byEmail = new Map<string, EmailRecipientDirectoryEntry>();
+    current.entries.forEach((entry) => byEmail.set(entry.email, entry));
+
+    const status = sanitizeSingleLine(account.status || 'ACTIVE', 20).toUpperCase();
+    const roleUpper = sanitizeSingleLine(account.role, 32).toUpperCase();
+    const isPortDirector = isPortDirectorMetadata(account);
+
+    if (status === 'LOCKED') {
+      byEmail.delete(email);
+    } else if (
+      roleUpper === 'PORT_STAFF' ||
+      roleUpper === 'OFFICER' ||
+      roleUpper === 'DEPT_HEAD'
+    ) {
+      byEmail.set(email, {
+        email,
+        role: roleUpper as DirectoryNotificationRole,
+        assignedPortId: normalizeAssignedPortId(account.assignedPortId),
+        isPortDirector,
+      });
+    } else if (isPortDirector && roleUpper !== 'UNASSIGNED') {
+      byEmail.set(email, {
+        email,
+        role: 'PORT_DIRECTOR',
+        assignedPortId: normalizeAssignedPortId(account.assignedPortId),
+        isPortDirector: true,
+      });
+    } else {
+      byEmail.delete(email);
+    }
+
+    return this.saveRoleDirectory(Array.from(byEmail.values()), email);
+  }
+
+  public getRoleDirectorySummary(entriesOverride?: EmailRecipientDirectoryEntry[]) {
+    const snapshot = this.readRoleDirectory();
+    const entries = entriesOverride ?? snapshot.entries;
+    const portStaffEmails = entries.filter((e) => e.role === 'PORT_STAFF').map((e) => e.email);
+    const officerEmails = entries.filter((e) => e.role === 'OFFICER').map((e) => e.email);
+    const deptHeadEmails = entries.filter((e) => e.role === 'DEPT_HEAD').map((e) => e.email);
+    const portDirectorEmails = entries
+      .filter((e) => e.isPortDirector || e.role === 'PORT_DIRECTOR')
+      .map((e) => e.email);
+    return {
+      total: entries.length,
+      portStaffCount: portStaffEmails.length,
+      officerCount: officerEmails.length,
+      deptHeadCount: deptHeadEmails.length,
+      portDirectorCount: portDirectorEmails.length,
+      portStaffEmails,
+      officerEmails,
+      deptHeadEmails,
+      updatedAt: snapshot.updatedAt,
+    };
+  }
+
+  public resolveRoleRecipientsForStage(
+    stage: DossierEmailStage,
+    _departurePortId: string,
+    entries: EmailRecipientDirectoryEntry[]
+  ): string[] {
+    const matched = new Set<string>();
+
+    for (const entry of entries) {
+      if (stage === 'NEW_DOSSIER_TO_PORT') {
+        // Khi Chủ tàu nộp hồ sơ: gửi toàn bộ nhóm tài khoản Ban Quản lý cảng (PORT_STAFF), Giám đốc BQL cảng và Trưởng phòng ATGT (DEPT_HEAD)
+        if (
+          entry.role === 'PORT_STAFF' ||
+          entry.role === 'DEPT_HEAD' ||
+          entry.isPortDirector ||
+          entry.role === 'PORT_DIRECTOR'
+        ) {
+          matched.add(entry.email);
+        }
+      } else if (stage === 'PORT_APPROVED_TO_DEPT' || stage === 'RESUBMITTED_TO_DEPT') {
+        // Khi Ban Quản lý cảng gửi lên Sở: gửi toàn bộ nhóm Chuyên viên (OFFICER) và Trưởng phòng ATGT (DEPT_HEAD)
+        if (entry.role === 'OFFICER' || entry.role === 'DEPT_HEAD') {
+          matched.add(entry.email);
+        }
+      }
+    }
+
+    return Array.from(matched);
+  }
+
   public getStatusAndConfig() {
     const smtp = this.getSmtpSettings();
     return {
@@ -244,6 +446,7 @@ export class EmailNotificationService {
       smtpHost: smtp.host,
       smtpFrom: smtp.from,
       recentLogs: this.readRecentLogs(25),
+      directorySummary: this.getRoleDirectorySummary(),
     };
   }
 
@@ -301,13 +504,53 @@ export class EmailNotificationService {
   }
 
   public async sendDossierNotification(
-    payload: DossierEmailNotificationPayload
+    payload: DossierEmailNotificationPayload,
+    options?: {
+      remoteConfig?: Partial<ServerEmailNotificationConfig>;
+      remoteDirectory?: EmailRecipientDirectoryEntry[];
+    }
   ): Promise<EmailDispatchLogEntry> {
-    const config = this.readConfig();
+    const localConfig = this.readConfig();
+    const remoteConfig = options?.remoteConfig;
+    const hasLocalSavedConfig = Boolean(localConfig.updatedAt);
+
+    // Hợp nhất cấu hình máy chủ cục bộ với cấu hình đồng bộ từ Firestore (đảm bảo Cloud Run cold-start vẫn giữ đủ cấu hình)
+    const config: ServerEmailNotificationConfig = {
+      enabled:
+        hasLocalSavedConfig
+          ? localConfig.enabled
+          : remoteConfig?.enabled !== undefined
+          ? remoteConfig.enabled !== false
+          : localConfig.enabled,
+      portDirectorEmails: parseValidEmailList([
+        ...parseValidEmailList(localConfig.portDirectorEmails),
+        ...parseValidEmailList(remoteConfig?.portDirectorEmails),
+      ]).join(', '),
+      deptHeadEmails: parseValidEmailList([
+        ...parseValidEmailList(localConfig.deptHeadEmails),
+        ...parseValidEmailList(remoteConfig?.deptHeadEmails),
+      ]).join(', '),
+      nextStageExtraEmails: parseValidEmailList([
+        ...parseValidEmailList(localConfig.nextStageExtraEmails),
+        ...parseValidEmailList(remoteConfig?.nextStageExtraEmails),
+      ]).join(', '),
+      updatedAt: localConfig.updatedAt || remoteConfig?.updatedAt || null,
+      updatedByEmail: localConfig.updatedByEmail || remoteConfig?.updatedByEmail,
+    };
+
+    // Hợp nhất danh bạ email theo vai trò từ server cục bộ + Firestore shared_state/config
+    const mergedDirectoryMap = new Map<string, EmailRecipientDirectoryEntry>();
+    this.readRoleDirectory().entries.forEach((entry) => mergedDirectoryMap.set(entry.email, entry));
+    sanitizeRoleDirectoryEntries(options?.remoteDirectory).forEach((entry) =>
+      mergedDirectoryMap.set(entry.email, entry)
+    );
+    const mergedDirectory = Array.from(mergedDirectoryMap.values());
+
     const tripNumber = sanitizeSingleLine(payload.tripNumber, 80) || 'HỒ SƠ MỚI';
     const vesselName = sanitizeSingleLine(payload.vesselName, 140) || 'Phương tiện VR-SB';
     const vesselRegNumber = sanitizeSingleLine(payload.vesselRegNumber, 60);
     const routeName = sanitizeSingleLine(payload.routeName, 160);
+    const departurePortId = normalizeAssignedPortId(payload.departurePortId);
     const departurePortName = sanitizeSingleLine(payload.departurePortName, 140);
     const arrivalPortName = sanitizeSingleLine(payload.arrivalPortName, 140);
     const scheduledDepartureTime = sanitizeSingleLine(payload.scheduledDepartureTime, 60);
@@ -345,15 +588,31 @@ export class EmailNotificationService {
         ? `[VR-SB Lý Sơn] Chuyển Sở xử lý hồ sơ ${tripNumber} — Tàu ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''}`
         : `[VR-SB Lý Sơn] Hồ sơ mới ${tripNumber} — Tàu ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''} chờ xử lý`;
 
-    // Khi trả hồ sơ về Chủ tàu: gửi trực tiếp cho Chủ tàu/Thuyền trưởng (và đồng gửi Giám đốc BQL cảng nếu có cấu hình).
-    // Khi có hồ sơ mới / chuyển Sở: hợp nhất Giám đốc BQL cảng + Trưởng phòng ATGT + nhóm xử lý tiếp theo.
+    const roleMatchedRecipients = this.resolveRoleRecipientsForStage(
+      payload.stage,
+      departurePortId,
+      mergedDirectory
+    );
+
+    // Định tuyến email chính xác theo từng bước:
+    // - Trả hồ sơ về Chủ tàu: Chủ tàu/Thuyền trưởng + Giám đốc BQL cảng (nếu cấu hình).
+    // - Chủ tàu nộp mới (NEW_DOSSIER_TO_PORT): Nhóm BQL Cảng (theo bến) + Giám đốc BQL Cảng + Trưởng phòng ATGT + bổ sung.
+    // - BQL Cảng chuyển/gửi lại Sở (PORT_APPROVED_TO_DEPT / RESUBMITTED_TO_DEPT): Nhóm Chuyên viên (OFFICER) + Trưởng phòng ATGT (DEPT_HEAD) + bổ sung.
     const recipients = isReturnToCaptain
       ? parseValidEmailList([
           ...(payload.extraRecipients || []),
           ...parseValidEmailList(config.portDirectorEmails),
         ])
-      : parseValidEmailList([
+      : payload.stage === 'NEW_DOSSIER_TO_PORT'
+      ? parseValidEmailList([
+          ...roleMatchedRecipients,
           ...parseValidEmailList(config.portDirectorEmails),
+          ...parseValidEmailList(config.deptHeadEmails),
+          ...parseValidEmailList(config.nextStageExtraEmails),
+          ...(payload.extraRecipients || []),
+        ])
+      : parseValidEmailList([
+          ...roleMatchedRecipients,
           ...parseValidEmailList(config.deptHeadEmails),
           ...parseValidEmailList(config.nextStageExtraEmails),
           ...(payload.extraRecipients || []),

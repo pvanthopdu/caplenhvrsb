@@ -28,6 +28,8 @@ import { renderElementToCanvas } from '../utils/exportUtils';
 
 export type OfficialFormTab = 'NOTICE' | 'GENERAL' | 'CREW' | 'PASSENGER' | 'APPENDIX01';
 
+const ALL_OFFICIAL_FORM_TABS: OfficialFormTab[] = ['NOTICE', 'GENERAL', 'CREW', 'PASSENGER', 'APPENDIX01'];
+
 interface OfficialFormsModalProps {
   trip: Partial<TripRecord>;
   vessel?: Vessel;
@@ -35,6 +37,7 @@ interface OfficialFormsModalProps {
   onClose: () => void;
   defaultTab?: OfficialFormTab;
   allowUnmask?: boolean;
+  allowedTabs?: OfficialFormTab[];
 }
 
 export const OfficialFormsModal: React.FC<OfficialFormsModalProps> = ({
@@ -44,17 +47,34 @@ export const OfficialFormsModal: React.FC<OfficialFormsModalProps> = ({
   onClose,
   defaultTab = 'GENERAL',
   allowUnmask = false,
+  allowedTabs,
 }) => {
-  const [activeTab, setActiveTab] = useState<OfficialFormTab>(defaultTab);
+  const effectiveAllowedTabs: OfficialFormTab[] =
+    allowedTabs && allowedTabs.length > 0 ? allowedTabs : ALL_OFFICIAL_FORM_TABS;
+  const isRestrictedView = effectiveAllowedTabs.length < ALL_OFFICIAL_FORM_TABS.length;
+  const initialTab: OfficialFormTab = effectiveAllowedTabs.includes(defaultTab)
+    ? defaultTab
+    : effectiveAllowedTabs[0];
+
+  const [activeTab, setActiveTab] = useState<OfficialFormTab>(initialTab);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [showFullId, setShowFullId] = useState<boolean>(false);
   const printAreaRef = useRef<HTMLDivElement>(null);
 
+  const resolvedActiveTab: OfficialFormTab = effectiveAllowedTabs.includes(activeTab)
+    ? activeTab
+    : effectiveAllowedTabs[0];
+
+  const allowedTabsKey = effectiveAllowedTabs.join(',');
+
   useEffect(() => {
-    if (defaultTab) {
-      setActiveTab(defaultTab);
-    }
-  }, [defaultTab, isOpen]);
+    const nextTab: OfficialFormTab =
+      defaultTab && effectiveAllowedTabs.includes(defaultTab)
+        ? defaultTab
+        : effectiveAllowedTabs[0];
+    setActiveTab(nextTab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [defaultTab, isOpen, allowedTabsKey]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -119,11 +139,23 @@ export const OfficialFormsModal: React.FC<OfficialFormsModalProps> = ({
 
   if (typeof document === 'undefined') return null;
 
+  const modalTitle = isRestrictedView
+    ? `Xem trước ${effectiveAllowedTabs.length} Biểu mẫu hồ sơ chuyến đi`
+    : 'Xem trước 5 Giấy tờ hồ sơ theo Phụ lục 02';
+
+  const tabMeta: Record<OfficialFormTab, { label: string; icon: React.ReactNode }> = {
+    NOTICE: { label: 'Thông báo chấp thuận', icon: <FileCheck className="w-3.5 h-3.5" /> },
+    GENERAL: { label: 'Bản khai chung', icon: <FileText className="w-3.5 h-3.5" /> },
+    CREW: { label: 'DS thuyền viên', icon: <Users className="w-3.5 h-3.5" /> },
+    PASSENGER: { label: 'DS hành khách', icon: <UserCheck className="w-3.5 h-3.5" /> },
+    APPENDIX01: { label: 'Phụ lục 01 (Biên bản bến)', icon: <ClipboardCheck className="w-3.5 h-3.5" /> },
+  };
+
   return createPortal(
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Xem trước 5 Giấy tờ hồ sơ theo Phụ lục 02"
+      aria-label={modalTitle}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -138,10 +170,10 @@ export const OfficialFormsModal: React.FC<OfficialFormsModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-xs sm:text-sm font-black uppercase tracking-wide truncate">
-                Xem trước 5 Giấy tờ hồ sơ theo Phụ lục 02
+                {modalTitle}
               </h2>
               <p className="text-[10px] sm:text-[11px] text-blue-100 truncate">
-                Thẩm định hồ sơ rời bến VR-SB • Tàu {trip.vesselName || vessel?.name} ({trip.vesselRegNumber || vessel?.regNumber})
+                {isRestrictedView ? 'Tóm lược hồ sơ chuyến đi' : 'Thẩm định hồ sơ rời bến VR-SB'} • Tàu {trip.vesselName || vessel?.name} ({trip.vesselRegNumber || vessel?.regNumber})
               </p>
             </div>
           </div>
@@ -161,13 +193,13 @@ export const OfficialFormsModal: React.FC<OfficialFormsModalProps> = ({
               disabled={isExporting}
               onClick={() => {
                 const title =
-                  activeTab === 'NOTICE'
+                  resolvedActiveTab === 'NOTICE'
                     ? 'Thong_Bao_Chap_Thuan'
-                    : activeTab === 'GENERAL'
+                    : resolvedActiveTab === 'GENERAL'
                     ? 'Ban_Khai_Chung'
-                    : activeTab === 'CREW'
+                    : resolvedActiveTab === 'CREW'
                     ? 'Danh_Sach_Thuyen_Vien'
-                    : activeTab === 'PASSENGER'
+                    : resolvedActiveTab === 'PASSENGER'
                     ? 'Danh_Sach_Hanh_Khach'
                     : 'Phu_Luc_01_Kiem_Tra_Ben';
                 handleDownloadPdf(title);
@@ -189,71 +221,27 @@ export const OfficialFormsModal: React.FC<OfficialFormsModalProps> = ({
           </div>
         </div>
 
-        {/* Thanh chọn 5 Giấy tờ Phụ lục 02 */}
+        {/* Thanh chọn Giấy tờ biểu mẫu */}
         <div className="bg-[#edf4fe] border-b border-[#dce8f7] px-3 py-2 flex items-center justify-between flex-wrap gap-2 shrink-0 print:hidden">
           <div className="flex items-center flex-wrap gap-1.5">
-            <button
-              onClick={() => setActiveTab('NOTICE')}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                activeTab === 'NOTICE'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-300'
-              }`}
-            >
-              <FileCheck className="w-3.5 h-3.5" />
-              <span>1. Thông báo chấp thuận</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('GENERAL')}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                activeTab === 'GENERAL'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-300'
-              }`}
-            >
-              <FileText className="w-3.5 h-3.5" />
-              <span>2. Bản khai chung</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('CREW')}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                activeTab === 'CREW'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-300'
-              }`}
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span>3. DS thuyền viên</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('PASSENGER')}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                activeTab === 'PASSENGER'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-300'
-              }`}
-            >
-              <UserCheck className="w-3.5 h-3.5" />
-              <span>4. DS hành khách</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('APPENDIX01')}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                activeTab === 'APPENDIX01'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-300'
-              }`}
-            >
-              <ClipboardCheck className="w-3.5 h-3.5" />
-              <span>5. Phụ lục 01 (Biên bản bến)</span>
-            </button>
+            {effectiveAllowedTabs.map((tabId, idx) => (
+              <button
+                key={tabId}
+                type="button"
+                onClick={() => setActiveTab(tabId)}
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                  resolvedActiveTab === tabId
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-300'
+                }`}
+              >
+                {tabMeta[tabId].icon}
+                <span>{idx + 1}. {tabMeta[tabId].label}</span>
+              </button>
+            ))}
           </div>
 
-          {activeTab === 'PASSENGER' && allowUnmask && (
+          {resolvedActiveTab === 'PASSENGER' && allowUnmask && (
             <button
               onClick={() => setShowFullId(!showFullId)}
               className="text-xs font-semibold text-slate-600 hover:text-blue-600 flex items-center gap-1 cursor-pointer bg-white px-2 py-1 rounded-lg border border-slate-300"
@@ -274,7 +262,7 @@ export const OfficialFormsModal: React.FC<OfficialFormsModalProps> = ({
             {/* ======================================================== */}
             {/* TAB 0: THÔNG BÁO CHẤP THUẬN RỜI BẾN (BQL CẢNG) */}
             {/* ======================================================== */}
-            {activeTab === 'NOTICE' && (
+            {resolvedActiveTab === 'NOTICE' && effectiveAllowedTabs.includes('NOTICE') && (
               <div className="space-y-4 text-xs sm:text-[13px]">
                 {/* Quốc hiệu & Cơ quan */}
                 <div className="grid grid-cols-2 gap-4 border-b border-slate-400 pb-3 text-center">
@@ -365,7 +353,7 @@ export const OfficialFormsModal: React.FC<OfficialFormsModalProps> = ({
             {/* ======================================================== */}
             {/* TAB 1: BẢN KHAI CHUNG */}
             {/* ======================================================== */}
-            {activeTab === 'GENERAL' && (
+            {resolvedActiveTab === 'GENERAL' && effectiveAllowedTabs.includes('GENERAL') && (
               <div className="space-y-4 text-xs sm:text-[13px]">
                 {/* Quốc hiệu tiêu ngữ */}
                 <div className="text-center pb-2 border-b border-slate-400">
@@ -596,7 +584,7 @@ export const OfficialFormsModal: React.FC<OfficialFormsModalProps> = ({
             {/* ======================================================== */}
             {/* TAB 2: DANH SÁCH THUYỀN VIÊN */}
             {/* ======================================================== */}
-            {activeTab === 'CREW' && (
+            {resolvedActiveTab === 'CREW' && effectiveAllowedTabs.includes('CREW') && (
               <div className="space-y-4 text-xs sm:text-[13px]">
                 {/* Quốc hiệu tiêu ngữ */}
                 <div className="text-center pb-2 border-b border-slate-400">
@@ -707,7 +695,7 @@ export const OfficialFormsModal: React.FC<OfficialFormsModalProps> = ({
             {/* ======================================================== */}
             {/* TAB 3: DANH SÁCH HÀNH KHÁCH */}
             {/* ======================================================== */}
-            {activeTab === 'PASSENGER' && (
+            {resolvedActiveTab === 'PASSENGER' && effectiveAllowedTabs.includes('PASSENGER') && (
               <div className="space-y-4 text-xs sm:text-[13px]">
                 {/* Quốc hiệu tiêu ngữ */}
                 <div className="text-center pb-2 border-b border-slate-400">
@@ -866,7 +854,7 @@ export const OfficialFormsModal: React.FC<OfficialFormsModalProps> = ({
             {/* ======================================================== */}
             {/* TAB 4: PHỤ LỤC 01 - XÁC NHẬN KẾT QUẢ KIỂM TRA THỰC TẾ   */}
             {/* ======================================================== */}
-            {activeTab === 'APPENDIX01' && (() => {
+            {resolvedActiveTab === 'APPENDIX01' && effectiveAllowedTabs.includes('APPENDIX01') && (() => {
               const pi = trip.portInspection;
               const inspectDate = pi?.inspectedAt ? new Date(pi.inspectedAt) : (trip.scheduledDepartureTime ? new Date(trip.scheduledDepartureTime) : new Date());
               const depDate = trip.scheduledDepartureTime ? new Date(trip.scheduledDepartureTime) : inspectDate;
@@ -1188,7 +1176,9 @@ export const OfficialFormsModal: React.FC<OfficialFormsModalProps> = ({
           <div className="flex items-center gap-1.5 min-w-0">
             <Shield className="w-4 h-4 text-emerald-600 shrink-0" />
             <span className="truncate sm:whitespace-normal">
-              Biểu mẫu điện tử tích hợp đầy đủ chữ ký, giờ và mã đối chiếu Phụ lục 01.
+              {effectiveAllowedTabs.includes('APPENDIX01')
+                ? 'Biểu mẫu điện tử tích hợp đầy đủ chữ ký, giờ và mã đối chiếu Phụ lục 01.'
+                : 'Biểu mẫu điện tử hồ sơ chuyến đi (Thông tin chung, Danh sách thuyền viên, Danh sách hành khách).'}
             </span>
           </div>
 

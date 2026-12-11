@@ -14,6 +14,17 @@ function escapeHtml(text: string): string {
 }
 
 /**
+ * Chuẩn hóa tên bến rời cảng trên Giấy phép rời cảng: chuyển "Bến" / "Bến cảng" thành "Cảng".
+ */
+export function formatDeparturePortAsCang(portName?: string): string {
+  const raw = (portName || '').trim();
+  if (!raw) return '';
+  return raw
+    .replace(/(^|\s)bến\s+cảng(?=\s|$)/giu, '$1Cảng')
+    .replace(/(^|\s)bến(?=\s|$)/giu, '$1Cảng');
+}
+
+/**
  * Xuất danh sách chuyến đi ra tệp Excel (.xlsx) bằng thư viện SheetJS
  */
 export function exportTripsToExcel(trips: TripRecord[], fileName = 'Danh_sach_cap_lenh_VRSB.xlsx'): void {
@@ -145,7 +156,7 @@ export function buildOrderWordDocument(
     trip.hasTransitCargo && trip.cargoDescription
       ? ` <strong>${trip.cargoDescription}</strong>`
       : '';
-  const callSignStr = trip.callSign || vessel?.callSign || '.....';
+  const departurePortAsCang = formatDeparturePortAsCang(trip.departurePortName);
   const grossTonnageStr = trip.grossTonnage
     ? `${trip.grossTonnage}`
     : vessel?.grossTonnage
@@ -201,7 +212,9 @@ p {
   margin-top: 0;
   margin-bottom: 2pt;
 }
-table {
+.header-table,
+.field-table,
+.footer-table {
   border-collapse: collapse;
   width: 100%;
 }
@@ -220,6 +233,7 @@ table {
   font-weight: bold;
   text-transform: uppercase;
   text-align: center;
+  margin-bottom: 1pt;
 }
 .nation-top {
   font-size: 11.5pt;
@@ -298,9 +312,16 @@ table {
       <td style="width: 39%; text-align: center;">
         <p class="org-top">UBND TỈNH QUẢNG NGÃI</p>
         <p class="org-main">SỞ XÂY DỰNG</p>
-        <table align="center" style="width: 34pt; margin: 2pt auto 0 auto; border-collapse: collapse;">
+        <table width="100%" border="0" cellpadding="0" cellspacing="0" style="width: 100%; table-layout: fixed; mso-table-layout-alt: fixed; border-collapse: collapse; margin: 1pt 0 0 0; mso-table-lspace: 0pt; mso-table-rspace: 0pt; mso-padding-alt: 0pt 0pt 0pt 0pt;">
+          <colgroup>
+            <col style="width: 43.5%;" />
+            <col style="width: 13%;" />
+            <col style="width: 43.5%;" />
+          </colgroup>
           <tr>
-            <td style="border-top: 1pt solid #000000; height: 1pt; line-height: 1pt; font-size: 1pt; padding: 0;">&nbsp;</td>
+            <td width="43.5%" style="width: 43.5%; height: 1pt; line-height: 1pt; mso-line-height-rule: exactly; font-size: 1pt; padding: 0; border: none;">&nbsp;</td>
+            <td width="13%" style="width: 13%; height: 1pt; line-height: 1pt; mso-line-height-rule: exactly; font-size: 1pt; padding: 0; border: none; border-top: 1pt solid #000000; mso-border-top-alt: solid windowtext .75pt;">&nbsp;</td>
+            <td width="43.5%" style="width: 43.5%; height: 1pt; line-height: 1pt; mso-line-height-rule: exactly; font-size: 1pt; padding: 0; border: none;">&nbsp;</td>
           </tr>
         </table>
       </td>
@@ -325,7 +346,7 @@ table {
         <span class="en-sub">Flag State of ship</span>
       </td>
       <td style="width: 25%;">
-        Hô hiệu ${callSignStr}<br/>
+        Hô hiệu<br/>
         <span class="en-sub">Call sign</span>
       </td>
     </tr>
@@ -369,7 +390,7 @@ table {
     </tr>
     <tr>
       <td colspan="3">
-        Thời gian rời cảng: <strong>${trip.departurePortName}, lúc ${depHour} giờ ${depMinute}, ngày ${depDay} tháng ${depMonth} năm ${depYear}</strong><br/>
+        Thời gian rời cảng: <strong>${escapeHtml(departurePortAsCang)}, lúc ${depHour} giờ ${depMinute}, ngày ${depDay} tháng ${depMonth} năm ${depYear}</strong><br/>
         <span class="en-sub">Time of departure &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Date</span>
       </td>
     </tr>
@@ -829,11 +850,11 @@ export function buildPermitArchivePdfBlob(
       const rows: Array<[string, string]> = [
         ['Mã hồ sơ chuyến:', trip.tripNumber],
         ['Tên phương tiện / Số đăng ký:', `${trip.vesselName} (${trip.vesselRegNumber})`],
-        ['Loại phương tiện / Hô hiệu:', `${vessel?.vesselType || 'Tàu khách VR-SB'} · ${trip.callSign || vessel?.callSign || '---'}`],
+        ['Loại phương tiện:', vessel?.vesselType || 'Tàu khách VR-SB'],
         ['Thuyền trưởng:', trip.captainName || '---'],
-        ['Tuyến hành trình:', trip.routeName || `${trip.departurePortName} → ${trip.arrivalPortName}`],
-        ['Bến rời → Bến đến:', `${trip.departurePortName} → ${trip.arrivalPortName}`],
-        ['Thời gian rời bến dự kiến:', `${formatTime(trip.scheduledDepartureTime)} ngày ${formatDate(trip.scheduledDepartureTime)}`],
+        ['Tuyến hành trình:', trip.routeName || `${formatDeparturePortAsCang(trip.departurePortName)} → ${trip.arrivalPortName}`],
+        ['Cảng rời → Cảng đến:', `${formatDeparturePortAsCang(trip.departurePortName)} → ${trip.arrivalPortName}`],
+        ['Thời gian rời cảng dự kiến:', `${formatDeparturePortAsCang(trip.departurePortName)}, lúc ${formatTime(trip.scheduledDepartureTime)} ngày ${formatDate(trip.scheduledDepartureTime)}`],
         ['Số thuyền viên / Hành khách:', `${trip.crewMembers?.length || 0} thuyền viên · ${trip.passengerCount || 0} hành khách`],
         ['Khối lượng hàng hóa:', `${Number(trip.cargoTons || 0).toFixed(1)} tấn`],
         ['Hiệu lực Giấy phép (24 giờ):', trip.orderValidUntil ? `${formatTime(trip.orderValidUntil)} ngày ${formatDate(trip.orderValidUntil)}` : 'Theo quy định 24 giờ kể từ lúc phát hành'],

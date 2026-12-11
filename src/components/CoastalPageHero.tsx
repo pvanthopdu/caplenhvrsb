@@ -13,6 +13,7 @@ interface CoastalPageHeroProps {
   showShipArtwork?: boolean;
   rightContent?: React.ReactNode;
   stackRightContent?: boolean;
+  compact?: boolean;
   className?: string;
 }
 
@@ -28,11 +29,16 @@ export const CoastalPageHero: React.FC<CoastalPageHeroProps> = ({
   showShipArtwork = true,
   rightContent,
   stackRightContent = false,
+  compact = false,
   className = '',
 }) => {
   return (
     <section
-      className={`bg-gradient-to-r from-[#065fd4] via-[#0c74e8] to-[#1a8df5] text-white p-4 sm:p-6 lg:p-7 rounded-[20px] sm:rounded-[24px] shadow-[0_14px_34px_-10px_rgba(10,92,212,0.34)] relative overflow-hidden ${className}`}
+      className={`bg-gradient-to-r from-[#065fd4] via-[#0c74e8] to-[#1a8df5] text-white ${
+        compact
+          ? 'p-3 sm:p-4 rounded-[16px] sm:rounded-[20px] shadow-[0_10px_24px_-10px_rgba(10,92,212,0.3)]'
+          : 'p-4 sm:p-6 lg:p-7 rounded-[20px] sm:rounded-[24px] shadow-[0_14px_34px_-10px_rgba(10,92,212,0.34)]'
+      } relative overflow-hidden ${className}`}
     >
       {/* Cảnh quan cảng biển, cần trục & núi non bên phải */}
       <svg
@@ -63,21 +69,33 @@ export const CoastalPageHero: React.FC<CoastalPageHeroProps> = ({
       <div
         className={`relative z-10 flex flex-col ${
           stackRightContent
-            ? 'gap-4'
+            ? compact
+              ? 'gap-2.5'
+              : 'gap-4'
+            : compact
+            ? 'sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-3'
             : 'lg:flex-row lg:flex-wrap lg:items-center justify-between gap-4 sm:gap-5'
         }`}
       >
         <div
-          className={`flex items-start sm:items-center gap-3.5 sm:gap-5 min-w-0 flex-1 ${
-            stackRightContent ? '' : 'lg:min-w-[360px]'
-          }`}
+          className={`flex items-start sm:items-center ${
+            compact ? 'gap-2.5 sm:gap-3' : 'gap-3.5 sm:gap-5'
+          } min-w-0 flex-1 ${stackRightContent ? '' : compact ? 'sm:min-w-[240px]' : 'lg:min-w-[360px]'}`}
         >
           {icon ? (
-            <div className="hidden sm:flex w-14 h-14 lg:w-16 lg:h-16 rounded-2xl bg-white/15 border border-white/25 backdrop-blur-xs items-center justify-center shrink-0 shadow-xs text-white">
+            <div
+              className={`hidden sm:flex ${
+                compact ? 'w-10 h-10 rounded-xl' : 'w-14 h-14 lg:w-16 lg:h-16 rounded-2xl'
+              } bg-white/15 border border-white/25 backdrop-blur-xs items-center justify-center shrink-0 shadow-xs text-white`}
+            >
               {icon}
             </div>
           ) : showShipArtwork ? (
-            <div className="hidden sm:flex w-14 h-14 lg:w-[68px] lg:h-[68px] items-center justify-center shrink-0">
+            <div
+              className={`hidden sm:flex ${
+                compact ? 'w-10 h-10' : 'w-14 h-14 lg:w-[68px] lg:h-[68px]'
+              } items-center justify-center shrink-0`}
+            >
               <svg viewBox="0 0 80 80" className="w-full h-full" fill="none" aria-hidden="true">
                 <rect x="36" y="10" width="8" height="7" rx="1.5" fill="white" />
                 <path d="M24 22a4 4 0 0 1 4-4h24a4 4 0 0 1 4 4v12H24V22Z" fill="white" />
@@ -89,28 +107,40 @@ export const CoastalPageHero: React.FC<CoastalPageHeroProps> = ({
             </div>
           ) : null}
 
-          <div className="space-y-1.5 min-w-0 flex-1">
-            {badge && <div className="flex flex-wrap items-center gap-2">{badge}</div>}
-            <h1 className="text-lg sm:text-2xl lg:text-[26px] font-black tracking-tight leading-tight text-white text-balance">
+          <div className={`${compact ? 'space-y-1' : 'space-y-1.5'} min-w-0 flex-1`}>
+            {badge && <div className={`flex flex-wrap items-center ${compact ? 'gap-1.5' : 'gap-2'}`}>{badge}</div>}
+            <h1
+              className={`${
+                compact ? 'text-base sm:text-lg lg:text-xl' : 'text-lg sm:text-2xl lg:text-[26px]'
+              } font-black tracking-tight leading-tight text-white text-balance`}
+            >
               {title}
             </h1>
             {subtitle && (
-              <p className="w-full text-xs sm:text-[13px] text-blue-100/95 italic font-medium leading-relaxed">
+              <p
+                className={`w-full ${
+                  compact ? 'text-[11px] sm:text-xs leading-snug' : 'text-xs sm:text-[13px] leading-relaxed'
+                } text-blue-100/95 italic font-medium`}
+              >
                 {subtitle}
               </p>
             )}
-            <div className="pt-0.5">
-              <div className="w-20 sm:w-28 h-1 rounded-full bg-gradient-to-r from-[#fbbf24] via-[#fde68a] to-transparent" />
-            </div>
+            {!compact && (
+              <div className="pt-0.5">
+                <div className="w-20 sm:w-28 h-1 rounded-full bg-gradient-to-r from-[#fbbf24] via-[#fde68a] to-transparent" />
+              </div>
+            )}
           </div>
         </div>
 
         {rightContent && (
           <div
-            className={`max-w-full flex flex-wrap items-center gap-2.5 ${
+            className={`max-w-full flex flex-wrap items-center ${compact ? 'gap-1.5' : 'gap-2.5'} ${
               stackRightContent
-                ? 'w-full pt-3 border-t border-white/15'
-                : 'shrink-0 self-start lg:self-center'
+                ? compact
+                  ? 'w-full pt-2 border-t border-white/15'
+                  : 'w-full pt-3 border-t border-white/15'
+                : 'shrink-0 self-start sm:self-center'
             }`}
           >
             {rightContent}

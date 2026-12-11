@@ -238,6 +238,54 @@ class FirestoreSyncService {
   private flushListenerAttached = false;
   private quotaPausedUntil = 0;
   private quotaWarningLogged = false;
+  private readonly hydrationWaiters = new Map<SharedStateBucketId, Set<() => void>>();
+
+  private resolveHydrationWaiters(bucketId: SharedStateBucketId): void {
+    const waiters = this.hydrationWaiters.get(bucketId);
+    if (!waiters || waiters.size === 0) return;
+    this.hydrationWaiters.delete(bucketId);
+    waiters.forEach((resolve) => {
+      try {
+        resolve();
+      } catch {
+        // ignore
+      }
+    });
+  }
+
+  public waitForBucketHydrated(
+    bucketId: SharedStateBucketId,
+    timeoutMs = 6000
+  ): Promise<boolean> {
+    if (this.hydratedBuckets.has(bucketId)) {
+      return Promise.resolve(true);
+    }
+    if (!this.activeUid) {
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (hydrated: boolean) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        const set = this.hydrationWaiters.get(bucketId);
+        if (set) {
+          set.delete(onHydrated);
+          if (set.size === 0) this.hydrationWaiters.delete(bucketId);
+        }
+        resolve(hydrated);
+      };
+      const onHydrated = () => done(true);
+      const timer = window.setTimeout(() => done(this.hydratedBuckets.has(bucketId)), timeoutMs);
+      let set = this.hydrationWaiters.get(bucketId);
+      if (!set) {
+        set = new Set();
+        this.hydrationWaiters.set(bucketId, set);
+      }
+      set.add(onHydrated);
+    });
+  }
 
   public isQuotaPaused(): boolean {
     return Date.now() < this.quotaPausedUntil;
@@ -563,6 +611,7 @@ class FirestoreSyncService {
               void this.pushBucketToFirestore(bucket.id);
             }
             this.pendingDirtyBeforeHydration.delete(bucket.id);
+            this.resolveHydrationWaiters(bucket.id);
             return;
           }
 
@@ -601,6 +650,7 @@ class FirestoreSyncService {
               void this.pushBucketToFirestore(bucket.id);
             }
             this.pendingDirtyBeforeHydration.delete(bucket.id);
+            this.resolveHydrationWaiters(bucket.id);
             return;
           }
 
@@ -622,6 +672,7 @@ class FirestoreSyncService {
               this.scheduleBucketPush(bucket.id);
             }
           }
+          this.resolveHydrationWaiters(bucket.id);
         },
         (error) => {
           if (isQuotaExhaustedError(error)) {
@@ -673,6 +724,8 @@ class FirestoreSyncService {
     this.inFlightPushes.clear();
     this.pendingDirtyBeforeHydration.clear();
     this.hydratedBuckets.clear();
+    this.hydrationWaiters.forEach((waiters) => waiters.forEach((resolve) => resolve()));
+    this.hydrationWaiters.clear();
     this.bucketExistsMap.clear();
     this.bucketRevisionMap.clear();
     this.lastSentWriteId.clear();

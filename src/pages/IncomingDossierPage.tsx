@@ -53,6 +53,9 @@ export const IncomingDossierPage: React.FC<IncomingDossierPageProps> = ({
   const [deptLimit, setDeptLimit] = useState<number>(
     () => repository.getAdminConfig().deptProcessingSlaMinutes || 60
   );
+  const [deptIncomingPageSize, setDeptIncomingPageSize] = useState<number>(
+    () => Math.max(1, repository.getAdminConfig().deptIncomingPageSize || 10)
+  );
   const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
@@ -81,6 +84,7 @@ export const IncomingDossierPage: React.FC<IncomingDossierPageProps> = ({
       setDossiers(repository.getIncomingDossiers());
       setTrips(repository.getTrips());
       setDeptLimit(repository.getAdminConfig().deptProcessingSlaMinutes || 60);
+      setDeptIncomingPageSize(Math.max(1, repository.getAdminConfig().deptIncomingPageSize || 10));
     });
 
     const interval = setInterval(() => {
@@ -143,11 +147,12 @@ export const IncomingDossierPage: React.FC<IncomingDossierPageProps> = ({
       }
       return true;
     });
-  }, [dossiers, statusFilter, sourceFilter, searchTerm]);
+  }, [dossiers, tripsById, currentTime, statusFilter, sourceFilter, searchTerm]);
 
   const pagination = usePagination(
     filteredDossiers,
-    `${statusFilter}|${sourceFilter}|${searchTerm.trim().toLowerCase()}`
+    `${statusFilter}|${sourceFilter}|${searchTerm.trim().toLowerCase()}`,
+    deptIncomingPageSize
   );
 
   // Quyền hạn tiếp nhận vào sổ: Chỉ Chuyên viên/Nhân viên hoặc Quản trị viên

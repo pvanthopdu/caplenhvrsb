@@ -239,6 +239,9 @@ export interface BqlChecklistItemResult {
 export interface PortInspectionAppendix01 {
   inspectorId: string;
   inspectorName: string;
+  inspectorAccount?: string;
+  inspectorUsername?: string;
+  inspectorEmail?: string;
   inspectedAt: string;
   portId?: PortId;
   portName?: string;
@@ -404,8 +407,10 @@ export interface LastReturnInfo {
   phamVi?: ReturnScope;
   traBoiId?: string;
   traBoiName?: string;
+  traBoiAccount?: string;
   nguoiTraId?: string;
   nguoiTraTen?: string;
+  nguoiTraTaiKhoan?: string;
   thoiDiem: string;
 }
 
@@ -548,9 +553,11 @@ export interface ApprovalNoticeData {
   portName?: string;
   issuerId?: string;
   issuerName?: string;
+  issuerAccount?: string;
   issuedById?: string;
   issuedByName?: string;
   inspectorName?: string;
+  inspectorAccount?: string;
   checklistSummary?: string;
   conclusionSummary?: string;
   summary?: string;
@@ -985,6 +992,13 @@ export interface BqlChecklistItemConfig {
   isRequired: boolean;
 }
 
+export interface EmailRecipientDirectoryEntry {
+  email: string;
+  role: 'PORT_STAFF' | 'OFFICER' | 'DEPT_HEAD' | 'PORT_DIRECTOR';
+  assignedPortId?: '' | 'PORT-01' | 'PORT-02';
+  isPortDirector?: boolean;
+}
+
 export interface AdminOperationalConfig {
   paymentQrImageUrl: string;
   paymentQrBankName: string;
@@ -1003,6 +1017,7 @@ export interface AdminOperationalConfig {
   portDirectorEmails?: string;         // Email Giám đốc Ban Quản lý cảng (nhiều email ngăn cách dấu phẩy)
   deptHeadEmails?: string;             // Email Trưởng phòng An toàn giao thông (nhiều email ngăn cách dấu phẩy)
   nextStageExtraEmails?: string;       // Email bổ sung nhóm cán bộ xử lý tiếp theo (BQL cảng / Chuyên viên ATGT)
+  roleNotificationDirectory?: EmailRecipientDirectoryEntry[]; // Danh bạ email định tuyến tự động theo vai trò (PORT_STAFF / OFFICER / DEPT_HEAD)
   // Cấu hình đánh số Giấy phép tự động & tùy chỉnh
   permitAutoIncrement?: boolean;       // Tự động tăng số thứ tự Giấy phép cho lần cấp tiếp theo
   permitNextSequence?: number;         // Số thứ tự kế tiếp sẽ gợi ý khi phát hành Giấy phép
@@ -1014,6 +1029,9 @@ export interface AdminOperationalConfig {
   deptProcessingSlaMinutes: number;   // Mặc định 60 phút
   officeUploadSlaMinutes: number;     // Mặc định 10 phút
   paginationPageSize?: number;        // Mặc định 15 bản ghi / trang
+  captainTripListPageSize?: number;   // Mặc định 5 hồ sơ / trang tại Danh sách hồ sơ cấp lệnh của Chủ tàu
+  portInspectionPageSize?: number;    // Mặc định 10 hồ sơ / trang tại Danh sách kiểm tra thực tế tại bến (BQL Cảng)
+  deptIncomingPageSize?: number;      // Mặc định 10 hồ sơ / trang tại Danh sách hồ sơ đến Sở
   bqlChecklistConfig: BqlChecklistItemConfig[];
 }
 

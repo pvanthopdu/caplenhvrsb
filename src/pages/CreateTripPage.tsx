@@ -28,10 +28,14 @@ import {
   buildReusableCrewDocuments as buildReusableCrewDocEntries,
   syncTripCrewAndCertificatesToSystem,
   getTodayIsoDate,
+  doesDocMatchCrewMember,
+  isDocMissingOnServer,
+  isDocServerUploadFailed,
+  TripCrewMemberInput,
 } from '../services/crewCertSyncService';
 import { RulesEngine } from '../services/rulesEngine';
 import { GeminiService } from '../services/geminiService';
-import { OfficialFormsModal } from '../components/OfficialFormsModal';
+import { OfficialFormsModal, OfficialFormTab } from '../components/OfficialFormsModal';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
 import { SearchableCrewSelect } from '../components/SearchableCrewSelect';
 import {
@@ -92,6 +96,8 @@ import {
 } from 'lucide-react';
 import { getUserAccessibleVesselIds } from '../utils/userPermissions';
 
+const CAPTAIN_PREVIEW_TABS: OfficialFormTab[] = ['GENERAL', 'CREW', 'PASSENGER'];
+
 interface CreateTripPageProps {
   currentUser: UserAccount;
   onNavigate: (page: string, tripId?: string) => void;
@@ -148,11 +154,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   const canonicalExistingStatus = existingTrip ? normalizeStatus(existingTrip.status) : undefined;
   const isRejected = canonicalExistingStatus === 'TRA_CHU_TAU';
   const canWithdrawExisting = Boolean(
-    existingTrip &&
-      canonicalExistingStatus &&
-      ['NHAP', 'CHO_KIEM_TRA', 'TRA_CHU_TAU', 'TRA_BQL_CANG', 'CHO_SO_XU_LY', 'TAM_DUNG_THOI_TIET'].includes(
-        canonicalExistingStatus
-      )
+    existingTrip && repository.canWithdrawTripDossier(existingTrip, currentUser)
   );
 
   // Xác định danh sách tàu thuộc quyền phụ trách của thuyền trưởng / chủ tàu
@@ -303,6 +305,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   };
 
   // Người khai / Nhân viên khai thay
+  const isCaptain = currentUser.role === 'CAPTAIN';
   const isPortStaff = currentUser.role === 'PORT_STAFF';
   const [declaredByStaff, setDeclaredByStaff] = useState<boolean>(
     existingTrip?.isDeclaredByPortStaff ?? isPortStaff
@@ -508,9 +511,16 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   const [transitCargoDescription, setTransitCargoDescription] = useState<string>(
     existingTrip?.transitCargoDescription || ''
   );
-  const [actualLifeJackets, setActualLifeJackets] = useState<number>(
-    existingTrip?.actualLifeJacketsReported ?? 0
+  const lifeJacketsManuallyEditedRef = useRef<boolean>(
+    Boolean(existingTrip && existingTrip.actualLifeJacketsReported !== undefined)
   );
+  const [actualLifeJackets, setActualLifeJackets] = useState<number>(() => {
+    if (existingTrip?.actualLifeJacketsReported !== undefined) {
+      return existingTrip.actualLifeJacketsReported;
+    }
+    const initVessel = vessels.find((v) => v.id === selectedVesselId) || vessels[0];
+    return (initVessel?.maxPassengers || 0) + (crewMembers.length || initVessel?.minCrew || 0);
+  });
 
   // ==========================================
   // BƯỚC 5: TẢI LÊN GIẤY TỜ ĐÍNH KÈM (CÓ TÁI SỬ DỤNG GIẤY TỜ DÀI HẠN)
@@ -614,7 +624,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         const existingReal = currentDocs.find(
           (d) =>
             d.category === category &&
-            (hasRealUploadedFile(d) || !isPlaceholderVesselDoc(d))
+            (hasRealUploadedFile(d) || !isPlaceholderVesselDoc(d)) &&
+            !isDocMissingOnServer(d)
         );
         if (existingReal) {
           return existingReal;
@@ -683,9 +694,166 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   const prevVesselIdForDocsRef = useRef<string>(selectedVesselId);
   const manuallyRemovedVesselCatsRef = useRef<Set<string>>(new Set());
 
+  // Chuẩn hóa, khử trùng lặp và loại bỏ giấy tờ chứng chỉ thuyền viên cũ/thừa không thuộc đội ngũ hiện tại
+  // (tránh tình trạng tồn tại đồng thời 2 bản .png/.jpg cho cùng 1 thuyền viên gây lỗi FILE-SRV ở Bước 6 dù Bước 5 báo đạt)
+  const deduplicateAndCleanTripDocs = (
+    docs: UploadedDocument[],
+    activeCrew: TripCrewMemberInput[],
+    catalog: CrewMember[],
+    activeTripNum?: string
+  ): UploadedDocument[] => {
+    const scoreDoc = (d: UploadedDocument, index: number): number => {
+      let score = 0;
+      const missing = isDocMissingOnServer(d);
+      const failed = isDocServerUploadFailed(d);
+      if (!missing && !failed) score += 10000;
+      else if (!missing) score += 2000;
+      if (
+        d.serverUrl &&
+        !fileStorageService.isServerUrlKnownMissing(d.serverUrl) &&
+        activeTripNum &&
+        dossierArchiveService.isServerUrlOwnedByTrip(d.serverUrl, activeTripNum)
+      ) {
+        score += 1000;
+      }
+      if (
+        (d.serverUrl && !fileStorageService.isServerUrlKnownMissing(d.serverUrl)) ||
+        d.storageKey ||
+        (d.previewUrl && d.previewUrl.startsWith('data:'))
+      ) {
+        score += 500;
+      }
+      if (
+        !d.id.startsWith('DOC-CREW-') &&
+        !d.id.startsWith('DOC-REG-') &&
+        !d.id.startsWith('DOC-SAFE-')
+      ) {
+        score += 200;
+      }
+      score += index;
+      return score;
+    };
+
+    const singleSlotCategories: UploadedDocument['category'][] = [
+      'REGISTRATION_CERT',
+      'TECH_SAFETY_CERT',
+      'CIVIL_INSURANCE',
+    ];
+    const bestSingleSlot = new Map<
+      UploadedDocument['category'],
+      { doc: UploadedDocument; score: number }
+    >();
+    const bestCrewDocByIndex = new Map<number, { doc: UploadedDocument; score: number }>();
+    const otherAndFeeDocs: UploadedDocument[] = [];
+    const seenOtherIds = new Set<string>();
+
+    const catalogByCrewIdx = activeCrew.map((cm) => {
+      if (cm.crewId && !cm.crewId.startsWith('TEMP-')) {
+        const byId = catalog.find((c) => c.id === cm.crewId);
+        if (byId) return byId;
+      }
+      const cleanCert = (cm.certNumber || '').trim().toLowerCase();
+      if (cleanCert && cleanCert !== 'cc-vr-sb-tạm') {
+        const byCert = catalog.find((c) => c.certNumber.trim().toLowerCase() === cleanCert);
+        if (byCert) return byCert;
+      }
+      const cleanName = (cm.fullName || '').trim().toLowerCase();
+      if (cleanName) {
+        const byName = catalog.find((c) => c.fullName.trim().toLowerCase() === cleanName);
+        if (byName) return byName;
+      }
+      return undefined;
+    });
+
+    docs.forEach((doc, idx) => {
+      const s = scoreDoc(doc, idx);
+
+      if (singleSlotCategories.includes(doc.category)) {
+        const prev = bestSingleSlot.get(doc.category);
+        if (!prev || s >= prev.score) {
+          bestSingleSlot.set(doc.category, { doc, score: s });
+        }
+        return;
+      }
+
+      if (doc.category === 'CREW_CERTIFICATE') {
+        if (activeCrew.length === 0) {
+          return;
+        }
+        // Khớp chính xác theo crewId / catalogId trước, sau đó mới đối chiếu số bằng hoặc tên
+        let matchedIdx = activeCrew.findIndex(
+          (cm, cIdx) =>
+            Boolean(doc.crewId) &&
+            (doc.crewId === cm.crewId ||
+              (catalogByCrewIdx[cIdx]?.id && doc.crewId === catalogByCrewIdx[cIdx]?.id))
+        );
+        if (matchedIdx < 0) {
+          matchedIdx = activeCrew.findIndex((cm, cIdx) =>
+            doesDocMatchCrewMember(doc, cm, catalogByCrewIdx[cIdx])
+          );
+        }
+        // Loại bỏ hoàn toàn chứng chỉ mồ côi của thuyền viên không còn trong đội ngũ trực ca
+        if (matchedIdx < 0) {
+          return;
+        }
+        const normalizedDoc: UploadedDocument =
+          doc.crewId === activeCrew[matchedIdx].crewId
+            ? doc
+            : { ...doc, crewId: activeCrew[matchedIdx].crewId };
+        const prev = bestCrewDocByIndex.get(matchedIdx);
+        if (!prev || s >= prev.score) {
+          bestCrewDocByIndex.set(matchedIdx, { doc: normalizedDoc, score: s });
+        }
+        return;
+      }
+
+      if (!seenOtherIds.has(doc.id)) {
+        seenOtherIds.add(doc.id);
+        otherAndFeeDocs.push(doc);
+      }
+    });
+
+    const hasRealFeeReceipt = otherAndFeeDocs.some(
+      (d) =>
+        d.category === 'FEE_RECEIPT' &&
+        (Boolean(d.storageKey) ||
+          Boolean(d.serverUrl) ||
+          Boolean(d.previewUrl && d.previewUrl.startsWith('data:')))
+    );
+    const cleanedOtherAndFee = otherAndFeeDocs.filter((d) => {
+      if (
+        d.category === 'FEE_RECEIPT' &&
+        hasRealFeeReceipt &&
+        !d.storageKey &&
+        !d.serverUrl &&
+        !(d.previewUrl && d.previewUrl.startsWith('data:'))
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const result: UploadedDocument[] = [];
+    for (const cat of singleSlotCategories) {
+      const entry = bestSingleSlot.get(cat);
+      if (entry) result.push(entry.doc);
+    }
+    for (let i = 0; i < activeCrew.length; i++) {
+      const entry = bestCrewDocByIndex.get(i);
+      if (entry) result.push(entry.doc);
+    }
+    result.push(...cleanedOtherAndFee);
+    return result;
+  };
+
   const [uploadedDocuments, setUploadedDocuments] = useState<UploadedDocument[]>(() => {
     if (existingTrip?.uploadedDocuments && existingTrip.uploadedDocuments.length > 0) {
-      return existingTrip.uploadedDocuments;
+      return deduplicateAndCleanTripDocs(
+        existingTrip.uploadedDocuments,
+        crewMembers,
+        crewCatalog,
+        existingTrip.tripNumber
+      );
     }
     const initVessel = vessels.find((v) => v.id === selectedVesselId) || vessels[0];
     const initCrewChecks = evaluateAllCrewCertificates(
@@ -738,7 +906,15 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   });
 
   // State hỗ trợ form tải tệp ở Bước 5 & mã giao dịch lệ phí (R11)
-  const [feeTransactionCode, setFeeTransactionCode] = useState<string>(existingTrip?.feeTransactionCode || '');
+  // Chỉ giữ mã GD khi hồ sơ có ảnh/tệp biên lai thực tế; không có ảnh biên lai thì để trống
+  const [feeTransactionCode, setFeeTransactionCode] = useState<string>(() => {
+    const hasExistingFeeImage = Boolean(
+      existingTrip?.uploadedDocuments?.some(
+        (d) => d.category === 'FEE_RECEIPT' && hasRealUploadedFile(d)
+      )
+    );
+    return hasExistingFeeImage ? existingTrip?.feeTransactionCode || '' : '';
+  });
   const [selectedDocCategory, setSelectedDocCategory] = useState<UploadedDocument['category']>('FEE_RECEIPT');
   const [selectedCertCrewId, setSelectedCertCrewId] = useState<string>('');
   const [docNoteInput, setDocNoteInput] = useState<string>('');
@@ -750,7 +926,42 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   const [uploadingCrewCertId, setUploadingCrewCertId] = useState<string | null>(null);
   const quickUploadCategoryRef = useRef<UploadedDocument['category'] | null>(null);
   const [uploadingCategory, setUploadingCategory] = useState<UploadedDocument['category'] | null>(null);
+  const [aiPendingDocIds, setAiPendingDocIds] = useState<Record<string, boolean>>({});
+  const [aiPendingCrewIds, setAiPendingCrewIds] = useState<Record<string, boolean>>({});
   const autoScannedAiKeysRef = useRef<Set<string>>(new Set());
+
+  const setDocAiPending = (docId: string | undefined, pending: boolean) => {
+    if (!docId) return;
+    setAiPendingDocIds((prev) => {
+      if (pending) return prev[docId] ? prev : { ...prev, [docId]: true };
+      if (!prev[docId]) return prev;
+      const next = { ...prev };
+      delete next[docId];
+      return next;
+    });
+  };
+
+  const setCrewAiPending = (crewId: string | undefined, pending: boolean) => {
+    if (!crewId) return;
+    setAiPendingCrewIds((prev) => {
+      if (pending) return prev[crewId] ? prev : { ...prev, [crewId]: true };
+      if (!prev[crewId]) return prev;
+      const next = { ...prev };
+      delete next[crewId];
+      return next;
+    });
+  };
+
+  const isDocUploadedToServer = (doc?: UploadedDocument): boolean => {
+    if (!doc) return false;
+    if (doc.serverUploadStatus === 'FAILED' || doc.serverUploadStatus === 'MISSING_ON_SERVER') {
+      return false;
+    }
+    if (doc.serverUrl && fileStorageService.isServerUrlKnownMissing(doc.serverUrl)) {
+      return false;
+    }
+    return doc.serverUploadStatus === 'UPLOADED' || Boolean(doc.serverUrl);
+  };
 
   // Phân loại vai trò để lọc danh bạ thuyền viên theo đúng chức danh ở Bước 2
   const getCrewRoleFilterMeta = (positionTitle: string, rowIndex: number) => {
@@ -835,21 +1046,319 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     return vessels.find((v) => v.id === selectedVesselId) || vessels[0];
   }, [vessels, selectedVesselId]);
 
+  // Danh sách giấy tờ hiệu lực duy nhất (đã khử trùng lặp .png/.jpg & loại bỏ chứng chỉ thừa) dùng chung giữa Bước 5, Bước 6 và khi nộp hồ sơ
+  const activeUploadedDocuments = useMemo(() => {
+    return deduplicateAndCleanTripDocs(
+      uploadedDocuments,
+      crewMembers,
+      crewCatalog,
+      existingTrip?.tripNumber || stableNewTripNumberRef.current
+    );
+  }, [uploadedDocuments, crewMembers, crewCatalog, existingTrip?.tripNumber]);
+
+  const hasFeeReceiptImage = useMemo(() => {
+    return activeUploadedDocuments.some(
+      (d) => d.category === 'FEE_RECEIPT' && hasRealUploadedFile(d)
+    );
+  }, [activeUploadedDocuments]);
+
+  // Nếu không có ảnh/tệp biên lai thì mã giao dịch luôn để trống
+  useEffect(() => {
+    if (!hasFeeReceiptImage && feeTransactionCode !== '') {
+      setFeeTransactionCode('');
+    }
+  }, [hasFeeReceiptImage, feeTransactionCode]);
+
+  const verifiedServerUrlsRef = useRef<Set<string>>(new Set());
+  const lastMissingAlertKeyRef = useRef<string>('');
+  const [confirmedMissingUrls, setConfirmedMissingUrls] = useState<string[]>([]);
+
   // Đánh giá toàn hệ thống trạng thái chứng chỉ của từng thuyền viên trong chuyến
   const crewCertChecks = useMemo(() => {
     return evaluateAllCrewCertificates(
       crewMembers,
       crewCatalog,
       existingTrips,
-      uploadedDocuments,
+      activeUploadedDocuments,
       existingTrip?.id,
       todayIso
     );
-  }, [crewMembers, crewCatalog, existingTrips, uploadedDocuments, existingTrip?.id, todayIso]);
+  }, [
+    crewMembers,
+    crewCatalog,
+    existingTrips,
+    activeUploadedDocuments,
+    existingTrip?.id,
+    todayIso,
+    confirmedMissingUrls,
+  ]);
 
   const missingOrExpiredCrewCerts = useMemo(() => {
     return crewCertChecks.filter((c) => c.requiresStep5Upload);
   }, [crewCertChecks]);
+
+  // Kiểm tra chủ động sự tồn tại vật lý của tệp trên máy chủ đối với tài khoản chủ tàu
+  // để phát hiện sớm lỗi "Tệp không còn trên máy chủ – vui lòng tải lại" ngay ở Bước 2 và Bước 5
+  useEffect(() => {
+    if (!isCaptain) return;
+
+    const candidates: Array<{
+      serverUrl: string;
+      storageKey?: string;
+      previewUrl?: string;
+    }> = [];
+
+    for (const d of activeUploadedDocuments) {
+      if (
+        d.serverUrl &&
+        d.serverUrl.startsWith('/api/dossiers/') &&
+        d.serverUploadStatus !== 'MISSING_ON_SERVER' &&
+        !verifiedServerUrlsRef.current.has(d.serverUrl)
+      ) {
+        candidates.push({
+          serverUrl: d.serverUrl,
+          storageKey: d.storageKey,
+          previewUrl: d.previewUrl,
+        });
+      }
+    }
+
+    for (const check of crewCertChecks) {
+      const att = check.reusableAttachment || check.matchedCatalogCrew?.certDocument;
+      if (
+        att?.serverUrl &&
+        att.serverUrl.startsWith('/api/dossiers/') &&
+        !verifiedServerUrlsRef.current.has(att.serverUrl)
+      ) {
+        candidates.push({
+          serverUrl: att.serverUrl,
+          storageKey: att.storageKey,
+          previewUrl: att.previewUrl,
+        });
+      }
+    }
+
+    if (candidates.length === 0) return;
+
+    // Khử trùng lặp theo serverUrl
+    const uniqueByUrl = new Map<
+      string,
+      { serverUrl: string; storageKey?: string; previewUrl?: string }
+    >();
+    for (const c of candidates) {
+      if (!uniqueByUrl.has(c.serverUrl)) {
+        uniqueByUrl.set(c.serverUrl, c);
+      }
+      verifiedServerUrlsRef.current.add(c.serverUrl);
+    }
+
+    let cancelled = false;
+    (async () => {
+      const missingUrlsFound: string[] = [];
+      await Promise.all(
+        Array.from(uniqueByUrl.values()).map(async (item) => {
+          const status = await fileStorageService.checkServerFileExists(item.serverUrl);
+          if (status !== 'NOT_FOUND') return;
+          // Nếu máy hiện tại còn bản dữ liệu cục bộ (data: hoặc IndexedDB) thì chưa coi là mất hẳn
+          if (item.previewUrl && item.previewUrl.startsWith('data:')) return;
+          if (item.storageKey) {
+            const cached = await fileStorageService.readCachedFileFromIndexedDB(item.storageKey);
+            if (cached) return;
+          }
+          fileStorageService.markServerUrlMissing(item.serverUrl);
+          missingUrlsFound.push(item.serverUrl);
+        })
+      );
+
+      if (cancelled || missingUrlsFound.length === 0) return;
+
+      const missingSet = new Set(missingUrlsFound);
+      setConfirmedMissingUrls((prev) => {
+        const next = new Set(prev);
+        missingUrlsFound.forEach((u) => next.add(u));
+        return Array.from(next);
+      });
+      setUploadedDocuments((prev) =>
+        prev.map((d) =>
+          d.serverUrl && missingSet.has(d.serverUrl)
+            ? {
+                ...d,
+                serverUploadStatus: 'MISSING_ON_SERVER',
+                serverUploadError: FILE_NOT_FOUND_ON_SERVER_MESSAGE,
+              }
+            : d
+        )
+      );
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isCaptain, currentStep, activeUploadedDocuments, crewCertChecks]);
+
+  // Tổng hợp danh sách giấy tờ bị lỗi "Tệp không còn trên máy chủ – vui lòng tải lại" cho Bước 2 và Bước 5
+  const missingServerDocsInfo = useMemo(() => {
+    const confirmedSet = new Set(confirmedMissingUrls);
+    const isDocTrulyMissingOnServer = (
+      doc?: Pick<UploadedDocument, 'serverUrl' | 'storageKey' | 'previewUrl' | 'serverUploadStatus'> | null
+    ): boolean => {
+      if (!doc) return false;
+      if (isDocMissingOnServer(doc)) return true;
+      return Boolean(doc.serverUrl && confirmedSet.has(doc.serverUrl));
+    };
+
+    const crewMissingItems: Array<{
+      key: string;
+      crewId: string;
+      fullName: string;
+      positionTitle: string;
+      fileName: string;
+    }> = [];
+    const matchedMissingCrewDocIds = new Set<string>();
+    const seenCrewIds = new Set<string>();
+
+    crewMembers.forEach((cm, idx) => {
+      const check = crewCertChecks[idx];
+      const matchedDoc =
+        check?.currentStep5Doc ||
+        activeUploadedDocuments.find((d) => doesDocMatchCrewMember(d, cm, check?.matchedCatalogCrew));
+      const fallbackAtt = !matchedDoc
+        ? check?.reusableAttachment || check?.matchedCatalogCrew?.certDocument
+        : undefined;
+      const targetDoc = matchedDoc || fallbackAtt;
+
+      if (targetDoc && isDocTrulyMissingOnServer(targetDoc) && !seenCrewIds.has(cm.crewId)) {
+        seenCrewIds.add(cm.crewId);
+        if (matchedDoc?.id) matchedMissingCrewDocIds.add(matchedDoc.id);
+        crewMissingItems.push({
+          key: `crew-${cm.crewId}-${idx}`,
+          crewId: cm.crewId,
+          fullName: cm.fullName || '(Chưa nhập họ tên)',
+          positionTitle: cm.positionTitle || 'Thuyền viên',
+          fileName: targetDoc.fileName || 'Chứng chỉ chuyên môn',
+        });
+      }
+    });
+
+    const step5OnlyMissingItems: Array<{
+      key: string;
+      category: UploadedDocument['category'];
+      label: string;
+      fileName: string;
+    }> = [];
+
+    for (const d of activeUploadedDocuments) {
+      if (!isDocTrulyMissingOnServer(d)) continue;
+      if (d.category === 'CREW_CERTIFICATE') {
+        if (matchedMissingCrewDocIds.has(d.id)) continue;
+        const crewId = d.crewId || '';
+        if (crewId && seenCrewIds.has(crewId)) continue;
+        if (crewId) seenCrewIds.add(crewId);
+        crewMissingItems.push({
+          key: `crew-doc-${d.id}`,
+          crewId,
+          fullName: d.note || d.categoryName || 'Thuyền viên',
+          positionTitle: 'Chứng chỉ thuyền viên',
+          fileName: d.fileName || d.categoryName,
+        });
+        continue;
+      }
+
+      const categoryLabelMap: Record<UploadedDocument['category'], string> = {
+        REGISTRATION_CERT: 'Giấy CN đăng ký phương tiện',
+        TECH_SAFETY_CERT: 'Giấy CN an toàn kỹ thuật & BVMT',
+        CIVIL_INSURANCE: 'Bảo hiểm trách nhiệm dân sự',
+        FEE_RECEIPT: 'Biên lai nộp phí, lệ phí cảng vụ',
+        CREW_CERTIFICATE: 'Chứng chỉ chuyên môn thuyền viên',
+        OTHER: 'Giấy tờ, biên bản khác',
+      };
+      step5OnlyMissingItems.push({
+        key: `cat-${d.id}`,
+        category: d.category,
+        label: categoryLabelMap[d.category] || d.categoryName || 'Giấy tờ đính kèm',
+        fileName: d.fileName || d.categoryName,
+      });
+    }
+
+    const allMissingItems: Array<
+      | {
+          key: string;
+          type: 'CREW';
+          crewId: string;
+          label: string;
+          fileName: string;
+        }
+      | {
+          key: string;
+          type: 'CATEGORY';
+          category: UploadedDocument['category'];
+          label: string;
+          fileName: string;
+        }
+    > = [
+      ...step5OnlyMissingItems.map((item) => ({
+        key: item.key,
+        type: 'CATEGORY' as const,
+        category: item.category,
+        label: item.label,
+        fileName: item.fileName,
+      })),
+      ...crewMissingItems.map((item) => ({
+        key: item.key,
+        type: 'CREW' as const,
+        crewId: item.crewId,
+        label: `${item.positionTitle}: ${item.fullName}`,
+        fileName: item.fileName,
+      })),
+    ];
+
+    return {
+      crewMissingItems,
+      step5OnlyMissingItems,
+      allMissingItems,
+      hasStep2Missing: crewMissingItems.length > 0,
+      hasStep5Missing: allMissingItems.length > 0,
+    };
+  }, [crewMembers, crewCertChecks, activeUploadedDocuments, confirmedMissingUrls]);
+
+  // Tự động thông báo lỗi cho tài khoản chủ tàu khi vào Bước 2 hoặc Bước 5 nếu hồ sơ có tệp không còn trên máy chủ
+  useEffect(() => {
+    if (!isCaptain) return;
+
+    if (currentStep === 2 && missingServerDocsInfo.hasStep2Missing) {
+      const alertKey = `step2::${missingServerDocsInfo.crewMissingItems.map((i) => `${i.crewId}:${i.fileName}`).join('|')}`;
+      if (lastMissingAlertKeyRef.current !== alertKey) {
+        lastMissingAlertKeyRef.current = alertKey;
+        const names = missingServerDocsInfo.crewMissingItems
+          .map((i) => `${i.positionTitle} ${i.fullName} (${i.fileName})`)
+          .join(', ');
+        showToast(
+          'error',
+          `Bước 2: Có ${missingServerDocsInfo.crewMissingItems.length} chứng chỉ thuyền viên lỗi "${FILE_NOT_FOUND_ON_SERVER_MESSAGE}": ${names}.`
+        );
+      }
+      return;
+    }
+
+    if (currentStep === 5 && missingServerDocsInfo.hasStep5Missing) {
+      const alertKey = `step5::${missingServerDocsInfo.allMissingItems.map((i) => `${i.key}:${i.fileName}`).join('|')}`;
+      if (lastMissingAlertKeyRef.current !== alertKey) {
+        lastMissingAlertKeyRef.current = alertKey;
+        const names = missingServerDocsInfo.allMissingItems
+          .map((i) => `${i.label} (${i.fileName})`)
+          .join(', ');
+        showToast(
+          'error',
+          `Bước 5: Có ${missingServerDocsInfo.allMissingItems.length} giấy tờ lỗi "${FILE_NOT_FOUND_ON_SERVER_MESSAGE}": ${names}.`
+        );
+      }
+      return;
+    }
+
+    if (currentStep !== 2 && currentStep !== 5) {
+      lastMissingAlertKeyRef.current = '';
+    }
+  }, [isCaptain, currentStep, missingServerDocsInfo]);
 
   // Cập nhật thông số mớn nước & tự động đồng bộ thuyền trưởng theo tàu khi đổi tàu trên hồ sơ mới
   useEffect(() => {
@@ -859,7 +1368,10 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         setDraftAft(selectedVessel.draftAft || 0.9);
       }
       if (!existingTrip) {
-        setActualLifeJackets(passengers.length + crewMembers.length + 3);
+        lifeJacketsManuallyEditedRef.current = false;
+        setActualLifeJackets(
+          (selectedVessel.maxPassengers || 0) + (crewMembers.length || selectedVessel.minCrew || 0)
+        );
         const vesselCaptain = crewCatalog.find(
           (c) => c.position === 'CAPTAIN' && c.assignedVesselId === selectedVessel.id
         );
@@ -890,6 +1402,21 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     }
   }, [selectedVesselId]);
 
+  // Mặc định số áo phao có sẵn trên tàu = sức chở người (maxPassengers) + số thuyền viên
+  useEffect(() => {
+    if (!existingTrip && selectedVessel && !lifeJacketsManuallyEditedRef.current) {
+      const nextDefault =
+        (selectedVessel.maxPassengers || 0) + (crewMembers.length || selectedVessel.minCrew || 0);
+      setActualLifeJackets(nextDefault);
+    }
+  }, [
+    existingTrip,
+    selectedVessel?.id,
+    selectedVessel?.maxPassengers,
+    selectedVessel?.minCrew,
+    crewMembers.length,
+  ]);
+
   useEffect(() => {
     if (!selectedVessel) return;
     const vesselChanged = prevVesselIdForDocsRef.current !== selectedVessel.id;
@@ -918,6 +1445,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             (d) =>
               d.category === 'CREW_CERTIFICATE' &&
               d.crewId &&
+              !isDocMissingOnServer(d) &&
+              !isDocServerUploadFailed(d) &&
               (!d.id.startsWith('DOC-CREW-') ||
                 (Boolean(d.serverUrl) &&
                   Boolean(draftTripNum) &&
@@ -950,7 +1479,12 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         }
         return true;
       });
-      return [...dedupedReusable, ...preserved];
+      return deduplicateAndCleanTripDocs(
+        [...dedupedReusable, ...preserved],
+        crewMembers,
+        crewCatalog,
+        draftTripNum
+      );
     });
   }, [selectedVesselId, selectedCaptainId, crewMembers, crewCatalog]);
 
@@ -1080,8 +1614,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       actualDeclarantName: declaredByStaff ? declarantName : currentUser.fullName,
       declarantPhone: declarantPhone,
       staffDeclarationReason: declaredByStaff ? staffReason : undefined,
-      uploadedDocuments: uploadedDocuments,
-      feeTransactionCode: feeTransactionCode.trim() || undefined,
+      uploadedDocuments: activeUploadedDocuments,
+      feeTransactionCode: hasFeeReceiptImage && feeTransactionCode.trim() ? feeTransactionCode.trim() : undefined,
       confirmedAt: new Date().toISOString(),
       confirmationDevice: navigator.userAgent.includes('Mobile')
         ? 'Điện thoại di động (Mobile Browser)'
@@ -1114,7 +1648,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     declarantPhone,
     staffReason,
     imoNumber,
-    uploadedDocuments,
+    activeUploadedDocuments,
+    hasFeeReceiptImage,
     feeTransactionCode,
     routes,
     ports,
@@ -1414,9 +1949,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       });
     }
 
-    const regDoc = uploadedDocuments.find((d) => d.category === 'REGISTRATION_CERT');
-    const safetyDoc = uploadedDocuments.find((d) => d.category === 'TECH_SAFETY_CERT');
-    const insuranceDoc = uploadedDocuments.find((d) => d.category === 'CIVIL_INSURANCE');
+    const regDoc = activeUploadedDocuments.find((d) => d.category === 'REGISTRATION_CERT');
+    const safetyDoc = activeUploadedDocuments.find((d) => d.category === 'TECH_SAFETY_CERT');
+    const insuranceDoc = activeUploadedDocuments.find((d) => d.category === 'CIVIL_INSURANCE');
     const missingVesselDocNames: string[] = [];
     if (!regDoc) missingVesselDocNames.push('GCN Đăng ký phương tiện');
     if (!safetyDoc) missingVesselDocNames.push('GCN ATKT & BVMT (Đăng kiểm)');
@@ -1468,11 +2003,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       const check = crewCertChecks[idx];
       const doc =
         check?.currentStep5Doc ||
-        uploadedDocuments.find(
-          (d) =>
-            d.category === 'CREW_CERTIFICATE' &&
-            (d.crewId === cm.crewId ||
-              (check?.matchedCatalogCrew?.id && d.crewId === check.matchedCatalogCrew.id))
+        activeUploadedDocuments.find((d) =>
+          doesDocMatchCrewMember(d, cm, check?.matchedCatalogCrew)
         );
       const aiVer = doc?.aiVerification || check?.reusableAttachment?.aiVerification;
       if (aiVer?.extractedHolderName) {
@@ -1489,55 +2021,60 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         code: 'AI-TV',
         groupKey: 'THUYEN_VIEN',
         groupTitle: 'II. Kiểm tra thuyền viên',
-        title: 'Cảnh báo đối chiếu AI: Tên danh bạ & Tên trên giấy chứng nhận thuyền viên',
+        title: 'Đối chiếu AI: Tên trên GCN thuyền viên',
         status: 'WARNING',
         severity: 'WARNING',
-        message: `Cảnh báo AI: ${aiCrewMismatches.length} chứng chỉ nhận dạng tên chưa khớp với danh bạ: ${aiCrewMismatches.join('; ')}.`,
-        details: 'Lưu ý: AI có thể nhận dạng chưa chính xác do ảnh mờ/nghiêng. Vui lòng kiểm tra lại ở Bước 2 (Thuyền viên) hoặc Bước 5 (Giấy tờ); cảnh báo này không chặn nộp hồ sơ nếu bản gốc đúng.',
+        message: `Lệch danh bạ (${aiCrewMismatches.length}): ${aiCrewMismatches.join('; ')}.`,
+        details: 'Vui lòng đối chiếu bản gốc ở Bước 2 hoặc Bước 5 (không chặn nộp).',
         targetStep: 2,
         targetLabel: 'Bước 2',
       });
     }
 
     // Cảnh báo đối chiếu AI: giấy tờ phương tiện lệch tên tàu / số đăng ký
-    const aiVesselMismatches = uploadedDocuments.filter(
+    const aiVesselMismatches = activeUploadedDocuments.filter(
       (d) =>
         d.category !== 'CREW_CERTIFICATE' &&
         d.aiVerification?.nameMatchStatus === 'MISMATCH'
     );
     if (aiVesselMismatches.length > 0) {
+      const vesselDiffList = aiVesselMismatches.map((d) => {
+        const v = d.aiVerification;
+        if (v?.extractedVesselName || v?.extractedVesselRegNumber) {
+          return `${d.categoryName}: Ảnh ghi "${v.extractedVesselName || '—'}" (${v.extractedVesselRegNumber || '—'}) ≠ Danh bạ "${selectedVessel?.name || ''}" (${selectedVessel?.regNumber || ''})`;
+        }
+        return `${d.categoryName}: ${v?.comparisonNote || ''}`;
+      });
       items.push({
         code: 'AI-GT',
         groupKey: 'GIAY_TO_TAU',
         groupTitle: 'IV. Kiểm tra giấy tờ liên quan đến thuyền',
-        title: 'Cảnh báo đối chiếu AI: Giấy tờ phương tiện với tàu đang khai',
+        title: 'Đối chiếu AI: Giấy tờ phương tiện',
         status: 'WARNING',
         severity: 'WARNING',
-        message: `Cảnh báo AI: ${aiVesselMismatches.length} giấy tờ nhận dạng tên tàu hoặc số đăng ký chưa khớp với tàu ${selectedVessel?.name || ''} (${selectedVessel?.regNumber || ''}).`,
-        details: `${aiVesselMismatches.map((d) => `${d.categoryName}: ${d.aiVerification?.comparisonNote || ''}`).join(' | ')} (AI có thể nhận dạng chưa chính xác — vui lòng kiểm tra lại bản gốc.)`,
+        message: `Lệch danh bạ tàu (${aiVesselMismatches.length}): ${vesselDiffList.join('; ')}.`,
+        details: 'Vui lòng đối chiếu bản gốc ở Bước 5 (không chặn nộp).',
         targetStep: 5,
         targetLabel: 'Bước 5',
       });
     }
 
     // Chặn nộp hồ sơ nếu có tệp tải lên thất bại hoặc tệp không còn trên máy chủ (404)
-    const docsMissingOnServer = uploadedDocuments.filter((d) => {
-      const hasLocal = Boolean(d.storageKey || (d.previewUrl && d.previewUrl.startsWith('data:')));
-      return (
-        d.serverUploadStatus === 'MISSING_ON_SERVER' ||
-        (Boolean(d.serverUrl) && fileStorageService.isServerUrlKnownMissing(d.serverUrl) && !hasLocal)
-      );
-    });
-    const docsFailedServerUpload = uploadedDocuments.filter(
-      (d) =>
-        d.serverUploadStatus === 'FAILED' ||
-        (Boolean(d.storageKey) && !d.serverUrl)
+    // Chỉ kiểm tra đúng bộ tài liệu hiệu lực đang hiển thị ở Bước 5 (activeUploadedDocuments)
+    const docsMissingOnServer = activeUploadedDocuments.filter((d) => isDocMissingOnServer(d));
+    const docsFailedServerUpload = activeUploadedDocuments.filter(
+      (d) => !isDocMissingOnServer(d) && isDocServerUploadFailed(d)
     );
     if (docsMissingOnServer.length > 0 || docsFailedServerUpload.length > 0) {
       const problemNames = [...docsMissingOnServer, ...docsFailedServerUpload]
         .map((d) => d.fileName || d.categoryName)
         .filter((v, idx, arr) => arr.indexOf(v) === idx)
         .join(', ');
+      const onlyCrewMissingForCaptain =
+        isCaptain &&
+        docsMissingOnServer.length > 0 &&
+        docsFailedServerUpload.length === 0 &&
+        docsMissingOnServer.every((d) => d.category === 'CREW_CERTIFICATE');
       items.push({
         code: 'FILE-SRV',
         groupKey: 'GIAY_TO_TAU',
@@ -1550,8 +2087,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             ? `${FILE_NOT_FOUND_ON_SERVER_MESSAGE} (${docsMissingOnServer.length} tệp).`
             : `Có ${docsFailedServerUpload.length} tệp chưa lưu được lên máy chủ. Vui lòng thử lưu lại hoặc tải lại ở Bước 5 trước khi nộp hồ sơ.`,
         details: problemNames,
-        targetStep: 5,
-        targetLabel: 'Bước 5',
+        targetStep: onlyCrewMissingForCaptain ? 2 : 5,
+        targetLabel: onlyCrewMissingForCaptain ? 'Bước 2' : 'Bước 5',
       });
     }
 
@@ -1577,7 +2114,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     actualLifeJackets,
     cargoTons,
     cargoDescription,
-    uploadedDocuments,
+    activeUploadedDocuments,
     missingOrExpiredCrewCerts,
   ]);
 
@@ -1845,10 +2382,15 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
       const updatedById = new Map(result.updatedDocs.map((d) => [d.id, d]));
       setUploadedDocuments((prev) =>
-        prev.map((d) => {
-          const updated = updatedById.get(d.id);
-          return updated ? { ...d, ...updated } : d;
-        })
+        deduplicateAndCleanTripDocs(
+          prev.map((d) => {
+            const updated = updatedById.get(d.id);
+            return updated ? { ...d, ...updated } : d;
+          }),
+          crewMembers,
+          crewCatalog,
+          draftTripNumber
+        )
       );
 
       if (!options?.silent) {
@@ -1877,9 +2419,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
   // Khi mở Bước 5, tự động sao chép các tệp đang trỏ sang hồ sơ khác về thư mục hồ sơ hiện tại
   useEffect(() => {
-    if (currentStep !== 5 || uploadedDocuments.length === 0) return;
+    if (currentStep !== 5 || activeUploadedDocuments.length === 0) return;
     const draftTripNumber = getActiveDraftTripNumber();
-    const pendingCrossTripDocs = uploadedDocuments.filter((d) => {
+    const pendingCrossTripDocs = activeUploadedDocuments.filter((d) => {
       if (!d.serverUrl) return false;
       if (d.serverUploadStatus === 'MISSING_ON_SERVER') return false;
       if (fileStorageService.isServerUrlKnownMissing(d.serverUrl)) return false;
@@ -1893,7 +2435,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       copiedCrossTripUrlsRef.current.add(`${draftTripNumber}::${d.id}::${d.serverUrl}`);
     }
     void syncReusedDocsIntoCurrentTripFolder(pendingCrossTripDocs, { silent: false });
-  }, [currentStep, uploadedDocuments]);
+  }, [currentStep, activeUploadedDocuments]);
 
   const retryUploadDocToServer = async (docId: string) => {
     const targetDoc = uploadedDocuments.find((d) => d.id === docId);
@@ -1961,6 +2503,12 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         }
       }
       return null;
+    }
+
+    const uploadedToServer = isDocUploadedToServer(targetDoc);
+    if (uploadedToServer) {
+      setCrewAiPending(crewId, true);
+      setDocAiPending(targetDoc?.id, true);
     }
 
     try {
@@ -2045,11 +2593,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         currentUser
       );
 
-      // Chỉ hiển thị cảnh báo (không báo lỗi) khi AI nhận dạng tên trên giấy chứng nhận chưa khớp danh bạ
+      // Cảnh báo ngắn gọn khi AI nhận dạng tên trên GCN lệch so với danh bạ
       if (!options?.silentToast && verification.nameMatchStatus === 'MISMATCH') {
         showToast(
           'warning',
-          `Cảnh báo AI: Tên nhận dạng trên giấy chứng nhận ("${verification.extractedHolderName}") chưa khớp danh bạ ("${tripCrew?.fullName || ''}"). AI có thể nhận dạng chưa chính xác — vui lòng kiểm tra lại.`
+          `Lệch danh bạ: Ảnh ghi "${verification.extractedHolderName || '—'}" ≠ Danh bạ "${tripCrew?.fullName || '—'}".`
         );
       }
 
@@ -2067,6 +2615,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         showToast('error', `Kiểm tra AI chứng chỉ thất bại: ${err.message}`);
       }
       return null;
+    } finally {
+      setCrewAiPending(crewId, false);
+      setDocAiPending(targetDoc?.id, false);
     }
   };
 
@@ -2091,6 +2642,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         }
       }
       return null;
+    }
+
+    const uploadedToServer = isDocUploadedToServer(doc);
+    if (uploadedToServer) {
+      setDocAiPending(doc.id, true);
     }
 
     try {
@@ -2158,12 +2714,13 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         setFeeTransactionCode(verification.extractedCertNumber);
       }
 
-      // Chỉ hiển thị cảnh báo (không báo lỗi) khi AI nhận dạng tên/số đăng ký phương tiện chưa khớp
+      // Cảnh báo ngắn gọn khi AI nhận dạng thông tin tàu trên giấy tờ lệch so với danh bạ
       if (!options?.silentToast && verification.nameMatchStatus === 'MISMATCH') {
-        showToast(
-          'warning',
-          `Cảnh báo AI trên "${doc.categoryName}": ${verification.comparisonNote}`
-        );
+        const vesselDiff =
+          verification.extractedVesselName || verification.extractedVesselRegNumber
+            ? `Ảnh ghi "${verification.extractedVesselName || '—'}" (${verification.extractedVesselRegNumber || '—'}) ≠ Danh bạ "${selectedVessel?.name || '—'}" (${selectedVessel?.regNumber || '—'})`
+            : verification.comparisonNote;
+        showToast('warning', `Lệch danh bạ (${doc.categoryName}): ${vesselDiff}.`);
       }
 
       return verification;
@@ -2177,6 +2734,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         showToast('error', `Kiểm tra AI "${doc.categoryName}" thất bại: ${err.message}`);
       }
       return null;
+    } finally {
+      setDocAiPending(doc.id, false);
     }
   };
 
@@ -2199,9 +2758,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       'FEE_RECEIPT',
     ];
     for (const cat of vesselCategories) {
-      const docsInCat = uploadedDocuments.filter((d) => d.category === cat);
+      const docsInCat = activeUploadedDocuments.filter((d) => d.category === cat);
       for (const doc of docsInCat) {
-        if (doc.storageKey || (doc.previewUrl && doc.previewUrl.startsWith('data:')) || doc.serverUrl) {
+        if (!isDocMissingOnServer(doc) && (doc.storageKey || (doc.previewUrl && doc.previewUrl.startsWith('data:')) || doc.serverUrl)) {
           queue.push({ kind: 'VESSEL', doc, label: doc.categoryName || doc.fileName });
         }
       }
@@ -2313,7 +2872,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       } else if (mismatchCount > 0) {
         showToast(
           'warning',
-          `Hoàn tất kiểm tra AI ${checkedCount}/${queue.length} giấy tờ: có ${mismatchCount} cảnh báo nhận dạng chưa khớp tên/phương tiện (AI có thể đọc chưa chính xác — vui lòng xem cảnh báo màu vàng bên dưới).`
+          `Hoàn tất AI (${checkedCount}/${queue.length}): có ${mismatchCount} mục lệch danh bạ.`
         );
       } else {
         showToast(
@@ -2420,11 +2979,28 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     const uploadScanKey = `CREW:${crewId}:${newDoc.id}:${newDoc.storageKey || newDoc.serverUrl || newDoc.fileName}`;
     autoScannedAiKeysRef.current.add(uploadScanKey);
 
-    const nextUploaded = [
-      ...uploadedDocuments.filter((d) => !(d.category === 'CREW_CERTIFICATE' && d.crewId === crewId)),
-      newDoc,
-    ];
-    setUploadedDocuments(nextUploaded);
+    const matchTargetMember = tripCrew || {
+      crewId,
+      fullName: catalogCrew?.fullName || '',
+      certNumber: catalogCrew?.certNumber || '',
+    };
+    const isOldDocForSameCrew = (d: UploadedDocument) =>
+      d.category === 'CREW_CERTIFICATE' &&
+      (d.crewId === crewId ||
+        (catalogCrew?.id && d.crewId === catalogCrew.id) ||
+        doesDocMatchCrewMember(d, matchTargetMember, catalogCrew));
+
+    let nextUploadedSnapshot: UploadedDocument[] = [];
+    setUploadedDocuments((prev) => {
+      const cleaned = deduplicateAndCleanTripDocs(
+        [...prev.filter((d) => !isOldDocForSameCrew(d)), newDoc],
+        crewMembers,
+        crewCatalog,
+        draftTripNumber
+      );
+      nextUploadedSnapshot = cleaned;
+      return cleaned;
+    });
 
     // Đồng bộ ngay vào danh sách thuyền viên trong chuyến và Danh mục Thuyền viên hệ thống
     setCrewMembers((prev) =>
@@ -2442,12 +3018,28 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       const updatedCrewList = crewMembers.map((cm) =>
         cm.crewId === crewId ? { ...cm, isTemporary: false } : cm
       );
+      const docsForCatalogSync =
+        nextUploadedSnapshot.length > 0
+          ? nextUploadedSnapshot
+          : deduplicateAndCleanTripDocs(
+              [...activeUploadedDocuments.filter((d) => !isOldDocForSameCrew(d)), newDoc],
+              updatedCrewList,
+              crewCatalog,
+              draftTripNumber
+            );
       syncTripCrewAndCertificatesToSystem(
         updatedCrewList,
         selectedVesselId,
-        nextUploaded,
+        docsForCatalogSync,
         currentUser
       );
+    }
+
+    // Sau khi đã tải lên Server thành công: bỏ trạng thái "Đang tải..." và chuyển sang ghi chú "Chờ AI phân tích"
+    if (serverMeta.serverUploadStatus === 'UPLOADED') {
+      setUploadingCrewCertId((prev) => (prev === crewId ? null : prev));
+      setCrewAiPending(crewId, true);
+      setDocAiPending(newDoc.id, true);
     }
 
     // Tự động kích hoạt AI đối chiếu tên và bóc tách Số GCNKNCM & Hạn bằng ngay khi tải tệp lên
@@ -2459,11 +3051,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     certCheck?: (typeof crewCertChecks)[number]
   ): UploadedDocument | undefined => {
     if (certCheck?.currentStep5Doc) return certCheck.currentStep5Doc;
-    const fromUploaded = uploadedDocuments.find(
-      (d) =>
-        d.category === 'CREW_CERTIFICATE' &&
-        (d.crewId === cm.crewId ||
-          (certCheck?.matchedCatalogCrew?.id && d.crewId === certCheck.matchedCatalogCrew.id))
+    const fromUploaded = activeUploadedDocuments.find((d) =>
+      doesDocMatchCrewMember(d, cm, certCheck?.matchedCatalogCrew)
     );
     if (fromUploaded) return fromUploaded;
     const att = certCheck?.reusableAttachment || certCheck?.matchedCatalogCrew?.certDocument;
@@ -2631,6 +3220,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         return [...prev, newDoc];
       });
       setDocNoteInput('');
+      // Sau khi đã tải lên Server thành công: bỏ trạng thái "Đang tải..." và chuyển sang ghi chú "Chờ AI phân tích"
+      if (serverMeta.serverUploadStatus === 'UPLOADED') {
+        setUploadingCategory((prev) => (prev === targetCategory ? null : prev));
+        setDocAiPending(newDoc.id, true);
+      }
       // Tự động chạy AI đọc & bóc tách thời hạn giấy tờ phương tiện vừa tải lên
       await analyzeVesselDocumentWithAi(newDoc, { file });
     } catch (err: any) {
@@ -2648,7 +3242,14 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     ) {
       manuallyRemovedVesselCatsRef.current.add(target.category);
     }
-    setUploadedDocuments(uploadedDocuments.filter((d) => d.id !== id));
+    const remaining = uploadedDocuments.filter((d) => d.id !== id);
+    if (
+      target?.category === 'FEE_RECEIPT' &&
+      !remaining.some((d) => d.category === 'FEE_RECEIPT' && hasRealUploadedFile(d))
+    ) {
+      setFeeTransactionCode('');
+    }
+    setUploadedDocuments(remaining);
   };
 
   // Hiển thị cảnh báo khi tệp lưu lên máy chủ thất bại hoặc tệp không còn trên máy chủ (404)
@@ -2657,6 +3258,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     const hasLocal = Boolean(doc.storageKey || (doc.previewUrl && doc.previewUrl.startsWith('data:')));
     const isMissing404 =
       doc.serverUploadStatus === 'MISSING_ON_SERVER' ||
+      Boolean(doc.serverUrl && confirmedMissingUrls.includes(doc.serverUrl)) ||
       (Boolean(doc.serverUrl) && fileStorageService.isServerUrlKnownMissing(doc.serverUrl) && !hasLocal);
 
     if (isMissing404) {
@@ -2725,7 +3327,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     return null;
   };
 
-  // Hiển thị cảnh báo lỗi máy chủ/404 và cảnh báo (không báo lỗi) khi AI nhận dạng tên trên giấy chứng nhận chưa khớp danh bạ
+  // Hiển thị trạng thái chờ AI phân tích (khi đã tải lên Server), cảnh báo lỗi máy chủ/404 và cảnh báo khi AI nhận dạng chưa khớp
   const renderCrewAiResultBox = (
     cm: { crewId: string; fullName: string },
     linkedDoc?: UploadedDocument
@@ -2733,28 +3335,38 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     const serverStatusBox = renderDocServerStatusBox(linkedDoc, () =>
       triggerCrewCertUpload(cm.crewId)
     );
+    const isWaitingAi =
+      isDocUploadedToServer(linkedDoc) &&
+      (Boolean(aiPendingCrewIds[cm.crewId]) ||
+        Boolean(linkedDoc?.id && aiPendingDocIds[linkedDoc.id]));
     const liveEval = getLiveCrewAiEvaluation(cm, linkedDoc);
-    const showMismatch = Boolean(liveEval && liveEval.liveStatus === 'MISMATCH');
+    const showMismatch = !isWaitingAi && Boolean(liveEval && liveEval.liveStatus === 'MISMATCH');
 
-    if (!serverStatusBox && !showMismatch) return null;
+    if (!serverStatusBox && !isWaitingAi && !showMismatch) return null;
 
     return (
       <>
         {serverStatusBox}
+        {isWaitingAi && (
+          <div className="mt-1.5 px-2.5 py-1.5 rounded-lg border bg-blue-50 border-blue-200 text-blue-800 text-[11px] flex items-center gap-1.5 font-semibold leading-snug">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-blue-600" />
+            <span>Đã tải lên Server — Chờ AI phân tích</span>
+          </div>
+        )}
         {showMismatch && liveEval && (
-          <div className="mt-1.5 px-2.5 py-2 rounded-lg border bg-amber-50 border-amber-300 text-amber-950 text-[11px] space-y-1 leading-snug">
-            <div className="flex items-start gap-1.5 font-extrabold">
+          <div className="mt-1.5 px-2.5 py-1.5 rounded-lg border bg-amber-50 border-amber-300 text-amber-950 text-[11px] space-y-1.5 leading-snug">
+            <div className="flex items-start gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600" />
-              <span>Cảnh báo AI: Tên nhận dạng trên giấy chứng nhận chưa khớp danh bạ</span>
+              <span>
+                <strong className="font-extrabold">Lệch danh bạ:</strong>{' '}
+                {liveEval.verification.extractedHolderName
+                  ? `Ảnh ghi "${liveEval.verification.extractedHolderName}" ≠ Danh bạ "${cm.fullName || '—'}"`
+                  : liveEval.liveNote}
+              </span>
             </div>
 
-            <p className="text-[11px] text-amber-900">{liveEval.liveNote}</p>
-            <p className="text-[10.5px] text-amber-800/90 italic">
-              Lưu ý: AI có thể nhận dạng chưa chính xác do chất lượng ảnh/chữ in — vui lòng tự đối chiếu bản gốc.
-            </p>
-
             {liveEval.verification.extractedHolderName && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() =>
@@ -2782,30 +3394,39 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     );
   };
 
-  // Hiển thị cảnh báo lỗi máy chủ/404 và cảnh báo (không báo lỗi) khi AI nhận dạng giấy tờ phương tiện chưa khớp tên/số ĐK tàu
+  // Hiển thị trạng thái chờ AI phân tích (khi đã tải lên Server), cảnh báo lỗi máy chủ/404 và cảnh báo khi AI nhận dạng giấy tờ phương tiện chưa khớp
   const renderVesselDocAiResultBox = (doc?: UploadedDocument) => {
     const serverStatusBox = renderDocServerStatusBox(
       doc,
       doc ? () => triggerCategoryDocUpload(doc.category) : undefined
     );
+    const isWaitingAi =
+      isDocUploadedToServer(doc) && Boolean(doc?.id && aiPendingDocIds[doc.id]);
     const ver = doc?.aiVerification;
-    const showMismatch = Boolean(ver && ver.nameMatchStatus === 'MISMATCH');
+    const showMismatch = !isWaitingAi && Boolean(ver && ver.nameMatchStatus === 'MISMATCH');
 
-    if (!serverStatusBox && !showMismatch) return null;
+    if (!serverStatusBox && !isWaitingAi && !showMismatch) return null;
 
     return (
       <>
         {serverStatusBox}
+        {isWaitingAi && (
+          <div className="mt-1.5 px-2.5 py-1.5 rounded-lg border bg-blue-50 border-blue-200 text-blue-800 text-[11px] flex items-center gap-1.5 font-semibold leading-snug">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-blue-600" />
+            <span>Đã tải lên Server — Chờ AI phân tích</span>
+          </div>
+        )}
         {showMismatch && ver && (
-          <div className="mt-1.5 px-2.5 py-2 rounded-lg border bg-amber-50 border-amber-300 text-amber-950 text-[11px] space-y-1 leading-snug">
-            <div className="flex items-start gap-1.5 font-extrabold">
+          <div className="mt-1.5 px-2.5 py-1.5 rounded-lg border bg-amber-50 border-amber-300 text-amber-950 text-[11px] leading-snug">
+            <div className="flex items-start gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600" />
-              <span>Cảnh báo AI: Thông tin nhận dạng trên giấy tờ chưa khớp phương tiện</span>
+              <span>
+                <strong className="font-extrabold">Lệch danh bạ tàu:</strong>{' '}
+                {ver.extractedVesselName || ver.extractedVesselRegNumber
+                  ? `Ảnh ghi "${ver.extractedVesselName || '—'}" (${ver.extractedVesselRegNumber || '—'}) ≠ Danh bạ "${selectedVessel?.name || '—'}" (${selectedVessel?.regNumber || '—'})`
+                  : ver.comparisonNote}
+              </span>
             </div>
-            <p className="text-[11px] text-amber-900">{ver.comparisonNote}</p>
-            <p className="text-[10.5px] text-amber-800/90 italic">
-              Lưu ý: AI có thể nhận dạng chưa chính xác — vui lòng tự đối chiếu trực tiếp với bản gốc.
-            </p>
           </div>
         )}
       </>
@@ -2819,35 +3440,27 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       selectedVesselId,
       selectedCaptainId,
       crewMembers,
-      uploadedDocuments,
+      activeUploadedDocuments,
       true
     );
     const hasReusableInsurance = reusable.some((d) => d.category === 'CIVIL_INSURANCE');
-    const preserved = uploadedDocuments.filter(
+    const preserved = activeUploadedDocuments.filter(
       (d) =>
         (d.category !== 'REGISTRATION_CERT' &&
           d.category !== 'TECH_SAFETY_CERT' &&
           !(d.category === 'CIVIL_INSURANCE' && hasReusableInsurance) &&
           d.category !== 'CREW_CERTIFICATE') ||
-        (d.category === 'CREW_CERTIFICATE' && !d.id.startsWith('DOC-CREW-'))
+        (d.category === 'CREW_CERTIFICATE' &&
+          !d.id.startsWith('DOC-CREW-') &&
+          !isDocMissingOnServer(d))
     );
-    // Nếu chưa có biên lai lệ phí chuyến này, tạo biên lai mẫu để hoàn thiện hồ sơ
-    if (!preserved.some((d) => d.category === 'FEE_RECEIPT')) {
-      preserved.push({
-        id: `DOC-FEE-${Date.now()}`,
-        category: 'FEE_RECEIPT',
-        categoryName: 'Giấy tờ / Biên lai nộp phí, lệ phí cảng vụ',
-        fileName: `BienLai_PhiBen_${selectedVessel?.regNumber || 'QNg'}_${new Date().toISOString().slice(0, 10)}.pdf`,
-        fileType: 'PDF',
-        fileSize: '620 KB',
-        uploadedAt: `${new Date().toLocaleDateString('vi-VN')} ${new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}`,
-        isRequired: true,
-        isReusable: false,
-        note: 'Biên lai điện tử số BL-2026-0982 nộp phí bến thủy',
-      });
-    }
 
-    const mergedDocs = [...reusable, ...preserved];
+    const mergedDocs = deduplicateAndCleanTripDocs(
+      [...reusable, ...preserved],
+      crewMembers,
+      crewCatalog,
+      getActiveDraftTripNumber()
+    );
     setUploadedDocuments(mergedDocs);
     void syncReusedDocsIntoCurrentTripFolder(mergedDocs, { silent: false });
     const reusedCount = crewCertChecks.filter((c) => c.canReuse).length;
@@ -2907,17 +3520,27 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
       if (prev.uploadedDocuments && prev.uploadedDocuments.length > 0) {
         manuallyRemovedVesselCatsRef.current.clear();
-        const preparedDocs: UploadedDocument[] = prev.uploadedDocuments.map((doc) => ({
-          ...doc,
-          serverUploadStatus: undefined,
-          serverUploadError: undefined,
-        }));
+        const preparedDocs: UploadedDocument[] = deduplicateAndCleanTripDocs(
+          prev.uploadedDocuments.map((doc) => ({
+            ...doc,
+            serverUploadStatus: undefined,
+            serverUploadError: undefined,
+          })),
+          copiedCrew,
+          crewCatalog,
+          targetTripNumber
+        );
         const copyResult = await dossierArchiveService.ensureTripDocumentsOwnedOnServer(
           targetTripNumber,
           preparedDocs,
           currentUser.fullName
         );
-        const dbSafeDocs = dossierArchiveService.stripInlinePreviewsForDb(copyResult.updatedDocs);
+        const dbSafeDocs = deduplicateAndCleanTripDocs(
+          dossierArchiveService.stripInlinePreviewsForDb(copyResult.updatedDocs),
+          copiedCrew,
+          crewCatalog,
+          targetTripNumber
+        );
         setUploadedDocuments(dbSafeDocs);
         copiedCount = copyResult.copiedCount + copyResult.uploadedCount;
         missingNames = copyResult.missingOnServerDocs
@@ -2987,8 +3610,12 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     }
 
     // Đồng thời copy tệp chứng chỉ thuyền viên từ chuyến trước vào thư mục hồ sơ mới trên Server
-    const prevCrewCertDocs = (prev.uploadedDocuments || []).filter(
-      (d) => d.category === 'CREW_CERTIFICATE' && (d.serverUrl || d.storageKey)
+    const prevCrewCertDocs = deduplicateAndCleanTripDocs(
+      (prev.uploadedDocuments || []).filter(
+        (d) => d.category === 'CREW_CERTIFICATE' && (d.serverUrl || d.storageKey)
+      ),
+      copiedCrew,
+      crewCatalog
     );
     if (prevCrewCertDocs.length > 0) {
       const targetTripNumber = getActiveDraftTripNumber();
@@ -3003,11 +3630,13 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       );
       const dbSafeCrewDocs = dossierArchiveService.stripInlinePreviewsForDb(copyRes.updatedDocs);
       setUploadedDocuments((prevDocs) => {
-        const copiedCrewIds = new Set(dbSafeCrewDocs.map((d) => d.crewId).filter(Boolean));
-        const kept = prevDocs.filter(
-          (d) => !(d.category === 'CREW_CERTIFICATE' && d.crewId && copiedCrewIds.has(d.crewId))
+        const keptNonCrew = prevDocs.filter((d) => d.category !== 'CREW_CERTIFICATE');
+        return deduplicateAndCleanTripDocs(
+          [...keptNonCrew, ...dbSafeCrewDocs],
+          copiedCrew,
+          crewCatalog,
+          targetTripNumber
         );
-        return [...kept, ...dbSafeCrewDocs];
       });
       if (copyRes.copiedCount + copyRes.uploadedCount > 0) {
         showToast(
@@ -3042,12 +3671,12 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         id: existingTrip?.id || stableNewTripIdRef.current,
         tripNumber: existingTrip?.tripNumber || stableNewTripNumberRef.current,
         rulesCheckResults: evaluation.results,
-        uploadedDocuments,
-        feeTransactionCode: feeTransactionCode.trim() || undefined,
+        uploadedDocuments: activeUploadedDocuments,
+        feeTransactionCode: hasFeeReceiptImage && feeTransactionCode.trim() ? feeTransactionCode.trim() : undefined,
       } as TripRecord,
       currentUser
     );
-    syncTripCrewAndCertificatesToSystem(crewMembers, selectedVesselId, uploadedDocuments, currentUser);
+    syncTripCrewAndCertificatesToSystem(crewMembers, selectedVesselId, activeUploadedDocuments, currentUser);
     const nowTime = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
     if (showToastMsg && saved) {
@@ -3126,12 +3755,15 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       // Bảo đảm toàn bộ tệp mới tải lên và tệp dùng lại đều đã lưu/sao chép vào đúng thư mục máy chủ của hồ sơ hiện tại
       const serverSyncCheck = await dossierArchiveService.ensureTripDocumentsOwnedOnServer(
         targetTripNumber,
-        uploadedDocuments,
+        activeUploadedDocuments,
         currentUser.fullName
       );
       // Cơ sở dữ liệu chỉ lưu đường dẫn trên Server (loại bỏ dữ liệu ảnh base64 nội tuyến)
-      const finalDocuments = dossierArchiveService.stripInlinePreviewsForDb(
-        serverSyncCheck.updatedDocs
+      const finalDocuments = deduplicateAndCleanTripDocs(
+        dossierArchiveService.stripInlinePreviewsForDb(serverSyncCheck.updatedDocs),
+        crewMembers,
+        crewCatalog,
+        targetTripNumber
       );
       setUploadedDocuments(finalDocuments);
 
@@ -3171,7 +3803,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           id: existingTrip?.id || stableNewTripIdRef.current,
           tripNumber: targetTripNumber,
           uploadedDocuments: finalDocuments,
-          feeTransactionCode: feeTransactionCode.trim() || undefined,
+          feeTransactionCode:
+            finalDocuments.some((d) => d.category === 'FEE_RECEIPT' && hasRealUploadedFile(d)) &&
+            feeTransactionCode.trim()
+              ? feeTransactionCode.trim()
+              : undefined,
         } as TripRecord,
         currentUser
       );
@@ -3287,7 +3923,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   }
 
   return (
-    <div className="w-full mx-auto space-y-5 pb-16 font-sans transition-all duration-300">
+    <div
+      className={`w-full mx-auto ${
+        isCaptain ? 'space-y-2.5 sm:space-y-3 pb-8' : 'space-y-5 pb-16'
+      } font-sans transition-all duration-300`}
+    >
       {/* TOAST PHẢN HỒI KHÔNG CHẶN TRÌNH DUYỆT */}
       {toastBanner && (
         <div
@@ -3318,10 +3958,14 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
       {/* CẢNH BÁO HỒ SƠ BỊ TRẢ LẠI (NẾU CÓ) */}
       {isRejected && existingTrip && (
-        <div className="p-4 bg-red-600 text-white rounded-2xl shadow-md flex items-start gap-3 animate-in fade-in">
-          <AlertCircle className="w-6 h-6 text-white shrink-0 mt-0.5" />
+        <div
+          className={`${
+            isCaptain ? 'p-3 rounded-xl gap-2' : 'p-4 rounded-2xl gap-3'
+          } bg-red-600 text-white shadow-md flex items-start animate-in fade-in`}
+        >
+          <AlertCircle className={`${isCaptain ? 'w-5 h-5' : 'w-6 h-6'} text-white shrink-0 mt-0.5`} />
           <div className="flex-1 space-y-1">
-            <h3 className="text-sm font-black uppercase tracking-wide">
+            <h3 className={`${isCaptain ? 'text-xs sm:text-sm' : 'text-sm'} font-black uppercase tracking-wide`}>
               HỒ SƠ BỊ TRẢ LẠI TỪ {getRejectedOriginLabel(existingTrip).toUpperCase()}
               {existingTrip.lastReturnInfo?.nguoiTraTen ||
               existingTrip.lastReturnInfo?.traBoiName ||
@@ -3358,35 +4002,53 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       )}
 
       {/* THANH TIẾN ĐỘ 6 BƯỚC (STEPPER 6 BƯỚC) */}
-      <div className="bg-white/95 rounded-[20px] sm:rounded-[24px] border border-[#dce8f7] shadow-[0_12px_32px_-12px_rgba(10,60,130,0.12)] p-4 sm:p-5">
-        <div className="flex items-center justify-between mb-3 text-sm gap-2 flex-wrap">
-          <div className="flex items-center gap-2">
-            <span className="font-black text-[#07244d] text-base sm:text-lg">
+      <div
+        className={
+          isCaptain
+            ? 'bg-white/95 rounded-2xl border border-[#dce8f7] shadow-[0_8px_24px_-12px_rgba(10,60,130,0.12)] p-2.5 sm:p-3'
+            : 'bg-white/95 rounded-[20px] sm:rounded-[24px] border border-[#dce8f7] shadow-[0_12px_32px_-12px_rgba(10,60,130,0.12)] p-4 sm:p-5'
+        }
+      >
+        <div
+          className={`flex items-center justify-between ${
+            isCaptain ? 'mb-2 text-xs' : 'mb-3 text-sm'
+          } gap-2 flex-wrap`}
+        >
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <span className={`font-black text-[#07244d] ${isCaptain ? 'text-xs sm:text-sm' : 'text-base sm:text-lg'} shrink-0`}>
               BƯỚC {currentStep}/6:
             </span>
-            <span className="font-extrabold text-[#0d62e8] text-sm sm:text-base hidden sm:inline">
+            <span
+              className={`font-extrabold text-[#0d62e8] ${
+                isCaptain ? 'text-xs sm:text-sm truncate' : 'text-sm sm:text-base hidden sm:inline'
+              }`}
+            >
               {currentStep === 1 && 'Thông tin chung (Bản khai chung)'}
               {currentStep === 2 && 'Thuyền viên trực ca (Danh sách thuyền viên)'}
               {currentStep === 3 && 'Danh sách hành khách vận tải'}
-              {currentStep === 4 && 'Hàng hóa, mớn nước & ghi chú'}
+              {currentStep === 4 && 'Hàng hóa, áo phao & ghi chú'}
               {currentStep === 5 && 'Tải lên giấy tờ đính kèm'}
-              {currentStep === 6 && 'Danh sách kết quả kiểm tra tàu, thuyền viên, hàng hóa & giấy tờ'}
+              {currentStep === 6 && 'Kiểm tra tàu, thuyền viên, hàng hóa & giấy tờ'}
             </span>
           </div>
           <div className="flex items-center gap-2">
-            <span className="sm:hidden text-xs font-bold text-[#0d62e8]">
-              {currentStep === 1 && 'Thông tin chung'}
-              {currentStep === 2 && 'Thuyền viên'}
-              {currentStep === 3 && 'Hành khách'}
-              {currentStep === 4 && 'Hàng hóa'}
-              {currentStep === 5 && 'Giấy tờ'}
-              {currentStep === 6 && 'Nộp hồ sơ'}
-            </span>
+            {!isCaptain && (
+              <span className="sm:hidden text-xs font-bold text-[#0d62e8]">
+                {currentStep === 1 && 'Thông tin chung'}
+                {currentStep === 2 && 'Thuyền viên'}
+                {currentStep === 3 && 'Hành khách'}
+                {currentStep === 4 && 'Hàng hóa'}
+                {currentStep === 5 && 'Giấy tờ'}
+                {currentStep === 6 && 'Nộp hồ sơ'}
+              </span>
+            )}
             {canDeleteExistingDraft && existingTrip && (
               <button
                 type="button"
                 onClick={() => setShowDeleteDraftModal(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-extrabold transition cursor-pointer whitespace-nowrap"
+                className={`inline-flex items-center gap-1 ${
+                  isCaptain ? 'px-2.5 py-1 text-[11px]' : 'px-3 py-1.5 text-xs'
+                } rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-extrabold transition cursor-pointer whitespace-nowrap`}
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Xóa hồ sơ nháp</span>
@@ -3396,68 +4058,165 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         </div>
 
         {/* Thanh Stepper 6 bước */}
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 sm:gap-2.5">
+        <div
+          className={`grid ${
+            isCaptain ? 'grid-cols-6 gap-1 sm:gap-1.5' : 'grid-cols-3 sm:grid-cols-6 gap-2 sm:gap-2.5'
+          }`}
+        >
           {[
-            { step: 1, label: '1. Thông tin chung', icon: Ship },
-            { step: 2, label: '2. Thuyền viên', icon: Users },
-            { step: 3, label: '3. Hành khách', icon: UserCheck },
-            { step: 4, label: '4. Hàng hóa', icon: Package },
-            { step: 5, label: '5. Giấy tờ', icon: Paperclip },
-            { step: 6, label: '6. Nộp hồ sơ', icon: ShieldCheck },
+            { step: 1, label: '1. Thông tin chung', shortLabel: 'Chung', icon: Ship },
+            { step: 2, label: '2. Thuyền viên', shortLabel: 'Thuyền viên', icon: Users },
+            { step: 3, label: '3. Hành khách', shortLabel: 'Khách', icon: UserCheck },
+            { step: 4, label: '4. Hàng hóa', shortLabel: 'Hàng hóa', icon: Package },
+            { step: 5, label: '5. Giấy tờ', shortLabel: 'Giấy tờ', icon: Paperclip },
+            { step: 6, label: '6. Nộp hồ sơ', shortLabel: 'Nộp HS', icon: ShieldCheck },
           ].map((item) => {
             const Icon = item.icon;
             const isDone = item.step < currentStep;
             const isCurrent = item.step === currentStep;
+            const stepMissingCount = isCaptain
+              ? item.step === 2
+                ? missingServerDocsInfo.crewMissingItems.length
+                : item.step === 5
+                ? missingServerDocsInfo.allMissingItems.length
+                : 0
+              : 0;
+            const hasStepMissingError = stepMissingCount > 0;
             return (
               <button
                 key={item.step}
                 onClick={() => handleStepChange(item.step)}
-                className={`py-2.5 sm:py-3 px-1.5 sm:px-2 rounded-2xl text-center flex flex-col items-center justify-center gap-1 transition cursor-pointer select-none ${
+                title={
+                  hasStepMissingError
+                    ? `Có ${stepMissingCount} giấy tờ lỗi: ${FILE_NOT_FOUND_ON_SERVER_MESSAGE}`
+                    : undefined
+                }
+                className={`relative ${
+                  isCaptain
+                    ? 'py-1.5 px-1 sm:px-1.5 rounded-xl gap-0.5'
+                    : 'py-2.5 sm:py-3 px-1.5 sm:px-2 rounded-2xl gap-1'
+                } text-center flex flex-col items-center justify-center transition cursor-pointer select-none min-w-0 ${
                   isCurrent
-                    ? 'bg-[#0d62e8] text-white font-black shadow-md ring-2 ring-blue-300'
+                    ? hasStepMissingError
+                      ? 'bg-red-600 text-white font-black shadow-sm ring-2 ring-red-300'
+                      : 'bg-[#0d62e8] text-white font-black shadow-sm ring-2 ring-blue-300'
+                    : hasStepMissingError
+                    ? 'bg-red-50 text-red-800 hover:bg-red-100 font-extrabold border border-red-300'
                     : isDone
                     ? 'bg-[#daf5e7] text-[#0c7a45] hover:bg-emerald-100 font-bold border border-[#a9e4c5]'
                     : 'bg-[#f4f8ff] text-[#07244d] hover:bg-[#edf4fe] font-semibold border border-[#dce8f7]'
                 }`}
               >
-                <div className="flex items-center gap-1.5">
-                  <Icon className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-                  <span className="text-xs sm:text-sm font-black">{item.step}</span>
+                {hasStepMissingError && (
+                  <span
+                    className={`absolute -top-1.5 -right-1 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full text-[9px] font-black leading-none shadow-xs ${
+                      isCurrent ? 'bg-amber-300 text-red-950' : 'bg-red-600 text-white'
+                    }`}
+                  >
+                    {stepMissingCount}
+                  </span>
+                )}
+                <div className="flex items-center gap-1">
+                  <Icon className={isCaptain ? 'w-3.5 h-3.5 shrink-0' : 'w-4 h-4 sm:w-5 sm:h-5 shrink-0'} />
+                  <span className={isCaptain ? 'text-[11px] sm:text-xs font-black' : 'text-xs sm:text-sm font-black'}>
+                    {item.step}
+                  </span>
                 </div>
-                <span className="text-[11px] sm:text-xs truncate max-w-full font-bold">
-                  {item.label}
+                <span
+                  className={`${
+                    isCaptain ? 'text-[10px] sm:text-[11px]' : 'text-[11px] sm:text-xs'
+                  } truncate max-w-full font-bold leading-tight`}
+                >
+                  {isCaptain ? (
+                    <>
+                      <span className="sm:hidden">{item.shortLabel}</span>
+                      <span className="hidden sm:inline">{item.label}</span>
+                    </>
+                  ) : (
+                    item.label
+                  )}
                 </span>
               </button>
             );
           })}
         </div>
+
+        {/* Cảnh báo nhanh cho chủ tàu khi hồ sơ có tệp không còn trên máy chủ ở Bước 2 / Bước 5 */}
+        {isCaptain &&
+          missingServerDocsInfo.hasStep5Missing &&
+          currentStep !== 2 &&
+          currentStep !== 5 && (
+            <div className="mt-2 px-2.5 py-2 rounded-xl bg-red-50 border border-red-300 text-red-900 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-start sm:items-center gap-1.5 min-w-0 flex-1">
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5 sm:mt-0" />
+                <span className="font-bold leading-snug">
+                  Hồ sơ có <strong>{missingServerDocsInfo.allMissingItems.length} giấy tờ</strong> lỗi{' '}
+                  <strong className="underline">{FILE_NOT_FOUND_ON_SERVER_MESSAGE}</strong>.
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {missingServerDocsInfo.hasStep2Missing && (
+                  <button
+                    type="button"
+                    onClick={() => handleStepChange(2)}
+                    className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-extrabold text-[11px] cursor-pointer transition whitespace-nowrap"
+                  >
+                    Bổ sung Bước 2 ({missingServerDocsInfo.crewMissingItems.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleStepChange(5)}
+                  className="px-2.5 py-1 rounded-lg bg-white hover:bg-red-100 text-red-800 border border-red-300 font-extrabold text-[11px] cursor-pointer transition whitespace-nowrap"
+                >
+                  Bổ sung Bước 5 ({missingServerDocsInfo.allMissingItems.length})
+                </button>
+              </div>
+            </div>
+          )}
       </div>
 
       {/* ======================================================== */}
       {/* KHUNG FORM CÁC BƯỚC & FOOTER CHUYỂN BƯỚC THỐNG NHẤT */}
       {/* ======================================================== */}
-      <div className="bg-white/95 rounded-[20px] sm:rounded-[24px] border border-[#dce8f7] shadow-[0_12px_32px_-12px_rgba(10,60,130,0.12)] overflow-hidden">
+      <div
+        className={`bg-white/95 ${
+          isCaptain ? 'rounded-2xl' : 'rounded-[20px] sm:rounded-[24px]'
+        } border border-[#dce8f7] shadow-[0_12px_32px_-12px_rgba(10,60,130,0.12)] overflow-hidden`}
+      >
         {/* NỘI DUNG TỪNG BƯỚC */}
-        <div className="p-5 sm:p-7">
+        <div className={isCaptain ? 'p-3 sm:p-4' : 'p-5 sm:p-7'}>
           {/* BƯỚC 1: THÔNG TIN CHUNG (DẠNG DANH SÁCH MÀU NỀN CHẴN LẺ) */}
           {currentStep === 1 && (
-            <div className="space-y-5">
-              <div className="border-b border-slate-200 pb-3 flex items-center justify-between flex-wrap gap-2">
+            <div className={isCaptain ? 'space-y-3' : 'space-y-5'}>
+              <div
+                className={`border-b border-slate-200 ${
+                  isCaptain ? 'pb-2' : 'pb-3'
+                } flex items-center justify-between flex-wrap gap-2`}
+              >
                 <div>
-                  <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                    <Ship className="w-5 h-5 text-blue-600 shrink-0" />
+                  <h2
+                    className={`${
+                      isCaptain ? 'text-sm sm:text-base' : 'text-base'
+                    } font-extrabold text-slate-900 flex items-center gap-1.5`}
+                  >
+                    <Ship className={`${isCaptain ? 'w-4 h-4' : 'w-5 h-5'} text-blue-600 shrink-0`} />
                     Bước 1: Thông tin chung
                   </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Kê khai thông tin chuyến đi, phương tiện VR-SB, tuyến hành trình và thời gian rời bến
-                  </p>
+                  {!isCaptain && (
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Kê khai thông tin chuyến đi, phương tiện VR-SB, tuyến hành trình và thời gian rời bến
+                    </p>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
                   <button
                     type="button"
                     onClick={handleCopyFromPreviousTrip}
-                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-semibold inline-flex items-center gap-1.5 border border-slate-200 cursor-pointer text-xs whitespace-nowrap shrink-0"
+                    className={`${
+                      isCaptain ? 'px-2.5 py-1 text-[11px] rounded-lg' : 'px-3 py-1.5 text-xs rounded-xl'
+                    } bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold inline-flex items-center gap-1.5 border border-slate-200 cursor-pointer whitespace-nowrap shrink-0`}
                     title="Sao chép toàn bộ thông tin từ chuyến trước của tàu này"
                   >
                     <Copy className="w-3.5 h-3.5 text-blue-600" />
@@ -3465,11 +4224,13 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                   </button>
 
                   {/* Chọn Đến hoặc Rời */}
-                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200 shrink-0">
+                  <div className="flex items-center gap-1 p-0.5 sm:p-1 bg-slate-100 rounded-lg sm:rounded-xl border border-slate-200 shrink-0">
                     <button
                       type="button"
                       onClick={() => setMovementType('DEPARTURE')}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                      className={`${
+                        isCaptain ? 'px-2.5 py-1 text-[11px]' : 'px-3 py-1 text-xs'
+                      } rounded-md sm:rounded-lg font-bold transition cursor-pointer whitespace-nowrap ${
                         movementType === 'DEPARTURE' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -3478,7 +4239,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                     <button
                       type="button"
                       onClick={() => setMovementType('ARRIVAL')}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                      className={`${
+                        isCaptain ? 'px-2.5 py-1 text-[11px]' : 'px-3 py-1 text-xs'
+                      } rounded-md sm:rounded-lg font-bold transition cursor-pointer whitespace-nowrap ${
                         movementType === 'ARRIVAL' ? 'bg-blue-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -3488,7 +4251,312 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 </div>
               </div>
 
-              {/* Bảng danh sách thông tin chung với màu nền chẵn / lẻ */}
+              {isCaptain ? (
+                /* Giao diện lưới 2 cột gọn gàng tiết kiệm chiều cao & chiều rộng cho Chủ tàu */
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 text-xs">
+                  {/* Khối 1: Phương tiện VR-SB */}
+                  <div className="p-2.5 sm:p-3 bg-[#f4f8ff] rounded-xl border border-[#cfe0f5] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-extrabold text-[#07244d] text-xs">1. Phương tiện VR-SB (*)</span>
+                      {selectedVessel && (
+                        <span className="text-[10.5px] font-bold text-blue-800 bg-white px-2 py-0.5 rounded border border-blue-200 tabular-nums">
+                          {selectedVessel.maxPassengers} khách · {selectedVessel.maxCargoTons}T
+                        </span>
+                      )}
+                    </div>
+
+                    {selectableVessels.length === 0 ? (
+                      <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-lg space-y-1.5">
+                        <p className="text-xs font-bold text-amber-900">Chưa có phương tiện nào trong danh mục.</p>
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('vessels')}
+                          className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold rounded-lg transition cursor-pointer"
+                        >
+                          Mở Danh mục Phương tiện
+                        </button>
+                      </div>
+                    ) : selectableVessels.length <= 1 ? (
+                      <div className="px-2.5 py-1.5 bg-white border border-blue-200 rounded-lg flex items-center justify-between gap-2">
+                        <span className="text-xs sm:text-sm font-black text-slate-900 truncate">
+                          {selectedVessel?.name} ({selectedVessel?.regNumber})
+                        </span>
+                        <span className="text-[10px] font-bold text-blue-700 shrink-0">Tàu phụ trách</span>
+                      </div>
+                    ) : (
+                      <select
+                        value={selectedVesselId}
+                        onChange={(e) => setSelectedVesselId(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-xs font-extrabold text-slate-900 border border-slate-300 rounded-lg bg-white focus:border-blue-600"
+                      >
+                        {selectableVessels.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.name} ({v.regNumber}) · {v.maxPassengers} khách · {v.maxCargoTons}T
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {selectedVessel && (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-600 tabular-nums">
+                        <span>
+                          Hô hiệu: <strong className="font-mono text-slate-800">{selectedVessel.callSign || selectedVessel.regNumber}</strong>
+                        </span>
+                        <span>
+                          Hạn ĐK:{' '}
+                          <strong className={selectedVessel.registryExpireDate < todayIso ? 'text-red-600' : 'text-slate-800'}>
+                            {selectedVessel.registryExpireDate}
+                          </strong>
+                        </span>
+                        <span>
+                          Dung tích: <strong className="text-slate-800">{selectedVessel.grossTonnage || 6}GT / {selectedVessel.netTonnage || 3}NT</strong>
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Khối 2: Tuyến hành trình & Số chuyến */}
+                  <div className="p-2.5 sm:p-3 bg-white rounded-xl border border-slate-200 space-y-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                      <div className="sm:col-span-9">
+                        <label className="block font-extrabold text-[#07244d] text-xs mb-1">
+                          2. Tuyến hành trình (*)
+                        </label>
+                        <select
+                          value={selectedRouteId}
+                          onChange={(e) => {
+                            setSelectedRouteId(e.target.value);
+                            const r = routes.find((item) => item.id === e.target.value);
+                            if (r) {
+                              setDeparturePortId(r.fromPortId);
+                              setArrivalPortId(r.toPortId);
+                            }
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs font-bold border border-slate-300 rounded-lg bg-white"
+                        >
+                          {routes.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name} ({r.distanceNauticalMiles} HL ~ {r.normalDurationMinutes}p)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="block font-extrabold text-[#07244d] text-xs mb-1">
+                          Chuyến/ngày (*)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={20}
+                          value={tripSeqOfDay}
+                          onChange={(e) => setTripSeqOfDay(Math.max(1, parseInt(e.target.value) || 1))}
+                          className="w-full px-2.5 py-1.5 text-xs font-bold border border-slate-300 rounded-lg bg-white tabular-nums"
+                        />
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-600 truncate">
+                      Cảng đi: <strong className="text-slate-900">{ports.find((p) => p.id === departurePortId)?.name || 'Bến Lý Sơn'}</strong>
+                      {' → '}
+                      Cảng đích: <strong className="text-slate-900">{ports.find((p) => p.id === arrivalPortId)?.name || 'Bến Đảo Bé'}</strong>
+                    </p>
+                  </div>
+
+                  {/* Khối 3: Thời gian dự kiến rời bến */}
+                  <div
+                    className={`p-2.5 sm:p-3 rounded-xl border space-y-2 ${
+                      departureValidation.isTooSoon
+                        ? 'bg-rose-50 border-rose-300'
+                        : 'bg-[#f4f8ff] border-[#cfe0f5]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-extrabold text-[#07244d] text-xs">
+                        3. Thời gian dự kiến rời bến (*)
+                      </span>
+                      {departureValidation.isTooSoon ? (
+                        <span className="text-[10.5px] font-extrabold text-rose-700 inline-flex items-center gap-1">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>Cần ≥ hiện tại + 30p</span>
+                        </span>
+                      ) : (
+                        <span className="text-[10.5px] font-bold text-emerald-700 inline-flex items-center gap-1 tabular-nums">
+                          <Check className="w-3.5 h-3.5 shrink-0" />
+                          <span>{departureHour}:{departureMinute} · {formatDate(departureDate)}</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-12 gap-1.5">
+                      <div className="col-span-6 sm:col-span-6">
+                        <input
+                          type="date"
+                          aria-label="Ngày rời bến"
+                          value={departureDate}
+                          onChange={(e) => setDepartureDate(e.target.value)}
+                          className={`w-full px-2 py-1.5 text-xs font-bold border rounded-lg bg-white tabular-nums ${
+                            departureValidation.isTooSoon
+                              ? 'border-rose-400 focus:ring-rose-500'
+                              : 'border-slate-300 focus:ring-blue-500'
+                          }`}
+                        />
+                      </div>
+                      <div className="col-span-3">
+                        <select
+                          aria-label="Giờ rời bến"
+                          value={departureHour}
+                          onChange={(e) => setDepartureHour(e.target.value)}
+                          className={`w-full px-2 py-1.5 text-xs font-bold border rounded-lg bg-white tabular-nums ${
+                            departureValidation.isTooSoon
+                              ? 'border-rose-400 focus:ring-rose-500'
+                              : 'border-slate-300 focus:ring-blue-500'
+                          }`}
+                        >
+                          {Array.from({ length: 24 }).map((_, i) => {
+                            const h = String(i).padStart(2, '0');
+                            return <option key={h} value={h}>{h}h</option>;
+                          })}
+                        </select>
+                      </div>
+                      <div className="col-span-3">
+                        <select
+                          aria-label="Phút rời bến"
+                          value={departureMinute}
+                          onChange={(e) => setDepartureMinute(e.target.value)}
+                          className={`w-full px-2 py-1.5 text-xs font-bold border rounded-lg bg-white tabular-nums ${
+                            departureValidation.isTooSoon
+                              ? 'border-rose-400 focus:ring-rose-500'
+                              : 'border-slate-300 focus:ring-blue-500'
+                          }`}
+                        >
+                          {['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'].map((m) => (
+                            <option key={m} value={m}>{m}p</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {departureValidation.isTooSoon && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[10.5px] text-rose-800">
+                          Sớm nhất từ: <strong>{departureValidation.minTimeString}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleSetQuickValidTime}
+                          className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>Đặt +45 phút</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Khối 4: Người làm thủ tục, Cầu bến & Mớn nước */}
+                  <div className="p-2.5 sm:p-3 bg-white rounded-xl border border-slate-200 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-xs text-slate-700 truncate">
+                        <strong className="text-[#07244d]">4. Người khai:</strong>{' '}
+                        <strong className="text-blue-950">{declarantName || currentUser.fullName}</strong>
+                        {(declarantPhone || currentUser.phone) && (
+                          <span className="font-mono text-[11px] text-slate-600"> · {declarantPhone || currentUser.phone}</span>
+                        )}
+                      </span>
+                      <label className="inline-flex items-center gap-1 cursor-pointer text-[11px] font-bold text-blue-700 hover:text-blue-900 shrink-0">
+                        <input
+                          type="checkbox"
+                          checked={declaredByStaff}
+                          onChange={(e) => setDeclaredByStaff(e.target.checked)}
+                          className="rounded text-blue-600 focus:ring-blue-500 w-3.5 h-3.5"
+                        />
+                        <span>BQL khai thay</span>
+                      </label>
+                    </div>
+
+                    {declaredByStaff && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1.5 border-t border-slate-200">
+                        <input
+                          type="text"
+                          value={declarantName}
+                          onChange={(e) => setDeclarantName(e.target.value)}
+                          placeholder="Họ tên cán bộ"
+                          className="w-full px-2 py-1 text-xs font-bold border border-slate-300 rounded-lg bg-white"
+                        />
+                        <input
+                          type="text"
+                          value={declarantPhone}
+                          onChange={(e) => setDeclarantPhone(e.target.value)}
+                          placeholder="SĐT cán bộ"
+                          className="w-full px-2 py-1 text-xs font-semibold border border-slate-300 rounded-lg bg-white font-mono"
+                        />
+                        <input
+                          type="text"
+                          value={staffReason}
+                          onChange={(e) => setStaffReason(e.target.value)}
+                          placeholder="Lý do khai thay..."
+                          className="w-full px-2 py-1 text-xs border border-amber-300 rounded-lg bg-amber-50 text-slate-800"
+                        />
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-12 gap-1.5 pt-1 border-t border-slate-100">
+                      <div className="col-span-6">
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Vị trí cầu bến</label>
+                        <input
+                          type="text"
+                          value={berthLocation}
+                          onChange={(e) => setBerthLocation(e.target.value)}
+                          placeholder="VD: Cầu số 1..."
+                          className="w-full px-2 py-1 text-xs border border-slate-300 rounded-lg bg-white"
+                        />
+                      </div>
+                      <div className="col-span-3">
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Mớn mũi (m)</label>
+                        <input
+                          type="number"
+                          step="0.05"
+                          value={draftForward}
+                          onChange={(e) => setDraftForward(parseFloat(e.target.value) || 0.6)}
+                          className="w-full px-2 py-1 text-xs font-bold border border-slate-300 rounded-lg bg-white tabular-nums"
+                        />
+                      </div>
+                      <div className="col-span-3">
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Mớn lái (m)</label>
+                        <input
+                          type="number"
+                          step="0.05"
+                          value={draftAft}
+                          onChange={(e) => setDraftAft(parseFloat(e.target.value) || 0.9)}
+                          className="w-full px-2 py-1 text-xs font-bold border border-slate-300 rounded-lg bg-white tabular-nums"
+                        />
+                      </div>
+                    </div>
+
+                    {!showImoInput ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowImoInput(true)}
+                        className="text-[10.5px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                      >
+                        + Nhập số IMO (nếu có)
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10.5px] font-semibold text-slate-600 shrink-0">Số IMO:</span>
+                        <input
+                          type="text"
+                          value={imoNumber}
+                          onChange={(e) => setImoNumber(e.target.value)}
+                          placeholder="VD: 9876543"
+                          className="flex-1 px-2 py-1 text-xs border border-slate-300 rounded-lg bg-white font-mono"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+              /* Bảng danh sách thông tin chung với màu nền chẵn / lẻ */
               <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
                 <div className="md:overflow-x-auto">
                   <table className="w-full md:min-w-[760px] text-left text-xs border-collapse block md:table">
@@ -3931,6 +4999,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                   </table>
                 </div>
               </div>
+              )}
             </div>
           )}
 
@@ -3940,29 +5009,43 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         const missingCrewCertCount = missingOrExpiredCrewCerts.length;
 
         return (
-        <div className="space-y-5">
+        <div className={isCaptain ? 'space-y-2.5' : 'space-y-5'}>
           {/* Tiêu đề & Thao tác nhanh */}
-          <div className="border-b border-slate-200 pb-3 flex items-center justify-between flex-wrap gap-2">
+          <div
+            className={`border-b border-slate-200 ${
+              isCaptain ? 'pb-2' : 'pb-3'
+            } flex items-center justify-between flex-wrap gap-2`}
+          >
             <div>
-              <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                <Users className="w-5 h-5 text-blue-600 shrink-0" />
+              <h2
+                className={`${
+                  isCaptain ? 'text-sm sm:text-base' : 'text-base'
+                } font-extrabold text-slate-900 flex items-center gap-1.5`}
+              >
+                <Users className={`${isCaptain ? 'w-4 h-4' : 'w-5 h-5'} text-blue-600 shrink-0`} />
                 Bước 2: Danh sách thuyền viên trực ca
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+              <p className={`${isCaptain ? 'text-[11px]' : 'text-xs'} text-slate-500 mt-0.5 tabular-nums`}>
                 Định biên tối thiểu <strong className="text-slate-800">{selectedVessel?.minCrew || 3} người</strong>
-                <span className="mx-1.5" aria-hidden="true">·</span>
-                <span>Chứng chỉ đã lưu còn hiệu lực được tự động đọc lại</span>
+                {!isCaptain && (
+                  <>
+                    <span className="mx-1.5" aria-hidden="true">·</span>
+                    <span>Chứng chỉ đã lưu còn hiệu lực được tự động đọc lại</span>
+                  </>
+                )}
               </p>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <button
                 type="button"
                 onClick={handleCopyCrewFromPrevious}
-                className="px-3 py-1.5 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-xl inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                className={`${
+                  isCaptain ? 'px-2.5 py-1 text-[11px] rounded-lg' : 'px-3 py-1.5 text-xs rounded-xl'
+                } font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0`}
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>Lấy đội ngũ chuyến trước</span>
+                <span>{isCaptain ? 'Đội ngũ chuyến trước' : 'Lấy đội ngũ chuyến trước'}</span>
               </button>
 
               <button
@@ -3984,7 +5067,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                     },
                   ]);
                 }}
-                className="px-3 py-1.5 text-xs font-bold bg-[#072b61] hover:bg-[#0c4a9c] text-white rounded-xl inline-flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                className={`${
+                  isCaptain ? 'px-2.5 py-1 text-[11px] rounded-lg' : 'px-3 py-1.5 text-xs rounded-xl'
+                } font-bold bg-[#072b61] hover:bg-[#0c4a9c] text-white inline-flex items-center gap-1 transition cursor-pointer whitespace-nowrap shrink-0`}
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Thêm thuyền viên</span>
@@ -3992,19 +5077,77 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             </div>
           </div>
 
+          {/* Thông báo lỗi trực tiếp tại Bước 2 cho tài khoản chủ tàu nếu có chứng chỉ không còn trên máy chủ */}
+          {isCaptain && missingServerDocsInfo.hasStep2Missing && (
+            <div className="p-2.5 sm:p-3 rounded-xl bg-red-50 border border-red-300 text-red-950 space-y-2 text-xs">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1">
+                  <p className="font-extrabold text-red-900">
+                    Lỗi tệp chứng chỉ ({missingServerDocsInfo.crewMissingItems.length} thuyền viên):{' '}
+                    {FILE_NOT_FOUND_ON_SERVER_MESSAGE}
+                  </p>
+                  <p className="text-[11px] text-red-800 mt-0.5 leading-snug">
+                    Vui lòng bấm <strong>Tải lại ngay</strong> bên dưới (hoặc ở từng thẻ thuyền viên) để bổ sung ảnh/PDF chứng chỉ chuyên môn hợp lệ.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-col gap-1.5 pl-0 sm:pl-6">
+                {missingServerDocsInfo.crewMissingItems.map((item) => {
+                  const isUploadingItem = Boolean(item.crewId && uploadingCrewCertId === item.crewId);
+                  return (
+                    <div
+                      key={item.key}
+                      className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-red-200"
+                    >
+                      <div className="min-w-0 flex-1 text-[11px] leading-snug">
+                        <span className="font-extrabold text-slate-900">
+                          {item.positionTitle} — {item.fullName}
+                        </span>
+                        <span className="mx-1.5 text-slate-400">·</span>
+                        <span className="font-mono text-red-700 break-all">{item.fileName}</span>
+                      </div>
+                      {item.crewId && (
+                        <button
+                          type="button"
+                          disabled={isUploadingItem}
+                          onClick={() => triggerCrewCertUpload(item.crewId)}
+                          className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer transition disabled:opacity-60 whitespace-nowrap shrink-0"
+                        >
+                          {isUploadingItem ? (
+                            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                          ) : (
+                            <Upload className="w-3 h-3 shrink-0" />
+                          )}
+                          <span>{isUploadingItem ? 'Đang tải...' : 'Tải lại ngay'}</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Thanh chọn Thuyền trưởng chỉ huy trực ca (cho phép điều động đa tàu, chặn trùng khung ngày/giờ xuất bến) */}
-          <div className="p-3.5 bg-blue-50/70 rounded-2xl border border-blue-200 space-y-2.5 text-xs">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div
+            className={`${
+              isCaptain ? 'p-2.5 rounded-xl space-y-1.5' : 'p-3.5 rounded-2xl space-y-2.5'
+            } bg-blue-50/70 border border-blue-200 text-xs`}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="font-extrabold text-slate-900">
                   Thuyền trưởng chỉ huy trực ca (*)
                 </p>
-                <p className="text-[11px] text-blue-800 font-medium mt-0.5">
-                  Thuyền trưởng có thể đi nhiều tàu, chỉ chặn nếu trùng khoảng ngày, giờ xuất bến/hành trình
-                </p>
+                {!isCaptain && (
+                  <p className="text-[11px] text-blue-800 font-medium mt-0.5">
+                    Thuyền trưởng có thể đi nhiều tàu, chỉ chặn nếu trùng khoảng ngày, giờ xuất bến/hành trình
+                  </p>
+                )}
                 {currentScheduleWindow && (
                   <p className="text-[11px] text-slate-600 font-semibold mt-0.5 tabular-nums">
-                    Khung giờ chuyến này: <strong className="text-blue-900">{currentScheduleWindow.windowLabel}</strong>
+                    Khung giờ chuyến: <strong className="text-blue-900">{currentScheduleWindow.windowLabel}</strong>
                   </p>
                 )}
               </div>
@@ -4111,359 +5254,695 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           </div>
 
           {/* Thanh tóm tắt tình trạng chứng chỉ thuyền viên */}
-          <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 text-xs tabular-nums">
-            <div className="flex items-start sm:items-center gap-2 text-slate-700 min-w-0">
-              <FileCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5 sm:mt-0" />
-              <span className="leading-relaxed">
-                Đội ngũ trực ca: <strong className="text-slate-900">{crewMembers.length} người</strong>
+          <div
+            className={`${
+              isCaptain ? 'px-2.5 py-1.5' : 'px-3.5 py-2.5'
+            } rounded-xl border flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-1.5 text-xs tabular-nums ${
+              isCaptain && missingServerDocsInfo.hasStep2Missing
+                ? 'bg-red-50/70 border-red-200'
+                : 'bg-slate-50 border-slate-200'
+            }`}
+          >
+            <div className="flex items-start sm:items-center gap-1.5 text-slate-700 min-w-0">
+              <FileCheck
+                className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${
+                  isCaptain && missingServerDocsInfo.hasStep2Missing ? 'text-red-600' : 'text-blue-600'
+                }`}
+              />
+              <span className="leading-snug">
+                Đội ngũ: <strong className="text-slate-900">{crewMembers.length} người</strong>
                 <span className="mx-1.5 text-slate-400" aria-hidden="true">·</span>
-                Chứng chỉ hợp lệ / tự đọc lại: <strong className="text-emerald-700">{readyCrewCertCount}/{crewMembers.length}</strong>
+                Chứng chỉ hợp lệ: <strong className="text-emerald-700">{readyCrewCertCount}/{crewMembers.length}</strong>
                 {missingCrewCertCount > 0 && (
                   <>
                     <span className="mx-1.5 text-slate-400" aria-hidden="true">·</span>
-                    <strong className="text-amber-700">Cần bổ sung: {missingCrewCertCount}</strong>
+                    <strong className="text-amber-700">Thiếu: {missingCrewCertCount}</strong>
+                  </>
+                )}
+                {isCaptain && missingServerDocsInfo.hasStep2Missing && (
+                  <>
+                    <span className="mx-1.5 text-slate-400" aria-hidden="true">·</span>
+                    <strong className="text-red-700">
+                      Mất tệp máy chủ: {missingServerDocsInfo.crewMissingItems.length}
+                    </strong>
                   </>
                 )}
               </span>
             </div>
-            <span className="text-[11px] text-slate-500">
-              Hỗ trợ tải ảnh (JPG, PNG, WEBP) hoặc PDF giấy chứng nhận
-            </span>
+            {!isCaptain && (
+              <span className="text-[11px] text-slate-500">
+                Hỗ trợ tải ảnh (JPG, PNG, WEBP) hoặc PDF giấy chứng nhận
+              </span>
+            )}
           </div>
 
-          {/* DANH SÁCH THUYỀN VIÊN TRỰC CA (FLEXBOX: LƯỚI BẢNG TRÊN MÀN HÌNH LỚN, 1 CỘT / 1 NGƯỜI TRÊN MOBILE) */}
-          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden text-xs">
-            <div className="lg:overflow-x-auto">
-              <div className="w-full lg:min-w-[860px] flex flex-col">
-                {/* Hàng tiêu đề lưới bảng (chỉ hiển thị trên màn hình lớn lg+) */}
-                <div className="hidden lg:flex items-center bg-[#d9e8fc] text-[#07244d] text-[11px] font-extrabold border-b border-[#bdd5f6]">
-                  <div className="py-3 px-2.5 lg:w-10 xl:w-11 shrink-0 text-center">STT</div>
-                  <div className="py-3 px-2.5 lg:w-32 xl:w-36 shrink-0">Chức danh (*)</div>
-                  <div className="py-3 px-2.5 lg:flex-[1.35] min-w-0">Họ và tên (*) / Chọn từ danh bạ</div>
-                  <div className="py-3 px-2.5 lg:w-40 xl:w-44 shrink-0">Số GCNKNCM &amp; Hạn bằng</div>
-                  <div className="py-3 px-2.5 lg:flex-1 min-w-0">Giấy chứng nhận (Ảnh / PDF)</div>
-                  <div className="py-3 px-2.5 lg:w-40 xl:w-44 shrink-0 text-right">Thao tác</div>
-                </div>
+          {/* DANH SÁCH THUYỀN VIÊN TRỰC CA */}
+          {isCaptain ? (
+            /* Giao diện khối viền bo gọn gàng có header riêng cho từng mục 1, 2, 3, ... dành cho Chủ tàu */
+            <div className="flex flex-col gap-1.5 text-xs">
+              {crewMembers.map((cm, idx) => {
+                const certCheck = crewCertChecks[idx];
+                const linkedCertDoc = resolveCrewCertDoc(cm, certCheck);
+                const isUploadingThisCrew = uploadingCrewCertId === cm.crewId;
+                const isCaptainRow = (cm.positionTitle || '').toLowerCase().includes('thuyền trưởng');
+                const isMissingName = !cm.fullName || cm.fullName.trim() === '';
+                const isCertExpired = Boolean(cm.certExpireDate && cm.certExpireDate < todayIso);
+                const isCertMissingOnServer = Boolean(
+                  isDocMissingOnServer(linkedCertDoc) ||
+                    (linkedCertDoc?.serverUrl && confirmedMissingUrls.includes(linkedCertDoc.serverUrl))
+                );
+                const needsUpload = !certCheck || certCheck.requiresStep5Upload || isCertMissingOnServer;
+                const rowConflicts = RulesEngine.findCaptainActiveConflicts(
+                  { crewId: cm.crewId, fullName: cm.fullName, certNumber: cm.certNumber },
+                  existingTrip?.id,
+                  selectedVesselId,
+                  existingTrips,
+                  currentTripSchedule,
+                  routes
+                );
+                const hasRowConflict = rowConflicts.length > 0;
+                const hasError =
+                  isMissingName || isCertExpired || hasRowConflict || isCertMissingOnServer;
 
-                {/* Danh sách từng thuyền viên */}
-                <div className="flex flex-col divide-y divide-slate-200">
-                  {crewMembers.map((cm, idx) => {
-                    const certCheck = crewCertChecks[idx];
-                    const linkedCertDoc = resolveCrewCertDoc(cm, certCheck);
-                    const isUploadingThisCrew = uploadingCrewCertId === cm.crewId;
-                    const isCaptainRow = (cm.positionTitle || '').toLowerCase().includes('thuyền trưởng');
-                    const isMissingName = !cm.fullName || cm.fullName.trim() === '';
-                    const isCertExpired = Boolean(cm.certExpireDate && cm.certExpireDate < todayIso);
-                    const needsUpload = !certCheck || certCheck.requiresStep5Upload;
-                    const rowConflicts = RulesEngine.findCaptainActiveConflicts(
-                      { crewId: cm.crewId, fullName: cm.fullName, certNumber: cm.certNumber },
-                      existingTrip?.id,
-                      selectedVesselId,
-                      existingTrips,
-                      currentTripSchedule,
-                      routes
-                    );
-                    const hasRowConflict = rowConflicts.length > 0;
-                    const isEvenRow = idx % 2 === 1;
-
-                    return (
-                      <div
-                        key={idx}
-                        className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-3 lg:gap-0 transition-colors ${
-                          isMissingName || isCertExpired || hasRowConflict
-                            ? isEvenRow
-                              ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500'
-                              : 'bg-red-50/55 hover:bg-red-100/70 border-l-4 border-l-red-500'
-                            : needsUpload
-                            ? isEvenRow
-                              ? 'bg-amber-100/65 hover:bg-amber-100/90 border-l-4 border-l-amber-400'
-                              : 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400'
-                            : isEvenRow
-                            ? 'bg-[#eaf2fc] hover:bg-[#dceafb]'
-                            : 'bg-white hover:bg-blue-50/70'
-                        }`}
-                      >
-                        {/* Cột 1: STT (trên mobile hiển thị thanh tiêu đề từng người) */}
-                        <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/80 lg:border-b-0 lg:pb-0 lg:py-3 lg:px-2.5 lg:w-10 xl:w-11 shrink-0 lg:justify-center">
-                          <div className="flex items-center gap-2 lg:block">
-                            <span className="inline-flex items-center justify-center w-6 h-6 lg:w-auto lg:h-auto rounded-full lg:rounded-none bg-[#d9e8fc] lg:bg-transparent text-[#07244d] lg:text-slate-500 font-extrabold lg:font-semibold text-[11px] lg:text-xs tabular-nums shrink-0">
-                              {idx + 1}
-                            </span>
-                            <span className="lg:hidden font-extrabold text-slate-900 text-xs">
-                              {cm.positionTitle || `Thuyền viên #${idx + 1}`}
-                            </span>
-                          </div>
-                          {cm.isTemporary && (
-                            <span className="lg:hidden px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold">
-                              Thuyền viên mới
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Cột 2: Chức danh */}
-                        <div className="w-full lg:w-32 xl:w-36 shrink-0 lg:py-2.5 lg:px-2.5 flex flex-col gap-1">
-                          <label className="lg:hidden text-[11px] font-bold text-slate-700">
-                            Chức danh (*)
-                          </label>
-                          <input
-                            type="text"
-                            value={cm.positionTitle}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setCrewMembers((prev) =>
-                                prev.map((item, i) => (i === idx ? { ...item, positionTitle: val } : item))
-                              );
-                            }}
-                            className="w-full px-2.5 py-1.5 text-xs font-bold border border-slate-300 bg-white rounded-lg"
-                          />
-                          {cm.isTemporary && (
-                            <span className="hidden lg:block text-[10px] font-semibold text-amber-700 mt-0.5">
-                              Thuyền viên mới
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Cột 3: Họ tên & đồng bộ danh bạ */}
-                        <div className="w-full lg:flex-[1.35] min-w-0 lg:py-2.5 lg:px-2.5 flex flex-col gap-1.5">
-                          <label className="lg:hidden text-[11px] font-bold text-slate-700">
-                            Họ và tên (*) / Chọn từ danh bạ
-                          </label>
-                          <input
-                            type="text"
-                            value={cm.fullName}
-                            placeholder="Nhập đầy đủ họ và tên..."
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setCrewMembers((prev) =>
-                                prev.map((item, i) => (i === idx ? { ...item, fullName: val } : item))
-                              );
-                            }}
-                            className={`w-full px-2.5 py-1.5 text-xs font-bold border rounded-lg ${
-                              isMissingName || hasRowConflict
-                                ? 'border-red-500 bg-white'
-                                : 'border-slate-300 bg-white'
-                            }`}
-                          />
-                          {isMissingName && (
-                            <p className="text-[11px] text-red-600 font-bold">
-                              Chưa nhập họ tên thuyền viên
-                            </p>
-                          )}
-                          {hasRowConflict && (
-                            <p className="text-[11px] text-red-700 font-bold leading-snug">
-                              ⛔ Trùng lịch xuất bến/hành trình: tàu {rowConflicts[0].vesselName} ({rowConflicts[0].tripNumber} · {rowConflicts[0].otherWindowLabel})
-                            </p>
-                          )}
-                          {(() => {
-                            const roleMeta = getCrewRoleFilterMeta(cm.positionTitle, idx);
-                            const roleCatalog = crewCatalog.filter(roleMeta.matches);
-                            const roleOptions = roleCatalog.map((c) => ({
-                              value: c.id,
-                              label: c.fullName,
-                              sublabel: `Số GCN: ${c.certNumber} · Hạn: ${c.certExpireDate}`,
-                              searchText: c.fullName,
-                            }));
-
-                            return (
-                              <SearchableCrewSelect
-                                value={roleCatalog.some((c) => c.id === cm.crewId) ? cm.crewId : ''}
-                                options={roleOptions}
-                                placeholder={`-- Chọn ${roleMeta.label} (${roleCatalog.length}) --`}
-                                searchPlaceholder={roleMeta.searchPlaceholder}
-                                emptyText={`Không tìm thấy ${roleMeta.label.toLowerCase()} phù hợp`}
-                                title={`Chọn nhanh ${roleMeta.label.toLowerCase()} từ danh bạ`}
-                                triggerClassName="px-2 py-1.5 lg:py-1 border border-slate-200 rounded-lg bg-slate-50 hover:bg-white text-[11px] text-slate-700 font-medium"
-                                onChange={(pickedId) => {
-                                  const picked = roleCatalog.find((c) => c.id === pickedId);
-                                  if (!picked) return;
-                                  if (picked.position === 'CAPTAIN' || isCaptainRow) {
-                                    setSelectedCaptainId(picked.id);
-                                  }
-                                  setCrewMembers((prev) =>
-                                    prev.map((item, i) =>
-                                      i === idx
-                                        ? {
-                                            ...item,
-                                            crewId: picked.id,
-                                            fullName: picked.fullName,
-                                            positionTitle: picked.positionTitle,
-                                            certNumber: picked.certNumber,
-                                            certExpireDate: picked.certExpireDate,
-                                            passportNumber: picked.citizenId,
-                                            isTemporary: false,
-                                          }
-                                        : item
-                                    )
-                                  );
-                                }}
-                              />
-                            );
-                          })()}
-                        </div>
-
-                        {/* Cột 4: Số GCN & Hạn bằng */}
-                        <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-2.5 lg:px-2.5 flex flex-col gap-1.5">
-                          <label className="lg:hidden text-[11px] font-bold text-slate-700">
-                            Số GCNKNCM &amp; Hạn bằng
-                          </label>
-                          <input
-                            type="text"
-                            value={cm.certNumber}
-                            placeholder="Số GCNKNCM"
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setCrewMembers((prev) =>
-                                prev.map((item, i) => (i === idx ? { ...item, certNumber: val } : item))
-                              );
-                            }}
-                            className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 bg-white rounded-lg"
-                          />
-                          <input
-                            type="date"
-                            value={cm.certExpireDate}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setCrewMembers((prev) =>
-                                prev.map((item, i) => (i === idx ? { ...item, certExpireDate: val } : item))
-                              );
-                            }}
-                            className={`w-full px-2 py-1.5 lg:py-1 text-[11px] font-bold border rounded-lg tabular-nums ${
-                              isCertExpired
-                                ? 'border-red-300 text-red-700 bg-red-50'
-                                : 'border-slate-200 text-slate-700 bg-white'
-                            }`}
-                          />
-                        </div>
-
-                        {/* Cột 5: Trạng thái & tệp Giấy chứng nhận */}
-                        <div className="w-full lg:flex-1 min-w-0 lg:py-2.5 lg:px-2.5 flex flex-col gap-1">
-                          <span className="lg:hidden text-[11px] font-bold text-slate-700">
-                            Giấy chứng nhận (Ảnh / PDF)
+                return (
+                  <div
+                    key={idx}
+                    className={`rounded-xl border overflow-hidden bg-white shadow-[0_2px_6px_-4px_rgba(10,60,130,0.08)] transition-colors ${
+                      hasError
+                        ? 'border-red-300'
+                        : needsUpload
+                        ? 'border-amber-300'
+                        : 'border-[#cfe0f5]'
+                    }`}
+                  >
+                    {/* Header riêng gọn cho từng mục 1, 2, 3, ... */}
+                    <div
+                      className={`px-2.5 py-1.5 border-b flex flex-wrap items-center justify-between gap-1.5 ${
+                        hasError
+                          ? 'bg-red-50/90 border-red-200'
+                          : needsUpload
+                          ? 'bg-amber-50/90 border-amber-200'
+                          : 'bg-[#edf4fe] border-[#cfe0f5]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <span
+                          className={`inline-flex items-center justify-center w-5 h-5 rounded-full text-[10px] font-black tabular-nums shrink-0 ${
+                            hasError
+                              ? 'bg-red-600 text-white'
+                              : needsUpload
+                              ? 'bg-amber-600 text-white'
+                              : 'bg-[#072b61] text-white'
+                          }`}
+                        >
+                          {idx + 1}
+                        </span>
+                        <span className="font-extrabold text-slate-900 text-xs leading-snug break-words">
+                          {cm.positionTitle || `Thuyền viên #${idx + 1}`}
+                          {cm.fullName?.trim() ? ` — ${cm.fullName.trim()}` : ''}
+                        </span>
+                        {cm.isTemporary && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold whitespace-nowrap shrink-0">
+                            Mới
                           </span>
-                          {!needsUpload ? (
-                            <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700">
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                              <span>
-                                {certCheck?.canReuse ? 'Đã có (Tự đọc lại)' : 'Đã tải tệp hợp lệ'}
-                              </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isCertMissingOnServer ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300 whitespace-nowrap">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>Thiếu tệp máy chủ</span>
+                          </span>
+                        ) : !needsUpload ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200 whitespace-nowrap">
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span>{certCheck?.canReuse ? 'Tự đọc lại' : 'Hợp lệ'}</span>
+                          </span>
+                        ) : certCheck?.isExpired || isCertExpired ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300 whitespace-nowrap">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>Hết hạn</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300 whitespace-nowrap">
+                            <AlertCircle className="w-3 h-3 shrink-0" />
+                            <span>Cần bổ sung</span>
+                          </span>
+                        )}
+
+                        {idx >= 3 && (
+                          <button
+                            type="button"
+                            onClick={() => setCrewMembers(crewMembers.filter((_, i) => i !== idx))}
+                            className="p-1 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-100/70 cursor-pointer transition shrink-0"
+                            title="Xóa thuyền viên này"
+                            aria-label="Xóa thuyền viên này"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Nội dung khai báo bên trong khối */}
+                    <div className="p-2.5 flex flex-col lg:flex-row lg:items-start gap-2 bg-white">
+                      {/* Chức danh */}
+                      <div className="w-full lg:w-32 xl:w-36 shrink-0 flex flex-col gap-0.5">
+                        <label className="text-[10.5px] font-bold text-slate-600">Chức danh (*)</label>
+                        <input
+                          type="text"
+                          value={cm.positionTitle}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCrewMembers((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, positionTitle: val } : item))
+                            );
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs font-bold border border-slate-300 bg-white rounded-lg"
+                        />
+                      </div>
+
+                      {/* Họ tên & đồng bộ danh bạ */}
+                      <div className="w-full lg:flex-[1.35] min-w-0 flex flex-col gap-1.5">
+                        <label className="text-[11px] font-bold text-slate-600">
+                          Họ và tên (*) / Chọn từ danh bạ
+                        </label>
+                        <input
+                          type="text"
+                          value={cm.fullName}
+                          placeholder="Nhập đầy đủ họ và tên..."
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCrewMembers((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, fullName: val } : item))
+                            );
+                          }}
+                          className={`w-full px-2.5 py-1.5 text-xs font-bold border rounded-lg ${
+                            isMissingName || hasRowConflict
+                              ? 'border-red-500 bg-white'
+                              : 'border-slate-300 bg-white'
+                          }`}
+                        />
+                        {isMissingName && (
+                          <p className="text-[11px] text-red-600 font-bold">Chưa nhập họ tên thuyền viên</p>
+                        )}
+                        {hasRowConflict && (
+                          <p className="text-[11px] text-red-700 font-bold leading-snug">
+                            ⛔ Trùng lịch xuất bến/hành trình: tàu {rowConflicts[0].vesselName} (
+                            {rowConflicts[0].tripNumber} · {rowConflicts[0].otherWindowLabel})
+                          </p>
+                        )}
+                        {(() => {
+                          const roleMeta = getCrewRoleFilterMeta(cm.positionTitle, idx);
+                          const roleCatalog = crewCatalog.filter(roleMeta.matches);
+                          const roleOptions = roleCatalog.map((c) => ({
+                            value: c.id,
+                            label: c.fullName,
+                            sublabel: `Số GCN: ${c.certNumber} · Hạn: ${c.certExpireDate}`,
+                            searchText: c.fullName,
+                          }));
+
+                          return (
+                            <SearchableCrewSelect
+                              value={roleCatalog.some((c) => c.id === cm.crewId) ? cm.crewId : ''}
+                              options={roleOptions}
+                              placeholder={`-- Chọn ${roleMeta.label} (${roleCatalog.length}) --`}
+                              searchPlaceholder={roleMeta.searchPlaceholder}
+                              emptyText={`Không tìm thấy ${roleMeta.label.toLowerCase()} phù hợp`}
+                              title={`Chọn nhanh ${roleMeta.label.toLowerCase()} từ danh bạ`}
+                              triggerClassName="px-2 py-1.5 lg:py-1 border border-slate-200 rounded-lg bg-slate-50 hover:bg-white text-[11px] text-slate-700 font-medium"
+                              onChange={(pickedId) => {
+                                const picked = roleCatalog.find((c) => c.id === pickedId);
+                                if (!picked) return;
+                                if (picked.position === 'CAPTAIN' || isCaptainRow) {
+                                  setSelectedCaptainId(picked.id);
+                                }
+                                setCrewMembers((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          crewId: picked.id,
+                                          fullName: picked.fullName,
+                                          positionTitle: picked.positionTitle,
+                                          certNumber: picked.certNumber,
+                                          certExpireDate: picked.certExpireDate,
+                                          passportNumber: picked.citizenId,
+                                          isTemporary: false,
+                                        }
+                                      : item
+                                  )
+                                );
+                              }}
+                            />
+                          );
+                        })()}
+                      </div>
+
+                      {/* Số GCN & Hạn bằng */}
+                      <div className="w-full lg:w-44 shrink-0 flex flex-col gap-1.5">
+                        <label className="text-[11px] font-bold text-slate-600">Số GCNKNCM &amp; Hạn bằng</label>
+                        <input
+                          type="text"
+                          value={cm.certNumber}
+                          placeholder="Số GCNKNCM"
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCrewMembers((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, certNumber: val } : item))
+                            );
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 bg-white rounded-lg"
+                        />
+                        <input
+                          type="date"
+                          value={cm.certExpireDate}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCrewMembers((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, certExpireDate: val } : item))
+                            );
+                          }}
+                          className={`w-full px-2 py-1.5 lg:py-1 text-[11px] font-bold border rounded-lg tabular-nums ${
+                            isCertExpired
+                              ? 'border-red-300 text-red-700 bg-red-50'
+                              : 'border-slate-200 text-slate-700 bg-white'
+                          }`}
+                        />
+                      </div>
+
+                      {/* Tệp Giấy chứng nhận & Kết quả AI */}
+                      <div className="w-full lg:flex-1 min-w-0 flex flex-col gap-1">
+                        <span className="text-[11px] font-bold text-slate-600">Giấy chứng nhận (Ảnh / PDF)</span>
+                        {linkedCertDoc ? (
+                          <p
+                            className="text-[11px] text-slate-700 break-all lg:break-normal lg:truncate"
+                            title={linkedCertDoc.fileName}
+                          >
+                            <span className="font-mono font-bold text-slate-800 mr-1">
+                              [{linkedCertDoc.fileType === 'PDF' ? 'PDF' : 'ẢNH'}]
                             </span>
-                          ) : certCheck?.isExpired || isCertExpired ? (
-                            <span className="inline-flex items-center gap-1.5 font-extrabold text-red-700">
-                              <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                              <span>Hết hạn — Cần tải mới</span>
-                            </span>
+                            {linkedCertDoc.fileName}
+                          </p>
+                        ) : (
+                          <p className="text-[11px] text-slate-500">Chưa có tệp ảnh/PDF đính kèm</p>
+                        )}
+                        {renderCrewAiResultBox(cm, linkedCertDoc)}
+                      </div>
+
+                      {/* Thao tác */}
+                      <div className="w-full lg:w-auto shrink-0 pt-2.5 border-t border-slate-100 lg:border-t-0 lg:pt-5 flex flex-wrap items-center justify-end gap-1.5">
+                        {linkedCertDoc && !isCertMissingOnServer && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDocModal(linkedCertDoc)}
+                            className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap"
+                            title="Xem ảnh hoặc file PDF giấy chứng nhận"
+                          >
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                            <span>Xem</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={isUploadingThisCrew}
+                          onClick={() => triggerCrewCertUpload(cm.crewId)}
+                          className={`flex-1 lg:flex-initial justify-center px-3 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition disabled:opacity-60 whitespace-nowrap ${
+                            isCertMissingOnServer
+                              ? 'bg-red-600 hover:bg-red-700 text-white'
+                              : needsUpload
+                              ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                              : 'bg-white hover:bg-slate-100 text-slate-700 border border-slate-300'
+                          }`}
+                          title={
+                            isCertMissingOnServer
+                              ? FILE_NOT_FOUND_ON_SERVER_MESSAGE
+                              : needsUpload
+                              ? 'Tải lên ảnh chụp hoặc tệp PDF giấy chứng nhận (AI tự động đối chiếu tên & bóc tách)'
+                              : 'Thay thế bằng tệp giấy chứng nhận mới hơn'
+                          }
+                        >
+                          {isUploadingThisCrew ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                           ) : (
-                            <span className="inline-flex items-center gap-1.5 font-extrabold text-amber-700">
-                              <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                              <span>Chưa có — Cần bổ sung</span>
-                            </span>
+                            <Upload className="w-3.5 h-3.5 shrink-0" />
                           )}
+                          <span>
+                            {isUploadingThisCrew
+                              ? 'Đang tải...'
+                              : isCertMissingOnServer
+                              ? 'Tải lại tệp'
+                              : needsUpload
+                              ? 'Bổ sung'
+                              : 'Thay tệp'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden text-xs">
+              <div className="lg:overflow-x-auto">
+                <div className="w-full lg:min-w-[860px] flex flex-col">
+                  {/* Hàng tiêu đề lưới bảng (chỉ hiển thị trên màn hình lớn lg+) */}
+                  <div className="hidden lg:flex items-center bg-[#d9e8fc] text-[#07244d] text-[11px] font-extrabold border-b border-[#bdd5f6]">
+                    <div className="py-3 px-2.5 lg:w-10 xl:w-11 shrink-0 text-center">STT</div>
+                    <div className="py-3 px-2.5 lg:w-32 xl:w-36 shrink-0">Chức danh (*)</div>
+                    <div className="py-3 px-2.5 lg:flex-[1.35] min-w-0">Họ và tên (*) / Chọn từ danh bạ</div>
+                    <div className="py-3 px-2.5 lg:w-40 xl:w-44 shrink-0">Số GCNKNCM &amp; Hạn bằng</div>
+                    <div className="py-3 px-2.5 lg:flex-1 min-w-0">Giấy chứng nhận (Ảnh / PDF)</div>
+                    <div className="py-3 px-2.5 lg:w-40 xl:w-44 shrink-0 text-right">Thao tác</div>
+                  </div>
 
-                          {linkedCertDoc ? (
-                            <p
-                              className="text-[11px] text-slate-600 break-all lg:break-normal lg:truncate lg:max-w-[240px]"
-                              title={linkedCertDoc.fileName}
-                            >
-                              <span className="font-mono font-bold text-slate-700 mr-1">
-                                [{linkedCertDoc.fileType === 'PDF' ? 'PDF' : 'ẢNH'}]
+                  {/* Danh sách từng thuyền viên */}
+                  <div className="flex flex-col divide-y divide-slate-200">
+                    {crewMembers.map((cm, idx) => {
+                      const certCheck = crewCertChecks[idx];
+                      const linkedCertDoc = resolveCrewCertDoc(cm, certCheck);
+                      const isUploadingThisCrew = uploadingCrewCertId === cm.crewId;
+                      const isCaptainRow = (cm.positionTitle || '').toLowerCase().includes('thuyền trưởng');
+                      const isMissingName = !cm.fullName || cm.fullName.trim() === '';
+                      const isCertExpired = Boolean(cm.certExpireDate && cm.certExpireDate < todayIso);
+                      const needsUpload = !certCheck || certCheck.requiresStep5Upload;
+                      const rowConflicts = RulesEngine.findCaptainActiveConflicts(
+                        { crewId: cm.crewId, fullName: cm.fullName, certNumber: cm.certNumber },
+                        existingTrip?.id,
+                        selectedVesselId,
+                        existingTrips,
+                        currentTripSchedule,
+                        routes
+                      );
+                      const hasRowConflict = rowConflicts.length > 0;
+                      const isEvenRow = idx % 2 === 1;
+
+                      return (
+                        <div
+                          key={idx}
+                          className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-3 lg:gap-0 transition-colors ${
+                            isMissingName || isCertExpired || hasRowConflict
+                              ? isEvenRow
+                                ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500'
+                                : 'bg-red-50/55 hover:bg-red-100/70 border-l-4 border-l-red-500'
+                              : needsUpload
+                              ? isEvenRow
+                                ? 'bg-amber-100/65 hover:bg-amber-100/90 border-l-4 border-l-amber-400'
+                                : 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400'
+                              : isEvenRow
+                              ? 'bg-[#eaf2fc] hover:bg-[#dceafb]'
+                              : 'bg-white hover:bg-blue-50/70'
+                          }`}
+                        >
+                          {/* Cột 1: STT (trên mobile hiển thị thanh tiêu đề từng người) */}
+                          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/80 lg:border-b-0 lg:pb-0 lg:py-3 lg:px-2.5 lg:w-10 xl:w-11 shrink-0 lg:justify-center">
+                            <div className="flex items-center gap-2 lg:block">
+                              <span className="inline-flex items-center justify-center w-6 h-6 lg:w-auto lg:h-auto rounded-full lg:rounded-none bg-[#d9e8fc] lg:bg-transparent text-[#07244d] lg:text-slate-500 font-extrabold lg:font-semibold text-[11px] lg:text-xs tabular-nums shrink-0">
+                                {idx + 1}
                               </span>
-                              {linkedCertDoc.fileName}
-                            </p>
-                          ) : (
-                            <p className="text-[11px] text-slate-500">
-                              Chưa có tệp ảnh/PDF đính kèm
-                            </p>
-                          )}
-
-                          {renderCrewAiResultBox(cm, linkedCertDoc)}
-                        </div>
-
-                        {/* Cột 6: Thao tác */}
-                        <div className="w-full lg:w-40 xl:w-44 shrink-0 pt-2.5 border-t border-slate-200/70 lg:border-t-0 lg:pt-2.5 lg:py-2.5 lg:px-2.5 flex items-center lg:justify-end">
-                          <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
-                            {linkedCertDoc && (
-                              <button
-                                type="button"
-                                onClick={() => setPreviewDocModal(linkedCertDoc)}
-                                className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap"
-                                title="Xem ảnh hoặc file PDF giấy chứng nhận"
-                              >
-                                <Eye className="w-3.5 h-3.5 shrink-0" />
-                                <span>Xem</span>
-                              </button>
-                            )}
-
-                            <button
-                              type="button"
-                              disabled={isUploadingThisCrew}
-                              onClick={() => triggerCrewCertUpload(cm.crewId)}
-                              className={`flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition disabled:opacity-60 whitespace-nowrap ${
-                                needsUpload
-                                  ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                                  : 'bg-white hover:bg-slate-100 text-slate-700 border border-slate-300'
-                              }`}
-                              title={
-                                needsUpload
-                                  ? 'Tải lên ảnh chụp hoặc tệp PDF giấy chứng nhận (AI tự động đối chiếu tên & bóc tách)'
-                                  : 'Thay thế bằng tệp giấy chứng nhận mới hơn'
-                              }
-                            >
-                              {isUploadingThisCrew ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                              ) : (
-                                <Upload className="w-3.5 h-3.5 shrink-0" />
-                              )}
-                              <span>
-                                {isUploadingThisCrew
-                                  ? 'Đang tải...'
-                                  : needsUpload
-                                  ? 'Bổ sung'
-                                  : 'Thay tệp'}
+                              <span className="lg:hidden font-extrabold text-slate-900 text-xs">
+                                {cm.positionTitle || `Thuyền viên #${idx + 1}`}
                               </span>
-                            </button>
-
-                            {idx >= 3 && (
-                              <button
-                                type="button"
-                                onClick={() => setCrewMembers(crewMembers.filter((_, i) => i !== idx))}
-                                className="p-2 lg:p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer transition shrink-0"
-                                title="Xóa thuyền viên này"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                            </div>
+                            {cm.isTemporary && (
+                              <span className="lg:hidden px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                                Thuyền viên mới
+                              </span>
                             )}
                           </div>
+
+                          {/* Cột 2: Chức danh */}
+                          <div className="w-full lg:w-32 xl:w-36 shrink-0 lg:py-2.5 lg:px-2.5 flex flex-col gap-1">
+                            <label className="lg:hidden text-[11px] font-bold text-slate-700">
+                              Chức danh (*)
+                            </label>
+                            <input
+                              type="text"
+                              value={cm.positionTitle}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCrewMembers((prev) =>
+                                  prev.map((item, i) => (i === idx ? { ...item, positionTitle: val } : item))
+                                );
+                              }}
+                              className="w-full px-2.5 py-1.5 text-xs font-bold border border-slate-300 bg-white rounded-lg"
+                            />
+                            {cm.isTemporary && (
+                              <span className="hidden lg:block text-[10px] font-semibold text-amber-700 mt-0.5">
+                                Thuyền viên mới
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Cột 3: Họ tên & đồng bộ danh bạ */}
+                          <div className="w-full lg:flex-[1.35] min-w-0 lg:py-2.5 lg:px-2.5 flex flex-col gap-1.5">
+                            <label className="lg:hidden text-[11px] font-bold text-slate-700">
+                              Họ và tên (*) / Chọn từ danh bạ
+                            </label>
+                            <input
+                              type="text"
+                              value={cm.fullName}
+                              placeholder="Nhập đầy đủ họ và tên..."
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCrewMembers((prev) =>
+                                  prev.map((item, i) => (i === idx ? { ...item, fullName: val } : item))
+                                );
+                              }}
+                              className={`w-full px-2.5 py-1.5 text-xs font-bold border rounded-lg ${
+                                isMissingName || hasRowConflict
+                                  ? 'border-red-500 bg-white'
+                                  : 'border-slate-300 bg-white'
+                              }`}
+                            />
+                            {isMissingName && (
+                              <p className="text-[11px] text-red-600 font-bold">
+                                Chưa nhập họ tên thuyền viên
+                              </p>
+                            )}
+                            {hasRowConflict && (
+                              <p className="text-[11px] text-red-700 font-bold leading-snug">
+                                ⛔ Trùng lịch xuất bến/hành trình: tàu {rowConflicts[0].vesselName} ({rowConflicts[0].tripNumber} · {rowConflicts[0].otherWindowLabel})
+                              </p>
+                            )}
+                            {(() => {
+                              const roleMeta = getCrewRoleFilterMeta(cm.positionTitle, idx);
+                              const roleCatalog = crewCatalog.filter(roleMeta.matches);
+                              const roleOptions = roleCatalog.map((c) => ({
+                                value: c.id,
+                                label: c.fullName,
+                                sublabel: `Số GCN: ${c.certNumber} · Hạn: ${c.certExpireDate}`,
+                                searchText: c.fullName,
+                              }));
+
+                              return (
+                                <SearchableCrewSelect
+                                  value={roleCatalog.some((c) => c.id === cm.crewId) ? cm.crewId : ''}
+                                  options={roleOptions}
+                                  placeholder={`-- Chọn ${roleMeta.label} (${roleCatalog.length}) --`}
+                                  searchPlaceholder={roleMeta.searchPlaceholder}
+                                  emptyText={`Không tìm thấy ${roleMeta.label.toLowerCase()} phù hợp`}
+                                  title={`Chọn nhanh ${roleMeta.label.toLowerCase()} từ danh bạ`}
+                                  triggerClassName="px-2 py-1.5 lg:py-1 border border-slate-200 rounded-lg bg-slate-50 hover:bg-white text-[11px] text-slate-700 font-medium"
+                                  onChange={(pickedId) => {
+                                    const picked = roleCatalog.find((c) => c.id === pickedId);
+                                    if (!picked) return;
+                                    if (picked.position === 'CAPTAIN' || isCaptainRow) {
+                                      setSelectedCaptainId(picked.id);
+                                    }
+                                    setCrewMembers((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx
+                                          ? {
+                                              ...item,
+                                              crewId: picked.id,
+                                              fullName: picked.fullName,
+                                              positionTitle: picked.positionTitle,
+                                              certNumber: picked.certNumber,
+                                              certExpireDate: picked.certExpireDate,
+                                              passportNumber: picked.citizenId,
+                                              isTemporary: false,
+                                            }
+                                          : item
+                                      )
+                                    );
+                                  }}
+                                />
+                              );
+                            })()}
+                          </div>
+
+                          {/* Cột 4: Số GCN & Hạn bằng */}
+                          <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-2.5 lg:px-2.5 flex flex-col gap-1.5">
+                            <label className="lg:hidden text-[11px] font-bold text-slate-700">
+                              Số GCNKNCM &amp; Hạn bằng
+                            </label>
+                            <input
+                              type="text"
+                              value={cm.certNumber}
+                              placeholder="Số GCNKNCM"
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCrewMembers((prev) =>
+                                  prev.map((item, i) => (i === idx ? { ...item, certNumber: val } : item))
+                                );
+                              }}
+                              className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 bg-white rounded-lg"
+                            />
+                            <input
+                              type="date"
+                              value={cm.certExpireDate}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCrewMembers((prev) =>
+                                  prev.map((item, i) => (i === idx ? { ...item, certExpireDate: val } : item))
+                                );
+                              }}
+                              className={`w-full px-2 py-1.5 lg:py-1 text-[11px] font-bold border rounded-lg tabular-nums ${
+                                isCertExpired
+                                  ? 'border-red-300 text-red-700 bg-red-50'
+                                  : 'border-slate-200 text-slate-700 bg-white'
+                              }`}
+                            />
+                          </div>
+
+                          {/* Cột 5: Trạng thái & tệp Giấy chứng nhận */}
+                          <div className="w-full lg:flex-1 min-w-0 lg:py-2.5 lg:px-2.5 flex flex-col gap-1">
+                            <span className="lg:hidden text-[11px] font-bold text-slate-700">
+                              Giấy chứng nhận (Ảnh / PDF)
+                            </span>
+                            {!needsUpload ? (
+                              <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                <span>
+                                  {certCheck?.canReuse ? 'Đã có (Tự đọc lại)' : 'Đã tải tệp hợp lệ'}
+                                </span>
+                              </span>
+                            ) : certCheck?.isExpired || isCertExpired ? (
+                              <span className="inline-flex items-center gap-1.5 font-extrabold text-red-700">
+                                <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                                <span>Hết hạn — Cần tải mới</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 font-extrabold text-amber-700">
+                                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                <span>Chưa có — Cần bổ sung</span>
+                              </span>
+                            )}
+
+                            {linkedCertDoc ? (
+                              <p
+                                className="text-[11px] text-slate-600 break-all lg:break-normal lg:truncate lg:max-w-[240px]"
+                                title={linkedCertDoc.fileName}
+                              >
+                                <span className="font-mono font-bold text-slate-700 mr-1">
+                                  [{linkedCertDoc.fileType === 'PDF' ? 'PDF' : 'ẢNH'}]
+                                </span>
+                                {linkedCertDoc.fileName}
+                              </p>
+                            ) : (
+                              <p className="text-[11px] text-slate-500">
+                                Chưa có tệp ảnh/PDF đính kèm
+                              </p>
+                            )}
+
+                            {renderCrewAiResultBox(cm, linkedCertDoc)}
+                          </div>
+
+                          {/* Cột 6: Thao tác */}
+                          <div className="w-full lg:w-40 xl:w-44 shrink-0 pt-2.5 border-t border-slate-200/70 lg:border-t-0 lg:pt-2.5 lg:py-2.5 lg:px-2.5 flex items-center lg:justify-end">
+                            <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
+                              {linkedCertDoc && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewDocModal(linkedCertDoc)}
+                                  className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap"
+                                  title="Xem ảnh hoặc file PDF giấy chứng nhận"
+                                >
+                                  <Eye className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Xem</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={isUploadingThisCrew}
+                                onClick={() => triggerCrewCertUpload(cm.crewId)}
+                                className={`flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition disabled:opacity-60 whitespace-nowrap ${
+                                  needsUpload
+                                    ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                                    : 'bg-white hover:bg-slate-100 text-slate-700 border border-slate-300'
+                                }`}
+                                title={
+                                  needsUpload
+                                    ? 'Tải lên ảnh chụp hoặc tệp PDF giấy chứng nhận (AI tự động đối chiếu tên & bóc tách)'
+                                    : 'Thay thế bằng tệp giấy chứng nhận mới hơn'
+                                }
+                              >
+                                {isUploadingThisCrew ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                ) : (
+                                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span>
+                                  {isUploadingThisCrew
+                                    ? 'Đang tải...'
+                                    : needsUpload
+                                    ? 'Bổ sung'
+                                    : 'Thay tệp'}
+                                </span>
+                              </button>
+
+                              {idx >= 3 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setCrewMembers(crewMembers.filter((_, i) => i !== idx))}
+                                  className="p-2 lg:p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer transition shrink-0"
+                                  title="Xóa thuyền viên này"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
         );
       })()}
 
       {/* BƯỚC 3: HÀNH KHÁCH (DANH SÁCH HÀNH KHÁCH) */}
       {currentStep === 3 && (
-        <div className="space-y-6">
-          <div className="border-b pb-3 flex items-center justify-between flex-wrap gap-2">
+        <div className={isCaptain ? 'space-y-2.5' : 'space-y-6'}>
+          <div className={`border-b ${isCaptain ? 'pb-2' : 'pb-3'} flex items-center justify-between flex-wrap gap-2`}>
             <div>
-              <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                <UserCheck className="w-5 h-5 text-blue-600" />
+              <h2 className={`${isCaptain ? 'text-sm sm:text-base' : 'text-base'} font-extrabold text-slate-900 flex items-center gap-1.5`}>
+                <UserCheck className={`${isCaptain ? 'w-4 h-4' : 'w-5 h-5'} text-blue-600`} />
                 Bước 3: Danh sách hành khách vận tải
               </h2>
-              <p className="text-xs text-slate-500">
-                Sức chứa tàu: <strong>{selectedVessel?.maxPassengers} khách</strong> • Nhập từng người hoặc nhập từ Excel
-              </p>
+              {!isCaptain && (
+                <p className="text-xs text-slate-500">
+                  Sức chứa tàu: <strong>{selectedVessel?.maxPassengers} khách</strong> • Nhập từng người hoặc nhập từ Excel
+                </p>
+              )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={handleInsertFrequentPassengers}
-                className="px-3 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-xl transition cursor-pointer"
+                className={`${
+                  isCaptain ? 'px-2.5 py-1 text-[11px] rounded-lg' : 'px-3 py-1.5 text-xs rounded-xl'
+                } font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 transition cursor-pointer`}
               >
                 Chèn khách quen
               </button>
@@ -4471,19 +5950,25 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
               <button
                 type="button"
                 onClick={openAddPassengerModal}
-                className="px-3.5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl flex items-center gap-1.5 shadow-xs cursor-pointer whitespace-nowrap shrink-0"
+                className={`${
+                  isCaptain ? 'px-2.5 py-1 text-[11px] rounded-lg' : 'px-3.5 py-2 text-xs rounded-xl'
+                } font-bold text-white bg-blue-600 hover:bg-blue-700 flex items-center gap-1 shadow-xs cursor-pointer whitespace-nowrap shrink-0`}
               >
-                <Plus className="w-4 h-4" />
+                <Plus className={isCaptain ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
                 <span>Thêm hành khách</span>
               </button>
             </div>
           </div>
 
           {/* Dải thống kê số khách */}
-          <div className="p-4 bg-blue-50 rounded-2xl border border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div
+            className={`${
+              isCaptain ? 'p-2.5 rounded-xl gap-2' : 'p-4 rounded-2xl gap-3'
+            } bg-blue-50 border border-blue-200 flex flex-col sm:flex-row sm:items-center justify-between text-xs`}
+          >
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-lg font-black text-blue-950">
+                <span className={`${isCaptain ? 'text-sm sm:text-base' : 'text-lg'} font-black text-blue-950`}>
                   {passengers.length} hành khách
                 </span>
                 <span className="text-[11px] font-bold text-slate-600">
@@ -4495,25 +5980,25 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                   </span>
                 )}
               </div>
-              <p className="text-slate-700 mt-1">
+              <p className={`text-slate-700 ${isCaptain ? 'text-[11px] mt-0.5' : 'mt-1'}`}>
                 Bằng chữ: <strong className="capitalize underline">{numberToVietnameseWords(passengers.length)}</strong>.
               </p>
             </div>
 
-            <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 text-[11px]">
-              <span className="flex-1 sm:flex-initial text-center bg-white px-2.5 py-1 rounded-lg border border-blue-200 text-slate-800 font-semibold">
+            <div className="w-full sm:w-auto flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="flex-1 sm:flex-initial text-center bg-white px-2 py-0.5 rounded-lg border border-blue-200 text-slate-800 font-semibold">
                 Việt Nam: <strong>{passengers.filter((p) => !p.isForeigner).length}</strong>
               </span>
-              <span className="flex-1 sm:flex-initial text-center bg-white px-2.5 py-1 rounded-lg border border-blue-200 text-purple-800 font-semibold">
+              <span className="flex-1 sm:flex-initial text-center bg-white px-2 py-0.5 rounded-lg border border-blue-200 text-purple-800 font-semibold">
                 Nước ngoài: <strong>{passengers.filter((p) => p.isForeigner).length}</strong>
               </span>
             </div>
           </div>
 
           {/* Công cụ Excel theo mẫu DANH SÁCH KHÁCH HÀNG */}
-          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2 text-xs">
+          <div className={`${isCaptain ? 'p-2 space-y-1' : 'p-3 space-y-2'} bg-slate-50 rounded-xl border border-slate-200 text-xs`}>
             <div className="flex items-center justify-between flex-wrap gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <input
                   type="file"
                   ref={fileInputRef}
@@ -4524,54 +6009,60 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-3 py-1.5 text-xs font-bold bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-xl flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                  className={`${
+                    isCaptain ? 'px-2.5 py-1 text-[11px] rounded-lg' : 'px-3 py-1.5 text-xs rounded-xl'
+                  } font-bold bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 flex items-center gap-1.5 cursor-pointer shadow-2xs`}
                 >
                   <Upload className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Nhập từ file Excel</span>
+                  <span>Nhập Excel</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleDownloadExcelTemplate}
-                  className="px-2.5 py-1.5 text-xs text-blue-700 hover:underline flex items-center gap-1 cursor-pointer font-semibold"
+                  className={`${
+                    isCaptain ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1.5 text-xs'
+                  } text-blue-700 hover:underline flex items-center gap-1 cursor-pointer font-semibold`}
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Tải mẫu Excel chuẩn</span>
+                  <span>Tải mẫu Excel</span>
                 </button>
               </div>
 
               <button
                 type="button"
                 onClick={() => setShowFullIdInList(!showFullIdInList)}
-                className="text-slate-600 hover:text-slate-900 flex items-center gap-1 cursor-pointer"
+                className={`${isCaptain ? 'text-[11px]' : 'text-xs'} text-slate-600 hover:text-slate-900 flex items-center gap-1 cursor-pointer`}
               >
                 {showFullIdInList ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5 text-blue-600" />}
                 <span>{showFullIdInList ? 'Che bớt CCCD' : 'Hiện CCCD'}</span>
               </button>
             </div>
-            <p className="text-[11px] text-slate-500">
-              Cấu trúc cột mẫu <strong>DANH SÁCH KHÁCH HÀNG</strong>: <span className="font-mono text-slate-700">TT | HỌ VÀ TÊN | Năm sinh (dd/mm/yyyy hoặc yyyy) | Địa chỉ | Quốc Tịch | CCCD/Hộ chiếu</span> (để trống Quốc Tịch mặc định là Việt Nam).
-            </p>
+            {!isCaptain && (
+              <p className="text-[11px] text-slate-500">
+                Cấu trúc cột mẫu <strong>DANH SÁCH KHÁCH HÀNG</strong>: <span className="font-mono text-slate-700">TT | HỌ VÀ TÊN | Năm sinh (dd/mm/yyyy hoặc yyyy) | Địa chỉ | Quốc Tịch | CCCD/Hộ chiếu</span> (để trống Quốc Tịch mặc định là Việt Nam).
+              </p>
+            )}
           </div>
 
           {/* Bảng hành khách */}
           <div className="overflow-x-auto border border-slate-200 rounded-xl">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#d9e8fc] text-[#07244d] font-extrabold border-b border-[#bdd5f6] text-[11px]">
+            <table className={`w-full text-left ${isCaptain ? 'text-[11px]' : 'text-xs'}`}>
+              <thead className="bg-[#d9e8fc] text-[#07244d] font-extrabold border-b border-[#bdd5f6] text-[10.5px]">
                 <tr>
-                  <th className="p-2.5 text-center w-10">TT</th>
-                  <th className="p-2.5">HỌ VÀ TÊN</th>
-                  <th className="p-2.5 text-center">Năm sinh</th>
-                  <th className="p-2.5">Địa chỉ</th>
-                  <th className="p-2.5 text-center">Quốc Tịch</th>
-                  <th className="p-2.5">CCCD/Hộ chiếu</th>
-                  <th className="p-2.5 text-center w-10">Xóa</th>
+                  <th className={`${isCaptain ? 'py-1.5 px-2' : 'p-2.5'} text-center w-9`}>TT</th>
+                  <th className={`${isCaptain ? 'py-1.5 px-2' : 'p-2.5'} whitespace-nowrap`}>HỌ VÀ TÊN</th>
+                  <th className={`${isCaptain ? 'py-1.5 px-2' : 'p-2.5'} text-center whitespace-nowrap`}>Năm sinh</th>
+                  <th className={`${isCaptain ? 'py-1.5 px-2' : 'p-2.5'} whitespace-nowrap`}>Địa chỉ</th>
+                  <th className={`${isCaptain ? 'py-1.5 px-2' : 'p-2.5'} text-center whitespace-nowrap`}>Quốc Tịch</th>
+                  <th className={`${isCaptain ? 'py-1.5 px-2' : 'p-2.5'} whitespace-nowrap`}>CCCD/HC</th>
+                  <th className={`${isCaptain ? 'py-1.5 px-2' : 'p-2.5'} text-center w-9`}>Xóa</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {passengers.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="p-6 text-center text-slate-400 italic bg-white">
+                    <td colSpan={7} className={`${isCaptain ? 'p-4' : 'p-6'} text-center text-slate-400 italic bg-white`}>
                       Chưa có hành khách nào trong danh sách. Bạn có thể bấm &quot;Thêm hành khách&quot; hoặc tải lên tệp Excel theo mẫu DANH SÁCH KHÁCH HÀNG.
                     </td>
                   </tr>
@@ -4581,8 +6072,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       key={p.id}
                       className={`${idx % 2 === 0 ? 'bg-white hover:bg-blue-50/70' : 'bg-[#eaf2fc] hover:bg-[#dceafb]'} transition-colors`}
                     >
-                      <td className="p-2.5 text-center font-bold text-slate-500 tabular-nums">{idx + 1}</td>
-                      <td className="p-2.5 font-bold text-slate-900">
+                      <td className={`${isCaptain ? 'py-1.5 px-2' : 'p-2.5'} text-center font-bold text-slate-500 tabular-nums`}>{idx + 1}</td>
+                      <td className={`${isCaptain ? 'py-1.5 px-2' : 'p-2.5'} font-bold text-slate-900`}>
                         <div>
                           {p.fullName}
                           {p.isForeigner && (
@@ -4592,29 +6083,29 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           )}
                         </div>
                         {(p.phone || p.notes) && (
-                          <p className="text-[11px] font-normal text-slate-500 truncate max-w-[220px]">
+                          <p className="text-[10.5px] font-normal text-slate-500 truncate max-w-[200px]">
                             {p.phone ? `SĐT: ${showFullIdInList ? p.phone : maskPhone(p.phone)}` : ''}
                             {p.phone && p.notes ? ' · ' : ''}
                             {p.notes || ''}
                           </p>
                         )}
                       </td>
-                      <td className="p-2.5 text-center text-slate-700 tabular-nums whitespace-nowrap">
+                      <td className={`${isCaptain ? 'py-1.5 px-2' : 'p-2.5'} text-center text-slate-700 tabular-nums whitespace-nowrap`}>
                         {p.birthDate || (p.birthYear > 0 ? p.birthYear : '—')}
                       </td>
-                      <td className="p-2.5 text-slate-700 max-w-[180px] truncate">{p.address || '—'}</td>
-                      <td className="p-2.5 text-center text-slate-700 whitespace-nowrap">
+                      <td className={`${isCaptain ? 'py-1.5 px-2' : 'p-2.5'} text-slate-700 max-w-[160px] truncate`}>{p.address || '—'}</td>
+                      <td className={`${isCaptain ? 'py-1.5 px-2' : 'p-2.5'} text-center text-slate-700 whitespace-nowrap`}>
                         {p.nationality || 'Việt Nam'}
                       </td>
-                      <td className="p-2.5 font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
+                      <td className={`${isCaptain ? 'py-1.5 px-2' : 'p-2.5'} font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap`}>
                         {p.idNumber ? (showFullIdInList ? p.idNumber : maskIdNumber(p.idNumber)) : '—'}
                       </td>
-                      <td className="p-2.5 text-center">
+                      <td className={`${isCaptain ? 'py-1.5 px-2' : 'p-2.5'} text-center`}>
                         <button
                           type="button"
                           onClick={() => handleRemovePassenger(p.id)}
                           aria-label={`Xóa hành khách ${p.fullName}`}
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer"
+                          className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -4630,23 +6121,23 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
       {/* BƯỚC 4: HÀNG HÓA VÀ GHI CHÚ */}
       {currentStep === 4 && (
-        <div className="space-y-6">
-          <div className="border-b pb-3">
-            <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-              <Package className="w-5 h-5 text-blue-600" />
-              Bước 4: Hàng hóa xếp trên tàu & Ghi chú
+        <div className={isCaptain ? 'space-y-3' : 'space-y-6'}>
+          <div className={`border-b ${isCaptain ? 'pb-2' : 'pb-3'}`}>
+            <h2 className={`${isCaptain ? 'text-sm sm:text-base' : 'text-base'} font-extrabold text-slate-900 flex items-center gap-1.5`}>
+              <Package className={`${isCaptain ? 'w-4 h-4' : 'w-5 h-5'} text-blue-600`} />
+              Bước 4: Hàng hóa, Áo phao &amp; Ghi chú
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className={`${isCaptain ? 'text-[11px]' : 'text-xs'} text-slate-500`}>
               Trọng tải hàng cho phép của tàu {selectedVessel?.name}: <strong>{selectedVessel?.maxCargoTons} tấn</strong>
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-            <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
-              <label className="block font-bold text-slate-800 text-sm">
+          <div className={`grid grid-cols-1 ${isCaptain ? 'md:grid-cols-3 gap-2.5' : 'sm:grid-cols-2 gap-4'} text-xs`}>
+            <div className={`${isCaptain ? 'p-3 rounded-xl space-y-2' : 'p-4 rounded-2xl space-y-3'} bg-slate-50 border border-slate-200`}>
+              <label className={`block font-bold text-slate-800 ${isCaptain ? 'text-xs' : 'text-sm'}`}>
                 Tổng khối lượng hàng hóa (tấn) (*):
               </label>
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <input
                   type="number"
                   step="0.05"
@@ -4654,45 +6145,85 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                   max={20}
                   value={cargoTons}
                   onChange={(e) => setCargoTons(parseFloat(e.target.value) || 0)}
-                  className="w-full min-w-0 sm:flex-1 p-3 text-2xl font-black text-slate-900 border-2 border-slate-300 rounded-xl bg-white"
+                  className={`w-full min-w-0 flex-1 ${
+                    isCaptain ? 'px-2.5 py-1.5 text-base border' : 'p-3 text-2xl border-2'
+                  } font-black text-slate-900 border-slate-300 rounded-xl bg-white tabular-nums`}
                 />
                 <button
                   type="button"
                   onClick={() => setCargoTons(0)}
-                  className="w-full sm:w-auto px-3 py-2.5 sm:py-3 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
+                  className={`${
+                    isCaptain ? 'px-2.5 py-2 text-[11px]' : 'px-3 py-2.5 sm:py-3 text-xs'
+                  } bg-white border border-slate-300 hover:bg-slate-100 rounded-xl font-semibold cursor-pointer shrink-0 whitespace-nowrap`}
                 >
-                  Không chở hàng
+                  0 tấn
                 </button>
               </div>
 
               {cargoTons > (selectedVessel?.maxCargoTons || 4.25) ? (
-                <p className="text-xs font-bold text-red-600 flex items-center gap-1">
-                  <AlertTriangle className="w-4 h-4" />
-                  Vượt tải trọng! Tàu chỉ được chở tối đa {selectedVessel?.maxCargoTons} tấn.
+                <p className="text-[11px] font-bold text-red-600 flex items-center gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  Vượt tải trọng! Tối đa {selectedVessel?.maxCargoTons} tấn.
                 </p>
               ) : (
-                <p className="text-xs text-emerald-700 font-semibold">
-                  ✓ Hàng hóa trong giới hạn tải trọng an toàn ({cargoTons}/{selectedVessel?.maxCargoTons} tấn).
+                <p className="text-[11px] text-emerald-700 font-semibold">
+                  ✓ Trong giới hạn an toàn ({cargoTons}/{selectedVessel?.maxCargoTons} tấn).
                 </p>
               )}
             </div>
 
-            <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
-              <label className="block font-bold text-slate-800 text-sm">
+            <div className={`${isCaptain ? 'p-3 rounded-xl space-y-2' : 'p-4 rounded-2xl space-y-3'} bg-slate-50 border border-slate-200`}>
+              <label className={`block font-bold text-slate-800 ${isCaptain ? 'text-xs' : 'text-sm'}`}>
                 Mô tả loại hàng hóa xếp trên tàu:
               </label>
               <textarea
-                rows={3}
+                rows={isCaptain ? 2 : 3}
                 value={cargoDescription}
                 onChange={(e) => setCargoDescription(e.target.value)}
                 placeholder="VD: Nhu yếu phẩm tươi sống, rau củ quả, bình nước khoáng..."
-                className="w-full p-2.5 text-xs border border-slate-300 rounded-xl bg-white"
+                className="w-full p-2 text-xs border border-slate-300 rounded-xl bg-white"
               />
+            </div>
+
+            {/* Áo phao cứu sinh — đưa lên cùng hàng ở màn hình tablet/desktop cho Chủ tàu */}
+            <div
+              className={`${
+                isCaptain ? 'p-3 rounded-xl space-y-1.5' : 'sm:col-span-2 p-4 rounded-2xl space-y-2'
+              } bg-emerald-50 border border-emerald-300 text-xs`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <label className={`font-bold text-emerald-950 flex items-center gap-1.5 ${isCaptain ? 'text-xs' : 'text-sm'}`}>
+                  <LifeBuoy className="w-4 h-4 text-emerald-700 shrink-0" />
+                  Số áo phao có sẵn trên tàu (*):
+                </label>
+                {!isCaptain && (
+                  <span className="text-emerald-800 font-bold">
+                    Cần tối thiểu: {passengers.length + crewMembers.length} cái (100% người có áo phao)
+                  </span>
+                )}
+              </div>
+              <input
+                type="number"
+                min={0}
+                value={actualLifeJackets}
+                onChange={(e) => {
+                  lifeJacketsManuallyEditedRef.current = true;
+                  setActualLifeJackets(Math.max(0, parseInt(e.target.value) || 0));
+                }}
+                className={`${
+                  isCaptain ? 'w-full px-2.5 py-1.5 text-base' : 'w-full sm:w-48 p-2.5 text-lg'
+                } font-black border border-emerald-400 rounded-xl bg-white tabular-nums`}
+              />
+              <p className="text-[10.5px] text-emerald-900 font-semibold leading-snug tabular-nums">
+                Mặc định: {selectedVessel?.maxPassengers || 0} sức chở + {crewMembers.length || selectedVessel?.minCrew || 0} thuyền viên ={' '}
+                <strong>{(selectedVessel?.maxPassengers || 0) + (crewMembers.length || selectedVessel?.minCrew || 0)} cái</strong>
+                {isCaptain && ` • Tối thiểu chuyến này: ${passengers.length + crewMembers.length} cái`}
+              </p>
             </div>
           </div>
 
           {/* Hàng quá cảnh */}
-          <div className="pt-2 border-t">
+          <div className="pt-1.5 border-t">
             {!hasTransitCargo ? (
               <button
                 type="button"
@@ -4702,8 +6233,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 + Có hàng quá cảnh (Mở rộng mục 13)
               </button>
             ) : (
-              <div className="p-4 bg-amber-50 rounded-2xl border border-amber-300 space-y-2">
-                <div className="flex items-center justify-between">
+              <div className={`${isCaptain ? 'p-2.5 rounded-xl' : 'p-4 rounded-2xl'} bg-amber-50 border border-amber-300 space-y-1.5`}>
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-amber-900 uppercase">
                     Thông tin hàng quá cảnh:
                   </span>
@@ -4712,7 +6243,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                     onClick={() => setHasTransitCargo(false)}
                     className="text-xs text-red-600 hover:underline cursor-pointer font-semibold"
                   >
-                    Đóng lại (Không có hàng quá cảnh)
+                    Đóng lại
                   </button>
                 </div>
                 <input
@@ -4725,26 +6256,6 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
               </div>
             )}
           </div>
-
-          {/* Áo phao cứu sinh */}
-          <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-300 space-y-2 text-xs">
-            <div className="flex items-center justify-between">
-              <label className="font-bold text-emerald-950 flex items-center gap-1.5 text-sm">
-                <LifeBuoy className="w-4 h-4 text-emerald-700" />
-                Số áo phao có sẵn trên tàu (*):
-              </label>
-              <span className="text-emerald-800 font-bold">
-                Cần tối thiểu: {passengers.length + crewMembers.length} cái (100% người có áo phao)
-              </span>
-            </div>
-            <input
-              type="number"
-              min={0}
-              value={actualLifeJackets}
-              onChange={(e) => setActualLifeJackets(parseInt(e.target.value) || 0)}
-              className="w-full sm:w-48 p-2.5 text-lg font-black border border-emerald-400 rounded-xl bg-white"
-            />
-          </div>
         </div>
       )}
 
@@ -4752,11 +6263,24 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       {/* BƯỚC 5: HỒ SƠ VÀ GIẤY TỜ CHỨNG THỰC ĐÍNH KÈM (DẠNG DANH SÁCH) */}
       {/* ======================================================== */}
       {currentStep === 5 && (() => {
-        const regDoc = uploadedDocuments.find((d) => d.category === 'REGISTRATION_CERT');
-        const safetyDoc = uploadedDocuments.find((d) => d.category === 'TECH_SAFETY_CERT');
-        const insuranceDoc = uploadedDocuments.find((d) => d.category === 'CIVIL_INSURANCE');
-        const feeDocs = uploadedDocuments.filter((d) => d.category === 'FEE_RECEIPT');
-        const otherDocs = uploadedDocuments.filter((d) => d.category === 'OTHER');
+        const regDoc = activeUploadedDocuments.find((d) => d.category === 'REGISTRATION_CERT');
+        const safetyDoc = activeUploadedDocuments.find((d) => d.category === 'TECH_SAFETY_CERT');
+        const insuranceDoc = activeUploadedDocuments.find((d) => d.category === 'CIVIL_INSURANCE');
+        const feeDocs = activeUploadedDocuments.filter(
+          (d) => d.category === 'FEE_RECEIPT' && hasRealUploadedFile(d)
+        );
+        const otherDocs = activeUploadedDocuments.filter((d) => d.category === 'OTHER');
+
+        const regServerMissing = isDocMissingOnServer(regDoc);
+        const regServerFailed = !regServerMissing && isDocServerUploadFailed(regDoc);
+        const safetyServerMissing = isDocMissingOnServer(safetyDoc);
+        const safetyServerFailed = !safetyServerMissing && isDocServerUploadFailed(safetyDoc);
+        const insuranceServerMissing = isDocMissingOnServer(insuranceDoc);
+        const insuranceServerFailed = !insuranceServerMissing && isDocServerUploadFailed(insuranceDoc);
+        const feeHasServerIssue = feeDocs.some((d) => isDocMissingOnServer(d) || isDocServerUploadFailed(d));
+        const otherServerIssueCount = otherDocs.filter(
+          (d) => isDocMissingOnServer(d) || isDocServerUploadFailed(d)
+        ).length;
 
         const isSafetyExpired = Boolean(
           selectedVessel?.registryExpireDate && selectedVessel.registryExpireDate < todayIso
@@ -4764,42 +6288,167 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         const isInsuranceExpired = Boolean(
           selectedVessel?.civilInsuranceExpireDate && selectedVessel.civilInsuranceExpireDate < todayIso
         );
-        const hasValidFee = feeDocs.length > 0 || feeTransactionCode.trim().length > 0;
+        const hasValidFee = !feeHasServerIssue && feeDocs.length > 0;
 
-        // Tổng số mục bắt buộc & số mục thiếu/hết hạn cần cảnh báo
+        // Tổng số mục bắt buộc & số mục thiếu/hết hạn/mất tệp trên máy chủ cần cảnh báo
         const vesselRequiredMissing =
-          (!regDoc ? 1 : 0) +
-          (!safetyDoc || isSafetyExpired ? 1 : 0) +
-          (!insuranceDoc && isInsuranceExpired ? 1 : 0);
+          (!regDoc || regServerMissing || regServerFailed ? 1 : 0) +
+          (!safetyDoc || isSafetyExpired || safetyServerMissing || safetyServerFailed ? 1 : 0) +
+          ((!insuranceDoc && isInsuranceExpired) || insuranceServerMissing || insuranceServerFailed ? 1 : 0);
         const feeMissing = hasValidFee ? 0 : 1;
-        const totalRequiredItems = 3 + crewCertChecks.length + 1;
+        const totalRequiredItems = 3 + crewCertChecks.length + 1 + otherServerIssueCount;
         const totalMissingCount =
           vesselRequiredMissing +
           (!insuranceDoc && !isInsuranceExpired ? 1 : 0) +
           missingOrExpiredCrewCerts.length +
-          feeMissing;
+          feeMissing +
+          otherServerIssueCount;
         const totalReadyCount = Math.max(0, totalRequiredItems - totalMissingCount);
 
+        const renderStep5Item = ({
+          itemKey,
+          stt,
+          title,
+          subtitle,
+          tone,
+          isEvenRow,
+          statusBadge,
+          content,
+          actions,
+        }: {
+          itemKey: string;
+          stt: number;
+          title: React.ReactNode;
+          subtitle?: React.ReactNode;
+          tone: 'error' | 'warning' | 'ok';
+          isEvenRow?: boolean;
+          statusBadge: React.ReactNode;
+          content: React.ReactNode;
+          actions: React.ReactNode;
+        }) => {
+          if (isCaptain) {
+            return (
+              <div
+                key={itemKey}
+                className={`rounded-xl border overflow-hidden bg-white shadow-[0_2px_6px_-4px_rgba(10,60,130,0.08)] transition-colors ${
+                  tone === 'error'
+                    ? 'border-red-300'
+                    : tone === 'warning'
+                    ? 'border-amber-300'
+                    : 'border-[#cfe0f5]'
+                }`}
+              >
+                {/* Header riêng gọn của từng mục 1, 2, 3, ... */}
+                <div
+                  className={`px-2.5 py-1.5 border-b flex flex-wrap items-center justify-between gap-1.5 ${
+                    tone === 'error'
+                      ? 'bg-red-50/90 border-red-200'
+                      : tone === 'warning'
+                      ? 'bg-amber-50/90 border-amber-200'
+                      : 'bg-[#edf4fe] border-[#cfe0f5]'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    <span
+                      className={`inline-flex items-center justify-center w-5 h-5 rounded-full text-[10px] font-black tabular-nums shrink-0 ${
+                        tone === 'error'
+                          ? 'bg-red-600 text-white'
+                          : tone === 'warning'
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-[#072b61] text-white'
+                      }`}
+                    >
+                      {stt}
+                    </span>
+                    <span className="font-extrabold text-slate-900 text-xs leading-snug break-words">
+                      {title}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">{statusBadge}</div>
+                </div>
+
+                {/* Nội dung tệp đính kèm & thao tác bên trong khối */}
+                <div className="p-2.5 bg-white flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+                  <div className="flex-1 min-w-0 flex flex-col gap-1">
+                    {subtitle}
+                    {content}
+                  </div>
+                  <div className="w-full lg:w-auto shrink-0 pt-2 border-t border-slate-100 lg:border-t-0 lg:pt-0 flex flex-wrap items-center justify-end gap-1.5">
+                    {actions}
+                  </div>
+                </div>
+              </div>
+            );
+          }
+
+          const rowBgClass =
+            tone === 'error'
+              ? isEvenRow
+                ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500'
+                : 'bg-red-50/70 hover:bg-red-100/75 border-l-4 border-l-red-500'
+              : tone === 'warning'
+              ? isEvenRow
+                ? 'bg-amber-100/65 hover:bg-amber-100/90 border-l-4 border-l-amber-400'
+                : 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400'
+              : isEvenRow
+              ? 'bg-[#eaf2fc] hover:bg-[#dceafb]'
+              : 'bg-white hover:bg-blue-50/70';
+
+          return (
+            <div
+              key={itemKey}
+              className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-2.5 lg:gap-0 transition-colors ${rowBgClass}`}
+            >
+              <div className="hidden lg:flex lg:w-10 xl:w-11 shrink-0 py-3 px-3 items-start justify-center font-bold text-slate-500 tabular-nums">
+                {stt}
+              </div>
+              <div className="w-full lg:flex-[1.2] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
+                <p className="font-bold text-slate-900 flex items-start gap-2 lg:block">
+                  <span className="lg:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#d9e8fc] text-[#07244d] text-[10px] font-extrabold shrink-0 mt-0.5 tabular-nums">
+                    {stt}
+                  </span>
+                  <span>{title}</span>
+                </p>
+                {subtitle}
+              </div>
+              <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-3 lg:px-3 flex items-center justify-between lg:block gap-2">
+                <span className="lg:hidden text-[11px] font-semibold text-slate-500">Tình trạng:</span>
+                {statusBadge}
+              </div>
+              <div className="w-full lg:flex-[1.35] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
+                {content}
+              </div>
+              <div className="w-full lg:w-48 xl:w-52 shrink-0 pt-2.5 border-t border-slate-200/70 lg:border-t-0 lg:pt-3 lg:py-3 lg:px-3 flex items-center lg:justify-end">
+                <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
+                  {actions}
+                </div>
+              </div>
+            </div>
+          );
+        };
+
         return (
-        <div className="space-y-5">
+        <div className={isCaptain ? 'space-y-2.5' : 'space-y-5'}>
           {/* Tiêu đề & nút đồng bộ */}
-          <div className="border-b pb-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className={`border-b ${isCaptain ? 'pb-2' : 'pb-3'} flex flex-col lg:flex-row lg:items-center justify-between gap-2`}>
             <div className="min-w-0">
-              <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                <Paperclip className="w-5 h-5 text-blue-600 shrink-0" />
+              <h2 className={`${isCaptain ? 'text-sm sm:text-base' : 'text-base'} font-extrabold text-slate-900 flex items-center gap-1.5`}>
+                <Paperclip className={`${isCaptain ? 'w-4 h-4' : 'w-5 h-5'} text-blue-600 shrink-0`} />
                 <span>Bước 5: Hồ sơ và Giấy tờ chứng thực đính kèm</span>
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+              <p className={`${isCaptain ? 'text-[11px]' : 'text-xs'} text-slate-500 mt-0.5 leading-snug`}>
                 Phương tiện: <strong className="text-slate-800">{selectedVessel?.name} ({selectedVessel?.regNumber})</strong> • Thuyền trưởng:{' '}
                 <strong className="text-slate-800">{crewCatalog.find((c) => c.id === selectedCaptainId)?.fullName || selectedVessel?.captainName || '—'}</strong>
               </p>
             </div>
 
-            <div className="w-full lg:w-auto flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
+            <div className="w-full lg:w-auto flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => void handleRunSequentialStep5AiCheck()}
-                className={`w-full sm:flex-1 lg:flex-initial justify-center px-3.5 py-2 text-xs font-bold rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-2xs border ${
+                className={`flex-1 lg:flex-initial justify-center ${
+                  isCaptain ? 'px-2.5 py-1.5 text-[11px] rounded-lg' : 'px-3.5 py-2 text-xs rounded-xl'
+                } font-bold flex items-center gap-1.5 transition cursor-pointer shadow-2xs border ${
                   batchAiProgress?.running
                     ? 'text-rose-800 bg-rose-50 hover:bg-rose-100 border-rose-300'
                     : 'text-blue-800 bg-blue-50 hover:bg-blue-100 border-blue-300'
@@ -4807,13 +6456,13 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 title="Kiểm tra AI lần lượt từng giấy tờ, có thời gian chờ và tự thử lại khi gặp lỗi 429"
               >
                 {batchAiProgress?.running ? (
-                  <Loader2 className="w-4 h-4 text-rose-600 animate-spin shrink-0" />
+                  <Loader2 className="w-3.5 h-3.5 text-rose-600 animate-spin shrink-0" />
                 ) : (
-                  <Sparkles className="w-4 h-4 text-blue-600 shrink-0" />
+                  <Sparkles className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                 )}
                 <span>
                   {batchAiProgress?.running
-                    ? `Dừng kiểm tra AI (${batchAiProgress.current}/${batchAiProgress.total})`
+                    ? `Dừng AI (${batchAiProgress.current}/${batchAiProgress.total})`
                     : 'Kiểm tra AI lần lượt'}
                 </span>
               </button>
@@ -4821,21 +6470,23 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 type="button"
                 disabled={isSyncingReusedDocs}
                 onClick={handleReloadDefaultShipDocs}
-                className="w-full sm:flex-1 lg:flex-initial justify-center px-3.5 py-2 text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-2xs disabled:opacity-60"
+                className={`flex-1 lg:flex-initial justify-center ${
+                  isCaptain ? 'px-2.5 py-1.5 text-[11px] rounded-lg' : 'px-3.5 py-2 text-xs rounded-xl'
+                } font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 flex items-center gap-1.5 transition cursor-pointer shadow-2xs disabled:opacity-60`}
                 title="Tự động nạp và sao chép các giấy tờ tái sử dụng của tàu và thuyền viên sang thư mục hồ sơ hiện tại"
               >
                 {isSyncingReusedDocs ? (
-                  <Loader2 className="w-4 h-4 text-emerald-600 animate-spin shrink-0" />
+                  <Loader2 className="w-3.5 h-3.5 text-emerald-600 animate-spin shrink-0" />
                 ) : (
-                  <RotateCcw className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <RotateCcw className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                 )}
-                <span>{isSyncingReusedDocs ? 'Đang sao chép tệp...' : 'Đồng bộ giấy tờ dùng lại của tàu'}</span>
+                <span>{isSyncingReusedDocs ? 'Đang sao chép...' : isCaptain ? 'Đồng bộ giấy tờ tàu' : 'Đồng bộ giấy tờ dùng lại của tàu'}</span>
               </button>
             </div>
           </div>
 
           {batchAiProgress?.running && (
-            <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-start sm:items-center gap-2 min-w-0">
                 <Loader2 className="w-4 h-4 text-blue-600 animate-spin shrink-0 mt-0.5 sm:mt-0" />
                 <div className="min-w-0">
@@ -4858,35 +6509,104 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 onClick={() => {
                   batchAiCancelRef.current = true;
                 }}
-                className="w-full sm:w-auto justify-center px-3 py-1.5 sm:py-1 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 font-bold text-[11px] cursor-pointer shrink-0 inline-flex items-center"
+                className="w-full sm:w-auto justify-center px-3 py-1 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 font-bold text-[11px] cursor-pointer shrink-0 inline-flex items-center"
               >
                 Dừng lại
               </button>
             </div>
           )}
 
+          {/* Thông báo lỗi trực tiếp tại Bước 5 cho tài khoản chủ tàu nếu có giấy tờ không còn trên máy chủ */}
+          {isCaptain && missingServerDocsInfo.hasStep5Missing && (
+            <div className="p-2.5 sm:p-3 rounded-xl bg-red-50 border border-red-300 text-red-950 space-y-2 text-xs">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1">
+                  <p className="font-extrabold text-red-900">
+                    Lỗi tệp giấy tờ ({missingServerDocsInfo.allMissingItems.length} tệp):{' '}
+                    {FILE_NOT_FOUND_ON_SERVER_MESSAGE}
+                  </p>
+                  <p className="text-[11px] text-red-800 mt-0.5 leading-snug">
+                    Các giấy tờ dưới đây không còn tệp lưu trên máy chủ nên không thể nộp hồ sơ. Vui lòng bấm <strong>Tải lại ngay</strong> để bổ sung bản ảnh hoặc PDF hợp lệ.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-col gap-1.5 pl-0 sm:pl-6">
+                {missingServerDocsInfo.allMissingItems.map((item) => {
+                  const isUploadingItem =
+                    item.type === 'CREW'
+                      ? Boolean(item.crewId && uploadingCrewCertId === item.crewId)
+                      : uploadingCategory === item.category;
+                  return (
+                    <div
+                      key={item.key}
+                      className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-red-200"
+                    >
+                      <div className="min-w-0 flex-1 text-[11px] leading-snug">
+                        <span className="font-extrabold text-slate-900">{item.label}</span>
+                        <span className="mx-1.5 text-slate-400">·</span>
+                        <span className="font-mono text-red-700 break-all">{item.fileName}</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isUploadingItem}
+                        onClick={() => {
+                          if (item.type === 'CREW') {
+                            if (item.crewId) {
+                              triggerCrewCertUpload(item.crewId);
+                            } else {
+                              triggerCategoryDocUpload('CREW_CERTIFICATE');
+                            }
+                          } else {
+                            triggerCategoryDocUpload(item.category);
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-extrabold text-[11px] inline-flex items-center gap-1 cursor-pointer transition disabled:opacity-60 whitespace-nowrap shrink-0"
+                      >
+                        {isUploadingItem ? (
+                          <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                        ) : (
+                          <Upload className="w-3 h-3 shrink-0" />
+                        )}
+                        <span>{isUploadingItem ? 'Đang tải...' : 'Tải lại ngay'}</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Thanh tổng hợp tình trạng hồ sơ giấy tờ */}
           <div
-            className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 text-xs ${
-              totalMissingCount > 0
+            className={`${
+              isCaptain ? 'p-2.5 rounded-xl gap-2' : 'p-3.5 rounded-2xl gap-3'
+            } border flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between text-xs ${
+              isCaptain && missingServerDocsInfo.hasStep5Missing
+                ? 'bg-red-50/90 border-red-300 text-red-950'
+                : totalMissingCount > 0
                 ? 'bg-amber-50/90 border-amber-300 text-amber-950'
                 : 'bg-emerald-50/90 border-emerald-300 text-emerald-950'
             }`}
           >
             <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
-              {totalMissingCount > 0 ? (
+              {isCaptain && missingServerDocsInfo.hasStep5Missing ? (
+                <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5 sm:mt-0" />
+              ) : totalMissingCount > 0 ? (
                 <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
               ) : (
                 <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5 sm:mt-0" />
               )}
               <div className="min-w-0">
                 <p className="font-extrabold">
-                  {totalMissingCount > 0
+                  {isCaptain && missingServerDocsInfo.hasStep5Missing
+                    ? `Lỗi: Có ${missingServerDocsInfo.allMissingItems.length} tệp không còn trên máy chủ – vui lòng tải lại để bổ sung`
+                    : totalMissingCount > 0
                     ? `Cảnh báo: Còn ${totalMissingCount} mục giấy tờ chưa đủ hoặc đã hết hạn cần bổ sung`
                     : 'Đầy đủ hồ sơ và giấy tờ chứng thực hợp lệ'}
                 </p>
                 <p className="text-[11px] opacity-85 mt-0.5 leading-relaxed">
-                  Các giấy tờ dài hạn đã lưu trên hệ thống được tự động đọc lại. Bấm nút <strong>Bổ sung</strong> tại từng dòng bị cảnh báo để tải ảnh hoặc file PDF tương ứng.
+                  Các giấy tờ dài hạn đã lưu trên hệ thống được tự động đọc lại. Bấm nút <strong>Bổ sung</strong> hoặc <strong>Tải lại</strong> tại từng dòng bị cảnh báo để tải ảnh hoặc file PDF tương ứng.
                 </p>
               </div>
             </div>
@@ -4923,226 +6643,241 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           {/* ======================================================= */}
           {/* DANH SÁCH THỐNG NHẤT HỒ SƠ & GIẤY TỜ CHỨNG THỰC ĐÍNH KÈM (FLEXBOX LINH HOẠT) */}
           {/* ======================================================= */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden text-xs">
-            <div className="lg:overflow-x-auto">
-              <div className="w-full lg:min-w-[820px] flex flex-col">
-                {/* Hàng tiêu đề lưới bảng (hiển thị trên màn hình lớn lg+) */}
-                <div className="hidden lg:flex items-center bg-[#d9e8fc] text-[#07244d] uppercase text-[10px] font-extrabold border-b border-[#bdd5f6]">
-                  <div className="py-3 px-3 lg:w-10 xl:w-11 shrink-0 text-center">STT</div>
-                  <div className="py-3 px-3 lg:flex-[1.2] min-w-0">Hồ sơ / Giấy tờ chứng thực</div>
-                  <div className="py-3 px-3 lg:w-40 xl:w-44 shrink-0">Tình trạng</div>
-                  <div className="py-3 px-3 lg:flex-[1.35] min-w-0">Tệp đính kèm / Hiệu lực</div>
-                  <div className="py-3 px-3 lg:w-48 xl:w-52 shrink-0 text-right">Thao tác</div>
-                </div>
+          <div
+            className={
+              isCaptain
+                ? 'bg-white text-xs'
+                : 'bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden text-xs'
+            }
+          >
+            <div className={isCaptain ? '' : 'lg:overflow-x-auto'}>
+              <div className={`w-full flex flex-col ${isCaptain ? 'gap-[5px]' : 'lg:min-w-[820px]'}`}>
+                {/* Hàng tiêu đề lưới bảng (chỉ hiển thị cho các nhóm tài khoản không phải Chủ tàu trên lg+) */}
+                {!isCaptain && (
+                  <div className="hidden lg:flex items-center bg-[#d9e8fc] text-[#07244d] uppercase text-[10px] font-extrabold border-b border-[#bdd5f6]">
+                    <div className="py-3 px-3 lg:w-10 xl:w-11 shrink-0 text-center">STT</div>
+                    <div className="py-3 px-3 lg:flex-[1.2] min-w-0">Hồ sơ / Giấy tờ chứng thực</div>
+                    <div className="py-3 px-3 lg:w-40 xl:w-44 shrink-0">Tình trạng</div>
+                    <div className="py-3 px-3 lg:flex-[1.35] min-w-0">Tệp đính kèm / Hiệu lực</div>
+                    <div className="py-3 px-3 lg:w-48 xl:w-52 shrink-0 text-right">Thao tác</div>
+                  </div>
+                )}
 
-                <div className="flex flex-col divide-y divide-slate-200">
+                <div className={`flex flex-col ${isCaptain ? 'gap-[5px]' : 'divide-y divide-slate-200'}`}>
                   {/* NHÓM I: GIẤY TỜ PHƯƠNG TIỆN VR-SB */}
-                  <div className="bg-slate-100 py-2 px-3.5 lg:px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
+                  <div
+                    className={`bg-slate-100 py-2 px-3.5 lg:px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide ${
+                      isCaptain ? 'rounded-xl border border-slate-200' : ''
+                    }`}
+                  >
                     I. Giấy tờ phương tiện VR-SB ({selectedVessel?.name} — {selectedVessel?.regNumber})
                   </div>
 
-                  {/* 1. GCN Đăng ký phương tiện (dòng lẻ) */}
-                  <div
-                    className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-2.5 lg:gap-0 transition-colors ${
-                      !regDoc
-                        ? 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400'
-                        : 'bg-white hover:bg-blue-50/70'
-                    }`}
-                  >
-                    <div className="hidden lg:flex lg:w-10 xl:w-11 shrink-0 py-3 px-3 items-start justify-center font-bold text-slate-500 tabular-nums">
-                      1
-                    </div>
-                    <div className="w-full lg:flex-[1.2] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
-                      <p className="font-bold text-slate-900 flex items-start gap-2 lg:block">
-                        <span className="lg:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#d9e8fc] text-[#07244d] text-[10px] font-extrabold shrink-0 mt-0.5 tabular-nums">
-                          1
-                        </span>
-                        <span>Giấy chứng nhận đăng ký phương tiện thủy nội địa</span>
-                      </p>
+                  {/* 1. GCN Đăng ký phương tiện */}
+                  {renderStep5Item({
+                    itemKey: 'doc-1-reg',
+                    stt: 1,
+                    title: 'Giấy chứng nhận đăng ký phương tiện thủy nội địa',
+                    subtitle: (
                       <div>
                         <span className="inline-block text-[10px] font-semibold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
                           Bắt buộc • Tự động dùng lại
                         </span>
                       </div>
-                    </div>
-                    <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-3 lg:px-3 flex items-center justify-between lg:block gap-2">
-                      <span className="lg:hidden text-[11px] font-semibold text-slate-500">Tình trạng:</span>
-                      {regDoc ? (
-                        hasRealUploadedFile(regDoc) ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                            <CheckCircle2 className="w-3 h-3 shrink-0" />
-                            <span>Đã có (Hợp lệ)</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
-                            <AlertTriangle className="w-3 h-3 shrink-0" />
-                            <span>Chưa có bản ảnh/PDF</span>
-                          </span>
-                        )
-                      ) : (
+                    ),
+                    tone:
+                      regServerMissing || regServerFailed
+                        ? 'error'
+                        : !regDoc || !hasRealUploadedFile(regDoc)
+                        ? 'warning'
+                        : 'ok',
+                    isEvenRow: false,
+                    statusBadge: regDoc ? (
+                      regServerMissing ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
                           <AlertTriangle className="w-3 h-3 shrink-0" />
-                          <span>Thiếu — Cần bổ sung</span>
+                          <span>Thiếu tệp máy chủ</span>
                         </span>
-                      )}
-                    </div>
-                    <div className="w-full lg:flex-[1.35] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
-                      {regDoc ? (
-                        <div className="space-y-0.5">
-                          <div className="flex items-start sm:items-center gap-1.5 min-w-0">
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
-                              {regDoc.fileType}
-                            </span>
-                            <span className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[240px]" title={regDoc.fileName}>
-                              {regDoc.fileName}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-500">
-                            {hasRealUploadedFile(regDoc)
-                              ? regDoc.validUntil || 'Hiệu lực lâu dài'
-                              : 'Bản tham chiếu điện tử (chưa tải ảnh/PDF lên máy chủ — bấm Tải ảnh/PDF để lưu bản gốc)'}
-                          </p>
-                          {renderVesselDocAiResultBox(regDoc)}
-                        </div>
-                      ) : (
-                        <p className="text-[11px] font-semibold text-red-700">
-                          Chưa có bản scan/ảnh Giấy đăng ký phương tiện. Vui lòng bấm Bổ sung.
-                        </p>
-                      )}
-                    </div>
-                    <div className="w-full lg:w-48 xl:w-52 shrink-0 pt-2.5 border-t border-slate-200/70 lg:border-t-0 lg:pt-3 lg:py-3 lg:px-3 flex items-center lg:justify-end">
-                      <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
-                        {regDoc ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => setPreviewDocModal(regDoc)}
-                              className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                            >
-                              <Eye className="w-3.5 h-3.5 shrink-0" />
-                              <span>Xem</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={uploadingCategory === 'REGISTRATION_CERT'}
-                              onClick={() => triggerCategoryDocUpload('REGISTRATION_CERT')}
-                              className={`flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap ${
-                                hasRealUploadedFile(regDoc)
-                                  ? 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                                  : 'bg-amber-600 hover:bg-amber-700 text-white shadow-2xs'
-                              }`}
-                            >
-                              {uploadingCategory === 'REGISTRATION_CERT' ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                              ) : (
-                                <Upload className="w-3.5 h-3.5 shrink-0" />
-                              )}
-                              <span>{hasRealUploadedFile(regDoc) ? 'Thay tệp' : 'Tải ảnh/PDF'}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveUploadedDoc(regDoc.id)}
-                              className="p-2 lg:p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer shrink-0"
-                              title="Xóa tệp"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={uploadingCategory === 'REGISTRATION_CERT'}
-                            onClick={() => triggerCategoryDocUpload('REGISTRATION_CERT')}
-                            className="w-full lg:w-auto justify-center px-3 py-2 lg:py-1.5 rounded-lg text-[11px] font-extrabold bg-amber-600 hover:bg-amber-700 text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                          >
-                            {uploadingCategory === 'REGISTRATION_CERT' ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                            ) : (
-                              <Upload className="w-3.5 h-3.5 shrink-0" />
-                            )}
-                            <span>Bổ sung</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 2. GCN An toàn kỹ thuật & BVMT (Đăng kiểm) (dòng chẵn) */}
-                  <div
-                    className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-2.5 lg:gap-0 transition-colors ${
-                      !safetyDoc || isSafetyExpired
-                        ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500'
-                        : 'bg-[#eaf2fc] hover:bg-[#dceafb]'
-                    }`}
-                  >
-                    <div className="hidden lg:flex lg:w-10 xl:w-11 shrink-0 py-3 px-3 items-start justify-center font-bold text-slate-500 tabular-nums">
-                      2
-                    </div>
-                    <div className="w-full lg:flex-[1.2] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
-                      <p className="font-bold text-slate-900 flex items-start gap-2 lg:block">
-                        <span className="lg:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-blue-200/80 text-blue-900 text-[10px] font-extrabold shrink-0 mt-0.5 tabular-nums">
-                          2
-                        </span>
-                        <span>Giấy CN an toàn kỹ thuật và BVMT (Đăng kiểm VR-SB)</span>
-                      </p>
-                      <div>
-                        <span className="inline-block text-[10px] font-semibold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
-                          Bắt buộc • Hạn đăng kiểm: {selectedVessel?.registryExpireDate ? formatDate(selectedVessel.registryExpireDate) : 'Chưa rõ'}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-3 lg:px-3 flex items-center justify-between lg:block gap-2">
-                      <span className="lg:hidden text-[11px] font-semibold text-slate-500">Tình trạng:</span>
-                      {!safetyDoc ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
+                      ) : regServerFailed ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300">
                           <AlertTriangle className="w-3 h-3 shrink-0" />
-                          <span>Thiếu — Cần bổ sung</span>
+                          <span>Lưu máy chủ lỗi</span>
                         </span>
-                      ) : isSafetyExpired ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
-                          <AlertTriangle className="w-3 h-3 shrink-0" />
-                          <span>Hết hạn đăng kiểm</span>
-                        </span>
-                      ) : hasRealUploadedFile(safetyDoc) ? (
+                      ) : hasRealUploadedFile(regDoc) ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
                           <CheckCircle2 className="w-3 h-3 shrink-0" />
-                          <span>Đã có (Còn hạn)</span>
+                          <span>Đã có (Hợp lệ)</span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
                           <AlertTriangle className="w-3 h-3 shrink-0" />
                           <span>Chưa có bản ảnh/PDF</span>
                         </span>
-                      )}
-                    </div>
-                    <div className="w-full lg:flex-[1.35] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
-                      {safetyDoc ? (
-                        <div className="space-y-0.5">
-                          <div className="flex items-start sm:items-center gap-1.5 min-w-0">
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
-                              {safetyDoc.fileType}
-                            </span>
-                            <span className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[240px]" title={safetyDoc.fileName}>
-                              {safetyDoc.fileName}
-                            </span>
-                          </div>
-                          <p className={`text-[11px] ${isSafetyExpired ? 'text-red-700 font-bold' : 'text-slate-500'}`}>
-                            {isSafetyExpired
-                              ? `Cảnh báo: Hết hạn đăng kiểm ngày ${formatDate(selectedVessel?.registryExpireDate)} — Cần bổ sung bản gia hạn mới.`
-                              : hasRealUploadedFile(safetyDoc)
-                              ? `Hiệu lực đến: ${safetyDoc.validUntil || formatDate(selectedVessel?.registryExpireDate)}`
-                              : `Hiệu lực đến: ${safetyDoc.validUntil || formatDate(selectedVessel?.registryExpireDate)} • Chưa tải bản ảnh/PDF gốc lên máy chủ`}
-                          </p>
-                          {renderVesselDocAiResultBox(safetyDoc)}
+                      )
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>Thiếu — Cần bổ sung</span>
+                      </span>
+                    ),
+                    content: regDoc ? (
+                      <div className="space-y-0.5">
+                        <div className="flex items-start sm:items-center gap-1.5 min-w-0">
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
+                            {regDoc.fileType}
+                          </span>
+                          <span
+                            className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[320px]"
+                            title={regDoc.fileName}
+                          >
+                            {regDoc.fileName}
+                          </span>
                         </div>
-                      ) : (
-                        <p className="text-[11px] font-semibold text-red-700">
-                          Chưa có Giấy CN an toàn KT &amp; BVMT. Vui lòng bấm Bổ sung.
+                        <p className="text-[11px] text-slate-500">
+                          {hasRealUploadedFile(regDoc)
+                            ? regDoc.validUntil || 'Hiệu lực lâu dài'
+                            : 'Bản tham chiếu điện tử (chưa tải ảnh/PDF lên máy chủ — bấm Tải ảnh/PDF để lưu bản gốc)'}
                         </p>
-                      )}
-                    </div>
-                    <div className="w-full lg:w-48 xl:w-52 shrink-0 pt-2.5 border-t border-blue-200/70 lg:border-t-0 lg:pt-3 lg:py-3 lg:px-3 flex items-center lg:justify-end">
-                      <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
+                        {renderVesselDocAiResultBox(regDoc)}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] font-semibold text-red-700">
+                        Chưa có bản scan/ảnh Giấy đăng ký phương tiện. Vui lòng bấm Bổ sung.
+                      </p>
+                    ),
+                    actions: regDoc ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDocModal(regDoc)}
+                          className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Eye className="w-3.5 h-3.5 shrink-0" />
+                          <span>Xem</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={uploadingCategory === 'REGISTRATION_CERT'}
+                          onClick={() => triggerCategoryDocUpload('REGISTRATION_CERT')}
+                          className={`flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                            hasRealUploadedFile(regDoc)
+                              ? 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                              : 'bg-amber-600 hover:bg-amber-700 text-white shadow-2xs'
+                          }`}
+                        >
+                          {uploadingCategory === 'REGISTRATION_CERT' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          ) : (
+                            <Upload className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>{hasRealUploadedFile(regDoc) ? 'Thay tệp' : 'Tải ảnh/PDF'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveUploadedDoc(regDoc.id)}
+                          className="p-2 lg:p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer shrink-0"
+                          title="Xóa tệp"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={uploadingCategory === 'REGISTRATION_CERT'}
+                        onClick={() => triggerCategoryDocUpload('REGISTRATION_CERT')}
+                        className="w-full lg:w-auto justify-center px-3 py-2 lg:py-1.5 rounded-lg text-[11px] font-extrabold bg-amber-600 hover:bg-amber-700 text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        {uploadingCategory === 'REGISTRATION_CERT' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>Bổ sung</span>
+                      </button>
+                    ),
+                  })}
+
+                  {/* 2. GCN An toàn kỹ thuật & BVMT (Đăng kiểm) */}
+                  {renderStep5Item({
+                    itemKey: 'doc-2-safety',
+                    stt: 2,
+                    title: 'Giấy CN an toàn kỹ thuật và BVMT (Đăng kiểm VR-SB)',
+                    subtitle: (
+                      <div>
+                        <span className="inline-block text-[10px] font-semibold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
+                          Bắt buộc • Hạn đăng kiểm:{' '}
+                          {selectedVessel?.registryExpireDate ? formatDate(selectedVessel.registryExpireDate) : 'Chưa rõ'}
+                        </span>
+                      </div>
+                    ),
+                    tone:
+                      !safetyDoc || isSafetyExpired || safetyServerMissing || safetyServerFailed
+                        ? 'error'
+                        : !hasRealUploadedFile(safetyDoc)
+                        ? 'warning'
+                        : 'ok',
+                    isEvenRow: true,
+                    statusBadge: !safetyDoc ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>Thiếu — Cần bổ sung</span>
+                      </span>
+                    ) : safetyServerMissing ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>Thiếu tệp máy chủ</span>
+                      </span>
+                    ) : safetyServerFailed ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>Lưu máy chủ lỗi</span>
+                      </span>
+                    ) : isSafetyExpired ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>Hết hạn đăng kiểm</span>
+                      </span>
+                    ) : hasRealUploadedFile(safetyDoc) ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        <span>Đã có (Còn hạn)</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>Chưa có bản ảnh/PDF</span>
+                      </span>
+                    ),
+                    content: safetyDoc ? (
+                      <div className="space-y-0.5">
+                        <div className="flex items-start sm:items-center gap-1.5 min-w-0">
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
+                            {safetyDoc.fileType}
+                          </span>
+                          <span
+                            className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[320px]"
+                            title={safetyDoc.fileName}
+                          >
+                            {safetyDoc.fileName}
+                          </span>
+                        </div>
+                        <p className={`text-[11px] ${isSafetyExpired ? 'text-red-700 font-bold' : 'text-slate-500'}`}>
+                          {isSafetyExpired
+                            ? `Cảnh báo: Hết hạn đăng kiểm ngày ${formatDate(selectedVessel?.registryExpireDate)} — Cần bổ sung bản gia hạn mới.`
+                            : hasRealUploadedFile(safetyDoc)
+                            ? `Hiệu lực đến: ${safetyDoc.validUntil || formatDate(selectedVessel?.registryExpireDate)}`
+                            : `Hiệu lực đến: ${safetyDoc.validUntil || formatDate(selectedVessel?.registryExpireDate)} • Chưa tải bản ảnh/PDF gốc lên máy chủ`}
+                        </p>
+                        {renderVesselDocAiResultBox(safetyDoc)}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] font-semibold text-red-700">
+                        Chưa có Giấy CN an toàn KT &amp; BVMT. Vui lòng bấm Bổ sung.
+                      </p>
+                    ),
+                    actions: (
+                      <>
                         {safetyDoc && (
                           <button
                             type="button"
@@ -5196,133 +6931,139 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                             </button>
                           </>
                         )}
-                      </div>
-                    </div>
-                  </div>
+                      </>
+                    ),
+                  })}
 
-                  {/* 3. Bảo hiểm TNDS chủ tàu (dòng lẻ) */}
-                  <div
-                    className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-2.5 lg:gap-0 transition-colors ${
-                      !insuranceDoc || isInsuranceExpired
-                        ? 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400'
-                        : 'bg-white hover:bg-blue-50/70'
-                    }`}
-                  >
-                    <div className="hidden lg:flex lg:w-10 xl:w-11 shrink-0 py-3 px-3 items-start justify-center font-bold text-slate-500 tabular-nums">
-                      3
-                    </div>
-                    <div className="w-full lg:flex-[1.2] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
-                      <p className="font-bold text-slate-900 flex items-start gap-2 lg:block">
-                        <span className="lg:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#d9e8fc] text-[#07244d] text-[10px] font-extrabold shrink-0 mt-0.5 tabular-nums">
-                          3
-                        </span>
-                        <span>Giấy chứng nhận bảo hiểm trách nhiệm dân sự chủ tàu</span>
-                      </p>
+                  {/* 3. Bảo hiểm TNDS chủ tàu */}
+                  {renderStep5Item({
+                    itemKey: 'doc-3-insurance',
+                    stt: 3,
+                    title: 'Giấy chứng nhận bảo hiểm trách nhiệm dân sự chủ tàu',
+                    subtitle: (
                       <div>
                         <span className="inline-block text-[10px] font-semibold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
-                          Hạn BH TNDS trên sổ tàu: {selectedVessel?.civilInsuranceExpireDate ? formatDate(selectedVessel.civilInsuranceExpireDate) : 'Chưa cập nhật'}
+                          Hạn BH TNDS trên sổ tàu:{' '}
+                          {selectedVessel?.civilInsuranceExpireDate
+                            ? formatDate(selectedVessel.civilInsuranceExpireDate)
+                            : 'Chưa cập nhật'}
                         </span>
                       </div>
-                    </div>
-                    <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-3 lg:px-3 flex items-center justify-between lg:block gap-2">
-                      <span className="lg:hidden text-[11px] font-semibold text-slate-500">Tình trạng:</span>
-                      {isInsuranceExpired ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
-                          <AlertTriangle className="w-3 h-3 shrink-0" />
-                          <span>Hết hạn BH TNDS</span>
-                        </span>
-                      ) : insuranceDoc ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                          <CheckCircle2 className="w-3 h-3 shrink-0" />
-                          <span>Đã đính kèm</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
-                          <AlertTriangle className="w-3 h-3 shrink-0" />
-                          <span>Thiếu bản scan/ảnh</span>
-                        </span>
-                      )}
-                    </div>
-                    <div className="w-full lg:flex-[1.35] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
-                      {insuranceDoc ? (
-                        <div className="space-y-0.5">
-                          <div className="flex items-start sm:items-center gap-1.5 min-w-0">
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
-                              {insuranceDoc.fileType}
-                            </span>
-                            <span className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[240px]" title={insuranceDoc.fileName}>
-                              {insuranceDoc.fileName}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-500">
-                            {insuranceDoc.fileSize} • {insuranceDoc.uploadedAt}
-                            {insuranceDoc.validUntil ? ` • Hạn: ${insuranceDoc.validUntil}` : ''}
-                          </p>
-                          {renderVesselDocAiResultBox(insuranceDoc)}
-                        </div>
-                      ) : (
-                        <p className={`text-[11px] font-semibold ${isInsuranceExpired ? 'text-red-700' : 'text-amber-800'}`}>
-                          {isInsuranceExpired
-                            ? 'Bảo hiểm TNDS đã hết hạn — Vui lòng bổ sung giấy chứng nhận bảo hiểm mới.'
-                            : 'Chưa đính kèm ảnh/PDF Bảo hiểm TNDS. Bấm Bổ sung nếu có yêu cầu kiểm tra.'}
-                        </p>
-                      )}
-                    </div>
-                    <div className="w-full lg:w-48 xl:w-52 shrink-0 pt-2.5 border-t border-slate-200/70 lg:border-t-0 lg:pt-3 lg:py-3 lg:px-3 flex items-center lg:justify-end">
-                      <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
-                        {insuranceDoc ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => setPreviewDocModal(insuranceDoc)}
-                              className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                            >
-                              <Eye className="w-3.5 h-3.5 shrink-0" />
-                              <span>Xem</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={uploadingCategory === 'CIVIL_INSURANCE'}
-                              onClick={() => triggerCategoryDocUpload('CIVIL_INSURANCE')}
-                              className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                            >
-                              {uploadingCategory === 'CIVIL_INSURANCE' ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                              ) : (
-                                <Upload className="w-3.5 h-3.5 shrink-0" />
-                              )}
-                              <span>Thay tệp</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveUploadedDoc(insuranceDoc.id)}
-                              className="p-2 lg:p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer shrink-0"
-                              title="Xóa tệp"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={uploadingCategory === 'CIVIL_INSURANCE'}
-                            onClick={() => triggerCategoryDocUpload('CIVIL_INSURANCE')}
-                            className="w-full lg:w-auto justify-center px-3 py-2 lg:py-1.5 rounded-lg text-[11px] font-extrabold bg-amber-600 hover:bg-amber-700 text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                    ),
+                    tone:
+                      insuranceServerMissing || insuranceServerFailed || isInsuranceExpired
+                        ? 'error'
+                        : !insuranceDoc
+                        ? 'warning'
+                        : 'ok',
+                    isEvenRow: false,
+                    statusBadge: insuranceServerMissing ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>Thiếu tệp máy chủ</span>
+                      </span>
+                    ) : insuranceServerFailed ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>Lưu máy chủ lỗi</span>
+                      </span>
+                    ) : isInsuranceExpired ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>Hết hạn BH TNDS</span>
+                      </span>
+                    ) : insuranceDoc ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        <span>Đã đính kèm</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>Thiếu bản scan/ảnh</span>
+                      </span>
+                    ),
+                    content: insuranceDoc ? (
+                      <div className="space-y-0.5">
+                        <div className="flex items-start sm:items-center gap-1.5 min-w-0">
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
+                            {insuranceDoc.fileType}
+                          </span>
+                          <span
+                            className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[320px]"
+                            title={insuranceDoc.fileName}
                           >
-                            {uploadingCategory === 'CIVIL_INSURANCE' ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                            ) : (
-                              <Upload className="w-3.5 h-3.5 shrink-0" />
-                            )}
-                            <span>Bổ sung</span>
-                          </button>
-                        )}
+                            {insuranceDoc.fileName}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          {insuranceDoc.fileSize} • {insuranceDoc.uploadedAt}
+                          {insuranceDoc.validUntil ? ` • Hạn: ${insuranceDoc.validUntil}` : ''}
+                        </p>
+                        {renderVesselDocAiResultBox(insuranceDoc)}
                       </div>
-                    </div>
-                  </div>
+                    ) : (
+                      <p className={`text-[11px] font-semibold ${isInsuranceExpired ? 'text-red-700' : 'text-amber-800'}`}>
+                        {isInsuranceExpired
+                          ? 'Bảo hiểm TNDS đã hết hạn — Vui lòng bổ sung giấy chứng nhận bảo hiểm mới.'
+                          : 'Chưa đính kèm ảnh/PDF Bảo hiểm TNDS. Bấm Bổ sung nếu có yêu cầu kiểm tra.'}
+                      </p>
+                    ),
+                    actions: insuranceDoc ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDocModal(insuranceDoc)}
+                          className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Eye className="w-3.5 h-3.5 shrink-0" />
+                          <span>Xem</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={uploadingCategory === 'CIVIL_INSURANCE'}
+                          onClick={() => triggerCategoryDocUpload('CIVIL_INSURANCE')}
+                          className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {uploadingCategory === 'CIVIL_INSURANCE' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          ) : (
+                            <Upload className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>Thay tệp</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveUploadedDoc(insuranceDoc.id)}
+                          className="p-2 lg:p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer shrink-0"
+                          title="Xóa tệp"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={uploadingCategory === 'CIVIL_INSURANCE'}
+                        onClick={() => triggerCategoryDocUpload('CIVIL_INSURANCE')}
+                        className="w-full lg:w-auto justify-center px-3 py-2 lg:py-1.5 rounded-lg text-[11px] font-extrabold bg-amber-600 hover:bg-amber-700 text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                      >
+                        {uploadingCategory === 'CIVIL_INSURANCE' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>Bổ sung</span>
+                      </button>
+                    ),
+                  })}
 
                   {/* NHÓM II: GIẤY CHỨNG NHẬN CHUYÊN MÔN THUYỀN VIÊN */}
-                  <div className="bg-slate-100 py-2 px-3.5 lg:px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
+                  <div
+                    className={`bg-slate-100 py-2 px-3.5 lg:px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide ${
+                      isCaptain ? 'rounded-xl border border-slate-200' : ''
+                    }`}
+                  >
                     II. Giấy chứng nhận khả năng chuyên môn thuyền viên trực ca ({crewCertChecks.length} người)
                   </div>
 
@@ -5335,241 +7076,263 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                     const linkedDoc = memberRow
                       ? resolveCrewCertDoc(memberRow, check)
                       : check.currentStep5Doc;
+                    const linkedMissingOnServer = isDocMissingOnServer(linkedDoc);
+                    const linkedUploadFailed = !linkedMissingOnServer && isDocServerUploadFailed(linkedDoc);
+                    const hasServerError = linkedMissingOnServer || linkedUploadFailed;
                     const isUploadingCrew = uploadingCrewCertId === check.crewId;
                     const rowStt = 4 + idx;
                     const isEvenRow = rowStt % 2 === 0;
 
-                    return (
-                      <div
-                        key={`${check.crewId}-${idx}`}
-                        className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-2.5 lg:gap-0 transition-colors ${
-                          check.requiresStep5Upload
-                            ? check.isExpired
-                              ? isEvenRow
-                                ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500'
-                                : 'bg-red-50/55 hover:bg-red-100/70 border-l-4 border-l-red-500'
-                              : isEvenRow
-                              ? 'bg-amber-100/65 hover:bg-amber-100/90 border-l-4 border-l-amber-400'
-                              : 'bg-amber-50/55 hover:bg-amber-100/70 border-l-4 border-l-amber-400'
-                            : isEvenRow
-                            ? 'bg-[#eaf2fc] hover:bg-[#dceafb]'
-                            : 'bg-white hover:bg-blue-50/70'
-                        }`}
-                      >
-                        <div className="hidden lg:flex lg:w-10 xl:w-11 shrink-0 py-3 px-3 items-start justify-center font-bold text-slate-500 tabular-nums">
-                          {rowStt}
-                        </div>
-                        <div className="w-full lg:flex-[1.2] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-0.5">
-                          <p className="font-bold text-slate-900 flex items-start gap-2 lg:block">
-                            <span className="lg:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#d9e8fc] text-[#07244d] text-[10px] font-extrabold shrink-0 mt-0.5 tabular-nums">
-                              {rowStt}
-                            </span>
-                            <span>
-                              Chứng chỉ {check.positionTitle}:{' '}
-                              <span className="text-blue-800">{check.fullName || '(Chưa nhập họ tên)'}</span>
-                            </span>
-                          </p>
-                          <p className="text-[11px] text-slate-600 font-mono">
-                            Số bằng: {check.certNumber || '---'} • Hạn: {check.effectiveExpireDate ? formatDate(check.effectiveExpireDate) : 'Chưa có'}
-                          </p>
-                        </div>
-                        <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-3 lg:px-3 flex items-center justify-between lg:block gap-2">
-                          <span className="lg:hidden text-[11px] font-semibold text-slate-500">Tình trạng:</span>
-                          {check.status === 'REUSE_VALID' ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                              <CheckCircle2 className="w-3 h-3 shrink-0" />
-                              <span>Đã có — Tự đọc lại</span>
-                            </span>
-                          ) : check.status === 'UPLOADED_IN_STEP5' ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-blue-100 text-blue-800 border border-blue-200">
-                              <CheckCircle2 className="w-3 h-3 shrink-0" />
-                              <span>Đã bổ sung hợp lệ</span>
-                            </span>
-                          ) : check.status === 'EXPIRED_REQUIRE_UPLOAD' ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
-                              <AlertTriangle className="w-3 h-3 shrink-0" />
-                              <span>Hết hạn — Cần bổ sung</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
-                              <AlertTriangle className="w-3 h-3 shrink-0" />
-                              <span>Thiếu — Cần bổ sung</span>
-                            </span>
-                          )}
-                        </div>
-                        <div className="w-full lg:flex-[1.35] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
-                          {linkedDoc && !check.requiresStep5Upload ? (
-                            <div className="space-y-0.5">
+                    return renderStep5Item({
+                      itemKey: `${check.crewId}-${idx}`,
+                      stt: rowStt,
+                      title: (
+                        <>
+                          Chứng chỉ {check.positionTitle}:{' '}
+                          <span className="text-blue-800">{check.fullName || '(Chưa nhập họ tên)'}</span>
+                        </>
+                      ),
+                      subtitle: (
+                        <p className="text-[11px] text-slate-600 font-mono">
+                          Số bằng: {check.certNumber || '---'} • Hạn:{' '}
+                          {check.effectiveExpireDate ? formatDate(check.effectiveExpireDate) : 'Chưa có'}
+                        </p>
+                      ),
+                      tone:
+                        hasServerError || (check.requiresStep5Upload && check.isExpired)
+                          ? 'error'
+                          : check.requiresStep5Upload
+                          ? 'warning'
+                          : 'ok',
+                      isEvenRow,
+                      statusBadge: linkedMissingOnServer ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Thiếu tệp máy chủ</span>
+                        </span>
+                      ) : linkedUploadFailed ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Lưu máy chủ lỗi</span>
+                        </span>
+                      ) : check.status === 'REUSE_VALID' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          <span>Đã có — Tự đọc lại</span>
+                        </span>
+                      ) : check.status === 'UPLOADED_IN_STEP5' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-blue-100 text-blue-800 border border-blue-200">
+                          <CheckCircle2 className="w-3 h-3 shrink-0" />
+                          <span>Đã bổ sung hợp lệ</span>
+                        </span>
+                      ) : check.status === 'EXPIRED_REQUIRE_UPLOAD' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Hết hạn — Cần bổ sung</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>Thiếu — Cần bổ sung</span>
+                        </span>
+                      ),
+                      content:
+                        linkedDoc && !check.requiresStep5Upload && !hasServerError ? (
+                          <div className="space-y-0.5">
+                            <div className="flex items-start sm:items-center gap-1.5 min-w-0">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold border shrink-0 ${
+                                  linkedDoc.fileType === 'PDF'
+                                    ? 'bg-red-50 text-red-700 border-red-200'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                }`}
+                              >
+                                {linkedDoc.fileType === 'PDF' ? 'PDF' : 'ẢNH'}
+                              </span>
+                              <span
+                                className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[320px]"
+                                title={linkedDoc.fileName}
+                              >
+                                {linkedDoc.fileName}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              {check.canReuse
+                                ? 'Đọc lại từ hệ thống (không cần tải lại)'
+                                : `Đã tải lên • ${linkedDoc.fileSize}`}
+                            </p>
+                            {renderCrewAiResultBox(
+                              memberRow || { crewId: check.crewId, fullName: check.fullName },
+                              linkedDoc
+                            )}
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {linkedDoc && hasServerError ? (
                               <div className="flex items-start sm:items-center gap-1.5 min-w-0">
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold border shrink-0 ${
-                                    linkedDoc.fileType === 'PDF'
-                                      ? 'bg-red-50 text-red-700 border-red-200'
-                                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  }`}
-                                >
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold border shrink-0 bg-red-50 text-red-700 border-red-200">
                                   {linkedDoc.fileType === 'PDF' ? 'PDF' : 'ẢNH'}
                                 </span>
-                                <span className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[230px]" title={linkedDoc.fileName}>
+                                <span
+                                  className="font-semibold text-red-900 break-all lg:break-normal lg:truncate lg:max-w-[320px]"
+                                  title={linkedDoc.fileName}
+                                >
                                   {linkedDoc.fileName}
                                 </span>
                               </div>
-                              <p className="text-[11px] text-slate-500">
-                                {check.canReuse ? 'Đọc lại từ hệ thống (không cần tải lại)' : `Đã tải lên • ${linkedDoc.fileSize}`}
-                              </p>
-                              {renderCrewAiResultBox(
-                                memberRow || { crewId: check.crewId, fullName: check.fullName },
-                                linkedDoc
-                              )}
-                            </div>
-                          ) : (
-                            <div className="space-y-1.5">
-                              <p className={`text-[11px] font-semibold ${check.isExpired ? 'text-red-700' : 'text-amber-900'}`}>
+                            ) : (
+                              <p
+                                className={`text-[11px] font-semibold ${
+                                  check.isExpired ? 'text-red-700' : 'text-amber-900'
+                                }`}
+                              >
                                 {check.isExpired
                                   ? 'Chứng chỉ đã hết hạn — Cập nhật ngày hết hạn mới & bổ sung ảnh/PDF.'
                                   : 'Chưa có ảnh/file chứng chỉ trên hệ thống — Vui lòng bấm Bổ sung.'}
                               </p>
-                              {check.isExpired && memberRow && (
-                                <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
-                                  <input
-                                    type="text"
-                                    value={memberRow.certNumber || ''}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      setCrewMembers((prev) =>
-                                        prev.map((item, i) => (i === targetIdx ? { ...item, certNumber: val } : item))
-                                      );
-                                    }}
-                                    placeholder="Số bằng mới"
-                                    className="w-full sm:w-36 px-2 py-1.5 sm:py-1 text-[11px] font-mono border border-slate-300 rounded-lg bg-white"
-                                  />
-                                  <input
-                                    type="date"
-                                    value={memberRow.certExpireDate || ''}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      setCrewMembers((prev) =>
-                                        prev.map((item, i) => (i === targetIdx ? { ...item, certExpireDate: val } : item))
-                                      );
-                                    }}
-                                    className={`w-full sm:w-auto px-2 py-1.5 sm:py-1 text-[11px] font-bold border rounded-lg bg-white ${
-                                      (memberRow.certExpireDate || '') < todayIso
-                                        ? 'border-red-400 text-red-700'
-                                        : 'border-emerald-400 text-emerald-800'
-                                    }`}
-                                  />
-                                </div>
-                              )}
-                              {check.currentStep5Doc && (
-                                <p className="text-[10px] text-amber-800 font-semibold break-words">
-                                  Tệp vừa chọn: {check.currentStep5Doc.fileName} (cần hạn ≥ {formatDate(todayIso)})
-                                </p>
-                              )}
-                              {renderCrewAiResultBox(
-                                memberRow || { crewId: check.crewId, fullName: check.fullName },
-                                linkedDoc
-                              )}
-                            </div>
-                          )}
-                        </div>
-                        <div className="w-full lg:w-48 xl:w-52 shrink-0 pt-2.5 border-t border-slate-200/70 lg:border-t-0 lg:pt-3 lg:py-3 lg:px-3 flex items-center lg:justify-end">
-                          <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
-                            {linkedDoc && (
-                              <button
-                                type="button"
-                                onClick={() => setPreviewDocModal(linkedDoc)}
-                                className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                              >
-                                <Eye className="w-3.5 h-3.5 shrink-0" />
-                                <span>Xem</span>
-                              </button>
                             )}
-                            {check.requiresStep5Upload ? (
-                              <button
-                                type="button"
-                                disabled={isUploadingCrew}
-                                onClick={() => triggerCrewCertUpload(check.crewId)}
-                                className="flex-1 lg:flex-initial justify-center px-3 py-2 lg:py-1.5 rounded-lg text-[11px] font-extrabold bg-amber-600 hover:bg-amber-700 text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                              >
-                                {isUploadingCrew ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                                ) : (
-                                  <Upload className="w-3.5 h-3.5 shrink-0" />
-                                )}
-                                <span>{isUploadingCrew ? 'Đang tải...' : 'Bổ sung'}</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={isUploadingCrew}
-                                onClick={() => triggerCrewCertUpload(check.crewId)}
-                                className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                              >
-                                {isUploadingCrew ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                                ) : (
-                                  <Upload className="w-3.5 h-3.5 shrink-0" />
-                                )}
-                                <span>Thay tệp</span>
-                              </button>
+                            {check.isExpired && memberRow && (
+                              <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={memberRow.certNumber || ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setCrewMembers((prev) =>
+                                      prev.map((item, i) => (i === targetIdx ? { ...item, certNumber: val } : item))
+                                    );
+                                  }}
+                                  placeholder="Số bằng mới"
+                                  className="w-full sm:w-36 px-2 py-1.5 sm:py-1 text-[11px] font-mono border border-slate-300 rounded-lg bg-white"
+                                />
+                                <input
+                                  type="date"
+                                  value={memberRow.certExpireDate || ''}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setCrewMembers((prev) =>
+                                      prev.map((item, i) =>
+                                        i === targetIdx ? { ...item, certExpireDate: val } : item
+                                      )
+                                    );
+                                  }}
+                                  className={`w-full sm:w-auto px-2 py-1.5 sm:py-1 text-[11px] font-bold border rounded-lg bg-white ${
+                                    (memberRow.certExpireDate || '') < todayIso
+                                      ? 'border-red-400 text-red-700'
+                                      : 'border-emerald-400 text-emerald-800'
+                                  }`}
+                                />
+                              </div>
+                            )}
+                            {check.currentStep5Doc && !hasServerError && (
+                              <p className="text-[10px] text-amber-800 font-semibold break-words">
+                                Tệp vừa chọn: {check.currentStep5Doc.fileName} (cần hạn ≥ {formatDate(todayIso)})
+                              </p>
+                            )}
+                            {renderCrewAiResultBox(
+                              memberRow || { crewId: check.crewId, fullName: check.fullName },
+                              linkedDoc
                             )}
                           </div>
-                        </div>
-                      </div>
-                    );
+                        ),
+                      actions: (
+                        <>
+                          {linkedDoc && !linkedMissingOnServer && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewDocModal(linkedDoc)}
+                              className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <Eye className="w-3.5 h-3.5 shrink-0" />
+                              <span>Xem</span>
+                            </button>
+                          )}
+                          {check.requiresStep5Upload || hasServerError ? (
+                            <button
+                              type="button"
+                              disabled={isUploadingCrew}
+                              onClick={() => triggerCrewCertUpload(check.crewId)}
+                              className={`flex-1 lg:flex-initial justify-center px-3 py-2 lg:py-1.5 rounded-lg text-[11px] font-extrabold text-white inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                                hasServerError
+                                  ? 'bg-red-600 hover:bg-red-700'
+                                  : 'bg-amber-600 hover:bg-amber-700'
+                              }`}
+                            >
+                              {isUploadingCrew ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              ) : (
+                                <Upload className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>
+                                {isUploadingCrew ? 'Đang tải...' : hasServerError ? 'Tải lại' : 'Bổ sung'}
+                              </span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isUploadingCrew}
+                              onClick={() => triggerCrewCertUpload(check.crewId)}
+                              className="flex-1 lg:flex-initial justify-center px-2.5 py-2 lg:py-1.5 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                            >
+                              {isUploadingCrew ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              ) : (
+                                <Upload className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>Thay tệp</span>
+                            </button>
+                          )}
+                        </>
+                      ),
+                    });
                   })}
 
                   {/* NHÓM III: CHỨNG TỪ NỘP PHÍ, LỆ PHÍ CẢNG BẾN (R11) */}
-                  <div className="bg-slate-100 py-2 px-3.5 lg:px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
+                  <div
+                    className={`bg-slate-100 py-2 px-3.5 lg:px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide ${
+                      isCaptain ? 'rounded-xl border border-slate-200' : ''
+                    }`}
+                  >
                     III. Chứng từ nộp phí, lệ phí cảng bến chuyến này (Quy tắc R11)
                   </div>
 
-                  <div
-                    className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-2.5 lg:gap-0 transition-colors ${
-                      !hasValidFee
-                        ? (4 + crewCertChecks.length) % 2 === 0
-                          ? 'bg-red-100/65 hover:bg-red-100/90 border-l-4 border-l-red-500'
-                          : 'bg-red-50/55 hover:bg-red-100/70 border-l-4 border-l-red-500'
-                        : (4 + crewCertChecks.length) % 2 === 0
-                        ? 'bg-[#eaf2fc] hover:bg-[#dceafb]'
-                        : 'bg-white hover:bg-blue-50/70'
-                    }`}
-                  >
-                    <div className="hidden lg:flex lg:w-10 xl:w-11 shrink-0 py-3 px-3 items-start justify-center font-bold text-slate-500 tabular-nums">
-                      {4 + crewCertChecks.length}
-                    </div>
-                    <div className="w-full lg:flex-[1.2] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
-                      <p className="font-bold text-slate-900 flex items-start gap-2 lg:block">
-                        <span className="lg:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#d9e8fc] text-[#07244d] text-[10px] font-extrabold shrink-0 mt-0.5 tabular-nums">
-                          {4 + crewCertChecks.length}
-                        </span>
-                        <span>Biên lai nộp phí, lệ phí cảng vụ / Chứng từ chuyển khoản</span>
-                      </p>
+                  {renderStep5Item({
+                    itemKey: 'doc-fee-receipt',
+                    stt: 4 + crewCertChecks.length,
+                    title: 'Biên lai nộp phí, lệ phí cảng vụ / Chứng từ chuyển khoản',
+                    subtitle: (
                       <div>
                         <span className="inline-block text-[10px] font-semibold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">
-                          Bắt buộc (R11) • Tải ảnh/PDF biên lai hoặc nhập mã giao dịch
+                          Bắt buộc (R11) • Tải ảnh/PDF biên lai và nhập mã giao dịch (nếu có)
                         </span>
                       </div>
-                    </div>
-                    <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-3 lg:px-3 flex items-center justify-between lg:block gap-2">
-                      <span className="lg:hidden text-[11px] font-semibold text-slate-500">Tình trạng:</span>
-                      {hasValidFee ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                          <CheckCircle2 className="w-3 h-3 shrink-0" />
-                          <span>{feeDocs.length > 0 ? `Đã có (${feeDocs.length} tệp)` : 'Đã có mã GD'}</span>
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
-                          <AlertTriangle className="w-3 h-3 shrink-0" />
-                          <span>Thiếu — Cần bổ sung</span>
-                        </span>
-                      )}
-                    </div>
-                    <div className="w-full lg:flex-[1.35] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-1">
-                      {feeDocs.length > 0 ? (
-                        <div className="space-y-1">
+                    ),
+                    tone: !hasValidFee ? 'error' : 'ok',
+                    isEvenRow: (4 + crewCertChecks.length) % 2 === 0,
+                    statusBadge: feeHasServerIssue ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>Thiếu tệp máy chủ</span>
+                      </span>
+                    ) : hasValidFee ? (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                        <span>Đã có ({feeDocs.length} tệp)</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>Thiếu — Cần bổ sung</span>
+                      </span>
+                    ),
+                    content:
+                      feeDocs.length > 0 ? (
+                        <div className="space-y-2">
                           {feeDocs.map((doc) => (
-                            <div key={doc.id} className="bg-slate-50 px-2 py-1.5 rounded-lg border border-slate-200 space-y-1">
+                            <div
+                              key={doc.id}
+                              className="bg-slate-50 px-2 py-1.5 rounded-lg border border-slate-200 space-y-1"
+                            >
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-1.5 min-w-0">
                                   <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-white text-slate-700 border border-slate-200 shrink-0">
@@ -5600,24 +7363,49 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               {renderVesselDocAiResultBox(doc)}
                             </div>
                           ))}
-                          {feeTransactionCode.trim() && (
-                            <p className="text-[11px] text-emerald-700 font-mono font-bold">
-                              Mã GD: {feeTransactionCode.trim()}
-                            </p>
-                          )}
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 pt-0.5">
+                            <label
+                              htmlFor="step5-fee-tx-code"
+                              className="text-[11px] font-bold text-slate-700 shrink-0"
+                            >
+                              Mã GD:
+                            </label>
+                            <input
+                              id="step5-fee-tx-code"
+                              type="text"
+                              value={feeTransactionCode}
+                              onChange={(e) => setFeeTransactionCode(e.target.value)}
+                              placeholder="Nhập mã giao dịch trên biên lai..."
+                              className="w-full sm:max-w-xs px-2.5 py-1.5 text-xs font-mono font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                            />
+                          </div>
                         </div>
-                      ) : feeTransactionCode.trim() ? (
-                        <p className="text-[11px] font-mono font-bold text-emerald-800">
-                          Mã giao dịch chuyển khoản: {feeTransactionCode.trim()}
-                        </p>
                       ) : (
-                        <p className="text-[11px] font-semibold text-red-700">
-                          Chưa có biên lai nộp phí hoặc mã giao dịch. Bấm Bổ sung hoặc nhập mã giao dịch bên dưới.
-                        </p>
-                      )}
-                    </div>
-                    <div className="w-full lg:w-48 xl:w-52 shrink-0 pt-2.5 border-t border-slate-200/70 lg:border-t-0 lg:pt-3 lg:py-3 lg:px-3 flex items-center lg:justify-end">
-                      <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] font-semibold text-red-700">
+                            Chưa có ảnh/PDF biên lai nộp phí. Vui lòng bấm Bổ sung hoặc Chụp để tải biên lai.
+                          </p>
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5">
+                            <label
+                              htmlFor="step5-fee-tx-code-empty"
+                              className="text-[11px] font-bold text-slate-400 shrink-0"
+                            >
+                              Mã GD:
+                            </label>
+                            <input
+                              id="step5-fee-tx-code-empty"
+                              type="text"
+                              value=""
+                              disabled
+                              readOnly
+                              placeholder="Để trống khi chưa có ảnh biên lai"
+                              className="w-full sm:max-w-xs px-2.5 py-1.5 text-xs font-mono text-slate-400 bg-slate-100 border border-slate-200 rounded-lg cursor-not-allowed"
+                            />
+                          </div>
+                        </div>
+                      ),
+                    actions: (
+                      <>
                         <button
                           type="button"
                           disabled={uploadingCategory === 'FEE_RECEIPT'}
@@ -5645,63 +7433,69 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           <Camera className="w-3.5 h-3.5 shrink-0" />
                           <span>Chụp</span>
                         </button>
-                      </div>
-                    </div>
-                  </div>
+                      </>
+                    ),
+                  })}
 
                   {/* NHÓM IV: GIẤY TỜ BỔ SUNG KHÁC (NẾU CÓ) */}
                   {otherDocs.length > 0 && (
                     <>
-                      <div className="bg-slate-100 py-2 px-3.5 lg:px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide">
+                      <div
+                        className={`bg-slate-100 py-2 px-3.5 lg:px-3 text-[11px] font-extrabold text-[#07244d] uppercase tracking-wide ${
+                          isCaptain ? 'rounded-xl border border-slate-200' : ''
+                        }`}
+                      >
                         IV. Giấy tờ, biên bản bổ sung khác ({otherDocs.length} tệp)
                       </div>
                       {otherDocs.map((doc, oIdx) => {
                         const otherStt = 5 + crewCertChecks.length + oIdx;
-                        return (
-                        <div
-                          key={doc.id}
-                          className={`flex flex-col lg:flex-row lg:items-start p-3.5 lg:p-0 gap-2.5 lg:gap-0 transition-colors ${
-                            otherStt % 2 === 0
-                              ? 'bg-[#eaf2fc] hover:bg-[#dceafb]'
-                              : 'bg-white hover:bg-blue-50/70'
-                          }`}
-                        >
-                          <div className="hidden lg:flex lg:w-10 xl:w-11 shrink-0 py-3 px-3 items-start justify-center font-bold text-slate-500 tabular-nums">
-                            {otherStt}
-                          </div>
-                          <div className="w-full lg:flex-[1.2] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-0.5">
-                            <p className="font-bold text-slate-900 flex items-start gap-2 lg:block">
-                              <span className="lg:hidden inline-flex items-center justify-center w-5 h-5 rounded-full bg-[#d9e8fc] text-[#07244d] text-[10px] font-extrabold shrink-0 mt-0.5 tabular-nums">
-                                {otherStt}
-                              </span>
-                              <span>{doc.categoryName}</span>
-                            </p>
-                            {doc.note && <p className="text-[11px] text-slate-500">{doc.note}</p>}
-                          </div>
-                          <div className="w-full lg:w-40 xl:w-44 shrink-0 lg:py-3 lg:px-3 flex items-center justify-between lg:block gap-2">
-                            <span className="lg:hidden text-[11px] font-semibold text-slate-500">Tình trạng:</span>
+                        const otherMissing = isDocMissingOnServer(doc);
+                        const otherFailed = !otherMissing && isDocServerUploadFailed(doc);
+                        return renderStep5Item({
+                          itemKey: doc.id,
+                          stt: otherStt,
+                          title: doc.categoryName,
+                          subtitle: doc.note ? <p className="text-[11px] text-slate-500">{doc.note}</p> : undefined,
+                          tone: otherMissing || otherFailed ? 'error' : 'ok',
+                          isEvenRow: otherStt % 2 === 0,
+                          statusBadge: otherMissing ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>Thiếu tệp máy chủ</span>
+                            </span>
+                          ) : otherFailed ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300">
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>Lưu máy chủ lỗi</span>
+                            </span>
+                          ) : (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-blue-100 text-blue-800 border border-blue-200">
                               <CheckCircle2 className="w-3 h-3 shrink-0" />
                               <span>Đã đính kèm</span>
                             </span>
-                          </div>
-                          <div className="w-full lg:flex-[1.35] min-w-0 lg:py-3 lg:px-3 flex flex-col gap-0.5">
-                            <div className="flex items-start sm:items-center gap-1.5 min-w-0">
-                              <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
-                                {doc.fileType}
-                              </span>
-                              <span className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[240px]" title={doc.fileName}>
-                                {doc.fileName}
-                              </span>
+                          ),
+                          content: (
+                            <div className="space-y-0.5">
+                              <div className="flex items-start sm:items-center gap-1.5 min-w-0">
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
+                                  {doc.fileType}
+                                </span>
+                                <span
+                                  className="font-semibold text-slate-900 break-all lg:break-normal lg:truncate lg:max-w-[320px]"
+                                  title={doc.fileName}
+                                >
+                                  {doc.fileName}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500">
+                                {doc.fileSize} • {doc.uploadedAt}
+                                {doc.validUntil ? ` • Hạn: ${doc.validUntil}` : ''}
+                              </p>
+                              {renderVesselDocAiResultBox(doc)}
                             </div>
-                            <p className="text-[11px] text-slate-500">
-                              {doc.fileSize} • {doc.uploadedAt}
-                              {doc.validUntil ? ` • Hạn: ${doc.validUntil}` : ''}
-                            </p>
-                            {renderVesselDocAiResultBox(doc)}
-                          </div>
-                          <div className="w-full lg:w-48 xl:w-52 shrink-0 pt-2.5 border-t border-slate-200/70 lg:border-t-0 lg:pt-3 lg:py-3 lg:px-3 flex items-center lg:justify-end">
-                            <div className="w-full lg:w-auto flex items-center justify-end gap-1.5 flex-wrap">
+                          ),
+                          actions: (
+                            <>
                               <button
                                 type="button"
                                 onClick={() => setPreviewDocModal(doc)}
@@ -5718,10 +7512,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
-                            </div>
-                          </div>
-                        </div>
-                        );
+                            </>
+                          ),
+                        });
                       })}
                     </>
                   )}
@@ -5730,7 +7523,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             </div>
 
             {/* Thanh bổ sung giấy tờ khác ở cuối danh sách */}
-            <div className="px-3.5 sm:px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
+            <div
+              className={`px-3.5 sm:px-4 py-3 bg-slate-50 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs ${
+                isCaptain ? 'mt-[5px] rounded-xl border border-slate-200' : 'border-t border-slate-200'
+              }`}
+            >
               <div className="w-full lg:flex-1 min-w-0">
                 <input
                   type="text"
@@ -5794,24 +7591,28 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         let rowSerial = 0;
 
         return (
-        <div className="space-y-5">
+        <div className={isCaptain ? 'space-y-2.5' : 'space-y-5'}>
           {/* Tiêu đề & Công cụ hỗ trợ */}
-          <div className="border-b border-slate-200 pb-3 flex items-center justify-between flex-wrap gap-2">
+          <div className={`border-b border-slate-200 ${isCaptain ? 'pb-2' : 'pb-3'} flex items-center justify-between flex-wrap gap-2`}>
             <div>
-              <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-blue-600 shrink-0" />
+              <h2 className={`${isCaptain ? 'text-sm sm:text-base' : 'text-base'} font-extrabold text-slate-900 flex items-center gap-1.5`}>
+                <ShieldCheck className={`${isCaptain ? 'w-4 h-4' : 'w-5 h-5'} text-blue-600 shrink-0`} />
                 Bước 6: Danh sách kết quả kiểm tra &amp; Nộp hồ sơ
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Phương tiện: <strong className="text-slate-800">{selectedVessel?.name} ({selectedVessel?.regNumber})</strong> · Kiểm tra tàu, thuyền viên, hàng hóa và giấy tờ liên quan đến thuyền
-              </p>
+              {!isCaptain && (
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Phương tiện: <strong className="text-slate-800">{selectedVessel?.name} ({selectedVessel?.regNumber})</strong> · Kiểm tra tàu, thuyền viên, hàng hóa và giấy tờ liên quan đến thuyền
+                </p>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setShowAiChatDrawer(true)}
-                className="px-3 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-xl flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                className={`${
+                  isCaptain ? 'px-2.5 py-1 text-[11px] rounded-lg' : 'px-3 py-1.5 text-xs rounded-xl'
+                } font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0`}
               >
                 <MessageSquare className="w-3.5 h-3.5 text-blue-600" />
                 <span>Chat hướng dẫn</span>
@@ -5821,7 +7622,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
           {/* Thanh tổng hợp kết quả kiểm tra & Bộ lọc trạng thái */}
           <div
-            className={`p-3.5 rounded-2xl border flex flex-wrap items-center justify-between gap-3 text-xs ${
+            className={`${
+              isCaptain ? 'p-2.5 rounded-xl gap-2' : 'p-3.5 rounded-2xl gap-3'
+            } border flex flex-wrap items-center justify-between text-xs ${
               blockingCount > 0
                 ? 'bg-red-50/90 border-red-300 text-red-950'
                 : warningCount > 0
@@ -5829,7 +7632,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 : 'bg-emerald-50/90 border-emerald-300 text-emerald-950'
             }`}
           >
-            <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               {blockingCount > 0 ? (
                 <AlertTriangle className="w-5 h-5 text-red-600 shrink-0" />
               ) : warningCount > 0 ? (
@@ -5855,11 +7658,11 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
               </div>
             </div>
 
-            <div className="w-full sm:w-auto grid grid-cols-2 sm:flex sm:items-center gap-1 p-1 bg-white/90 border border-slate-200 rounded-xl">
+            <div className="w-full sm:w-auto grid grid-cols-4 sm:flex sm:items-center gap-1 p-1 bg-white/90 border border-slate-200 rounded-xl">
               <button
                 type="button"
                 onClick={() => setStep6RuleFilter('ALL')}
-                className={`w-full sm:w-auto text-center px-2.5 py-1.5 sm:py-1 text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`w-full sm:w-auto text-center px-2 py-1 text-[10.5px] sm:text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
                   step6RuleFilter === 'ALL'
                     ? 'bg-[#072b61] text-white'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -5870,29 +7673,29 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
               <button
                 type="button"
                 onClick={() => setStep6RuleFilter('FAILED')}
-                className={`w-full sm:w-auto text-center px-2.5 py-1.5 sm:py-1 text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`w-full sm:w-auto text-center px-2 py-1 text-[10.5px] sm:text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
                   step6RuleFilter === 'FAILED'
                     ? 'bg-red-600 text-white'
                     : 'text-red-700 hover:bg-red-50'
                 }`}
               >
-                Không đạt ({blockingCount})
+                {isCaptain ? `Lỗi (${blockingCount})` : `Không đạt (${blockingCount})`}
               </button>
               <button
                 type="button"
                 onClick={() => setStep6RuleFilter('WARNING')}
-                className={`w-full sm:w-auto text-center px-2.5 py-1.5 sm:py-1 text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`w-full sm:w-auto text-center px-2 py-1 text-[10.5px] sm:text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
                   step6RuleFilter === 'WARNING'
                     ? 'bg-amber-600 text-white'
                     : 'text-amber-800 hover:bg-amber-50'
                 }`}
               >
-                Cảnh báo ({warningCount})
+                {isCaptain ? `C.Báo (${warningCount})` : `Cảnh báo (${warningCount})`}
               </button>
               <button
                 type="button"
                 onClick={() => setStep6RuleFilter('PASSED')}
-                className={`w-full sm:w-auto text-center px-2.5 py-1.5 sm:py-1 text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`w-full sm:w-auto text-center px-2 py-1 text-[10.5px] sm:text-[11px] font-bold rounded-lg transition cursor-pointer whitespace-nowrap tabular-nums ${
                   step6RuleFilter === 'PASSED'
                     ? 'bg-emerald-600 text-white'
                     : 'text-emerald-700 hover:bg-emerald-50'
@@ -5904,23 +7707,23 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           </div>
 
           {/* DANH SÁCH KẾT QUẢ KIỂM TRA: TÀU, THUYỀN VIÊN, HÀNG HÓA & GIẤY TỜ LIÊN QUAN ĐẾN THUYỀN */}
-          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+          <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200 overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] text-left text-xs border-collapse">
-                <thead className="bg-[#d9e8fc] text-[#07244d] text-[11px] font-extrabold border-b border-[#bdd5f6]">
+              <table className={`w-full ${isCaptain ? 'min-w-[600px] text-[11px]' : 'min-w-[760px] text-xs'} text-left border-collapse`}>
+                <thead className="bg-[#d9e8fc] text-[#07244d] text-[10.5px] font-extrabold border-b border-[#bdd5f6]">
                   <tr>
-                    <th className="py-3 px-3 w-12 text-center">STT</th>
-                    <th className="py-3 px-3 w-20">Mã</th>
-                    <th className="py-3 px-3 w-[27%]">Hạng mục kiểm tra</th>
-                    <th className="py-3 px-3 w-36">Kết quả</th>
-                    <th className="py-3 px-3">Chi tiết đánh giá</th>
-                    <th className="py-3 px-3 w-36 text-right">Thao tác</th>
+                    <th className={`${isCaptain ? 'py-2 px-2 w-9' : 'py-3 px-3 w-12'} text-center`}>STT</th>
+                    <th className={`${isCaptain ? 'py-2 px-2 w-16' : 'py-3 px-3 w-20'}`}>Mã</th>
+                    <th className={`${isCaptain ? 'py-2 px-2 w-[26%]' : 'py-3 px-3 w-[27%]'}`}>Hạng mục kiểm tra</th>
+                    <th className={`${isCaptain ? 'py-2 px-2 w-24' : 'py-3 px-3 w-36'}`}>Kết quả</th>
+                    <th className={`${isCaptain ? 'py-2 px-2' : 'py-3 px-3'}`}>Chi tiết đánh giá</th>
+                    <th className={`${isCaptain ? 'py-2 px-2 w-28' : 'py-3 px-3 w-36'} text-right`}>Thao tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
                   {filteredItems.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-8 px-4 text-center text-slate-500 bg-white">
+                      <td colSpan={6} className={`${isCaptain ? 'py-5 px-3' : 'py-8 px-4'} text-center text-slate-500 bg-white`}>
                         <p className="font-medium">Không có hạng mục kiểm tra nào thuộc trạng thái đang lọc.</p>
                         <button
                           type="button"
@@ -5941,7 +7744,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                           <tr className="bg-slate-100 border-y border-slate-200">
                             <td
                               colSpan={6}
-                              className="py-2 px-3 text-[11px] font-extrabold text-[#07244d] tracking-wide"
+                              className={`${isCaptain ? 'py-1.5 px-2' : 'py-2 px-3'} text-[11px] font-extrabold text-[#07244d] tracking-wide`}
                             >
                               {grp.title}
                             </td>
@@ -5969,39 +7772,41 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                     : 'bg-white hover:bg-blue-50/70 transition-colors'
                                 }
                               >
-                                <td className="py-3 px-3 text-center font-semibold text-slate-500 tabular-nums align-top">
+                                <td className={`${isCaptain ? 'py-2 px-2' : 'py-3 px-3'} text-center font-semibold text-slate-500 tabular-nums align-top`}>
                                   {rowSerial}
                                 </td>
-                                <td className="py-3 px-3 font-mono font-extrabold text-slate-800 align-top whitespace-nowrap">
+                                <td className={`${isCaptain ? 'py-2 px-2' : 'py-3 px-3'} font-mono font-extrabold text-slate-800 align-top whitespace-nowrap`}>
                                   {item.code}
                                 </td>
-                                <td className="py-3 px-3 align-top">
+                                <td className={`${isCaptain ? 'py-2 px-2' : 'py-3 px-3'} align-top`}>
                                   <p className="font-bold text-slate-900 leading-snug">{item.title}</p>
-                                  <p className="text-[11px] text-slate-500 mt-0.5">
-                                    {item.severity === 'BLOCKING' ? 'Điều kiện bắt buộc' : 'Theo dõi / Cảnh báo'}
-                                  </p>
+                                  {!isCaptain && (
+                                    <p className="text-[11px] text-slate-500 mt-0.5">
+                                      {item.severity === 'BLOCKING' ? 'Điều kiện bắt buộc' : 'Theo dõi / Cảnh báo'}
+                                    </p>
+                                  )}
                                 </td>
-                                <td className="py-3 px-3 align-top whitespace-nowrap">
+                                <td className={`${isCaptain ? 'py-2 px-2' : 'py-3 px-3'} align-top whitespace-nowrap`}>
                                   {isFailed ? (
-                                    <span className="inline-flex items-center gap-1.5 font-extrabold text-red-700">
-                                      <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                                    <span className="inline-flex items-center gap-1 font-extrabold text-red-700">
+                                      <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
                                       <span>Không đạt</span>
                                     </span>
                                   ) : isWarning ? (
-                                    <span className="inline-flex items-center gap-1.5 font-extrabold text-amber-700">
-                                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                                    <span className="inline-flex items-center gap-1 font-extrabold text-amber-700">
+                                      <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                                       <span>Cảnh báo</span>
                                     </span>
                                   ) : (
-                                    <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700">
-                                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                    <span className="inline-flex items-center gap-1 font-bold text-emerald-700">
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                                       <span>Đạt</span>
                                     </span>
                                   )}
                                 </td>
-                                <td className="py-3 px-3 align-top">
+                                <td className={`${isCaptain ? 'py-2 px-2' : 'py-3 px-3'} align-top`}>
                                   <p
-                                    className={`leading-relaxed ${
+                                    className={`leading-snug ${
                                       isFailed
                                         ? 'text-red-950 font-semibold'
                                         : isWarning
@@ -6012,30 +7817,30 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                                     {item.message}
                                   </p>
                                   {item.details && (
-                                    <p className="text-[11px] text-slate-500 mt-0.5">{item.details}</p>
+                                    <p className="text-[10.5px] text-slate-500 mt-0.5">{item.details}</p>
                                   )}
                                 </td>
-                                <td className="py-3 px-3 text-right align-top whitespace-nowrap">
+                                <td className={`${isCaptain ? 'py-2 px-2' : 'py-3 px-3'} text-right align-top whitespace-nowrap`}>
                                   {isFailed ? (
                                     <button
                                       type="button"
                                       onClick={() => handleStepChange(item.targetStep)}
-                                      className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-red-600 hover:bg-red-700 text-white inline-flex items-center gap-1 cursor-pointer transition"
+                                      className="px-2 py-1 rounded-lg text-[10.5px] font-bold bg-red-600 hover:bg-red-700 text-white inline-flex items-center gap-0.5 cursor-pointer transition"
                                     >
                                       <span>Sửa {item.targetLabel}</span>
-                                      <ChevronRight className="w-3.5 h-3.5" />
+                                      <ChevronRight className="w-3 h-3" />
                                     </button>
                                   ) : isWarning ? (
                                     <button
                                       type="button"
                                       onClick={() => handleStepChange(item.targetStep)}
-                                      className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 inline-flex items-center gap-1 cursor-pointer transition"
+                                      className="px-2 py-1 rounded-lg text-[10.5px] font-bold bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 inline-flex items-center gap-0.5 cursor-pointer transition"
                                     >
                                       <span>Xem {item.targetLabel}</span>
-                                      <ChevronRight className="w-3.5 h-3.5" />
+                                      <ChevronRight className="w-3 h-3" />
                                     </button>
                                   ) : (
-                                    <span className="text-[11px] text-slate-400 font-medium">{item.targetLabel}</span>
+                                    <span className="text-[10.5px] text-slate-400 font-medium">{item.targetLabel}</span>
                                   )}
                                 </td>
                               </tr>
@@ -6051,26 +7856,26 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           </div>
 
           {/* Tóm lược hồ sơ & Xem trước 3 biểu mẫu điện tử */}
-          <div className="bg-slate-50/80 rounded-2xl border border-slate-200 overflow-hidden text-xs">
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between flex-wrap gap-2">
-              <div className="flex items-center gap-2 flex-wrap">
+          <div className={`bg-slate-50/80 ${isCaptain ? 'rounded-xl' : 'rounded-2xl'} border border-slate-200 overflow-hidden text-xs`}>
+            <div className={`${isCaptain ? 'px-3 py-2' : 'px-4 py-3'} border-b border-slate-200 flex items-center justify-between flex-wrap gap-2`}>
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="font-extrabold text-slate-900">
                   Tóm lược hồ sơ chuyến đi
                 </span>
                 <span className="text-slate-400" aria-hidden="true">·</span>
                 <span className="text-blue-700 font-bold tabular-nums">
-                  {uploadedDocuments.length} tệp đính kèm
+                  {activeUploadedDocuments.length} tệp đính kèm
                 </span>
               </div>
 
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
                   onClick={() => {
                     setPreviewTab('GENERAL');
                     setPreviewModalOpen(true);
                   }}
-                  className="px-3 py-1.5 text-xs font-bold bg-white hover:bg-slate-100 text-blue-700 border border-slate-300 rounded-xl transition cursor-pointer whitespace-nowrap"
+                  className={`${isCaptain ? 'px-2.5 py-1 text-[11px] rounded-lg' : 'px-3 py-1.5 text-xs rounded-xl'} font-bold bg-white hover:bg-slate-100 text-blue-700 border border-slate-300 transition cursor-pointer whitespace-nowrap`}
                 >
                   1. Bản khai chung
                 </button>
@@ -6080,7 +7885,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                     setPreviewTab('CREW');
                     setPreviewModalOpen(true);
                   }}
-                  className="px-3 py-1.5 text-xs font-bold bg-white hover:bg-slate-100 text-blue-700 border border-slate-300 rounded-xl transition cursor-pointer whitespace-nowrap"
+                  className={`${isCaptain ? 'px-2.5 py-1 text-[11px] rounded-lg' : 'px-3 py-1.5 text-xs rounded-xl'} font-bold bg-white hover:bg-slate-100 text-blue-700 border border-slate-300 transition cursor-pointer whitespace-nowrap`}
                 >
                   2. DS Thuyền viên
                 </button>
@@ -6090,14 +7895,18 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                     setPreviewTab('PASSENGER');
                     setPreviewModalOpen(true);
                   }}
-                  className="px-3 py-1.5 text-xs font-bold bg-white hover:bg-slate-100 text-blue-700 border border-slate-300 rounded-xl transition cursor-pointer whitespace-nowrap"
+                  className={`${isCaptain ? 'px-2.5 py-1 text-[11px] rounded-lg' : 'px-3 py-1.5 text-xs rounded-xl'} font-bold bg-white hover:bg-slate-100 text-blue-700 border border-slate-300 transition cursor-pointer whitespace-nowrap`}
                 >
                   3. DS Hành khách
                 </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-2.5 p-4 bg-white text-[11px] text-slate-700 tabular-nums">
+            <div
+              className={`grid grid-cols-2 sm:grid-cols-4 ${
+                isCaptain ? 'gap-x-3 gap-y-1.5 p-2.5 sm:p-3' : 'gap-x-4 gap-y-2.5 p-4'
+              } bg-white text-[11px] text-slate-700 tabular-nums`}
+            >
               <div>
                 <span className="text-slate-500">Phương tiện: </span>
                 <strong className="text-slate-900">{selectedVessel?.name || 'Chưa chọn tàu'}</strong>
@@ -6135,8 +7944,8 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
 
           {/* Cam kết nếu có cảnh báo */}
           {step6InspectionSummary.hasWarning && (
-            <div className="p-3.5 bg-amber-50 rounded-xl border border-amber-300 text-xs">
-              <label className="flex items-start gap-2.5 cursor-pointer font-bold text-amber-950">
+            <div className={`${isCaptain ? 'p-2.5' : 'p-3.5'} bg-amber-50 rounded-xl border border-amber-300 text-xs`}>
+              <label className="flex items-start gap-2 cursor-pointer font-bold text-amber-950">
                 <input
                   type="checkbox"
                   checked={acceptedWarningConsent}
@@ -6151,7 +7960,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
           )}
 
           {/* Xác nhận người khai và thiết bị */}
-          <div className="px-3.5 py-2.5 bg-slate-100 rounded-xl text-xs text-slate-600 flex items-center justify-between flex-wrap gap-2 tabular-nums">
+          <div className={`${isCaptain ? 'px-2.5 py-2 text-[11px]' : 'px-3.5 py-2.5 text-xs'} bg-slate-100 rounded-xl text-slate-600 flex items-center justify-between flex-wrap gap-2 tabular-nums`}>
             <div>
               <span>Người xác nhận: <strong className="text-slate-800">{currentDraftTrip.actualDeclarantName}</strong></span>
               <span className="mx-1.5" aria-hidden="true">·</span>
@@ -6167,33 +7976,43 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         </div>
 
         {/* FOOTER CỦA FORM CÁC BƯỚC (FLEXBOX LINH HOẠT TRÊN MOBILE & DESKTOP) */}
-        <footer className="bg-[#dfe1e3] border-t border-slate-300 p-3.5 sm:p-5 flex flex-col-reverse md:flex-row md:items-center md:justify-between gap-3">
-          <div className="w-full md:w-auto flex flex-wrap items-stretch sm:items-center gap-2 sm:gap-2.5">
+        <footer
+          className={`bg-[#dfe1e3] border-t border-slate-300 ${
+            isCaptain ? 'p-2.5 sm:p-3 gap-2' : 'p-3.5 sm:p-5 gap-3'
+          } flex flex-col-reverse md:flex-row md:items-center md:justify-between`}
+        >
+          <div className="w-full md:w-auto flex flex-wrap items-stretch sm:items-center gap-1.5 sm:gap-2">
             {currentStep > 1 && (
               <button
                 type="button"
                 onClick={() => handleStepChange(currentStep - 1)}
-                className="flex-1 sm:flex-initial justify-center px-3.5 sm:px-5 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-slate-800 bg-white hover:bg-slate-100 active:bg-slate-200 rounded-xl flex items-center gap-1.5 sm:gap-2 transition cursor-pointer border border-slate-300 shadow-2xs whitespace-nowrap"
+                className={`flex-1 sm:flex-initial justify-center ${
+                  isCaptain ? 'h-9 px-3 text-xs rounded-lg gap-1' : 'h-10 p-[7px] text-xs sm:text-sm rounded-xl gap-1.5 sm:gap-2'
+                } font-bold text-slate-800 bg-white hover:bg-slate-100 active:bg-slate-200 flex items-center transition cursor-pointer border border-slate-300 shadow-2xs whitespace-nowrap`}
               >
-                <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-                <span>Quay lại Bước {currentStep - 1}</span>
+                <ChevronLeft className={isCaptain ? 'w-4 h-4 shrink-0' : 'w-4 h-4 sm:w-5 sm:h-5 shrink-0'} />
+                <span>{isCaptain ? `Bước ${currentStep - 1}` : `Quay lại Bước ${currentStep - 1}`}</span>
               </button>
             )}
 
             <button
               type="button"
               onClick={() => handleSaveDraft(true)}
-              className="flex-1 sm:flex-initial justify-center px-3.5 sm:px-5 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-slate-800 bg-white hover:bg-slate-100 active:bg-slate-200 rounded-xl flex items-center gap-1.5 sm:gap-2 transition cursor-pointer border border-slate-300 shadow-2xs whitespace-nowrap"
+              className={`flex-1 sm:flex-initial justify-center ${
+                isCaptain ? 'h-9 px-3 text-xs rounded-lg gap-1' : 'h-10 p-[7px] text-xs sm:text-sm rounded-xl gap-1.5 sm:gap-2'
+              } font-bold text-slate-800 bg-white hover:bg-slate-100 active:bg-slate-200 flex items-center transition cursor-pointer border border-slate-300 shadow-2xs whitespace-nowrap`}
             >
-              <Save className="w-4 h-4 sm:w-5 sm:h-5 text-slate-600 shrink-0" />
-              <span>Lưu bản nháp</span>
+              <Save className={`${isCaptain ? 'w-4 h-4' : 'w-4 h-4 sm:w-5 sm:h-5'} text-slate-600 shrink-0`} />
+              <span>Lưu nháp</span>
             </button>
 
             {canWithdrawExisting && (
               <button
                 type="button"
                 onClick={() => setShowWithdrawModal(true)}
-                className="w-full sm:w-auto justify-center px-3.5 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-xl flex items-center gap-1.5 sm:gap-2 transition cursor-pointer border border-rose-300 shadow-2xs whitespace-nowrap"
+                className={`w-full sm:w-auto justify-center ${
+                  isCaptain ? 'h-9 px-3 text-xs rounded-lg gap-1' : 'h-10 p-[7px] text-xs sm:text-sm rounded-xl gap-1.5 sm:gap-2'
+                } font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 flex items-center transition cursor-pointer border border-rose-300 shadow-2xs whitespace-nowrap`}
               >
                 <Trash2 className="w-4 h-4 shrink-0" />
                 <span>Rút hồ sơ</span>
@@ -6201,27 +8020,31 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             )}
           </div>
 
-          <div className="w-full md:w-auto flex items-center justify-end gap-3">
+          <div className="w-full md:w-auto flex items-center justify-end gap-2">
             {currentStep < 6 ? (
               <button
                 type="button"
                 onClick={() => handleStepChange(currentStep + 1)}
-                className="w-full md:w-auto justify-center px-5 sm:px-7 py-3 sm:py-3.5 text-sm sm:text-base font-black text-white bg-blue-600 hover:bg-blue-700 active:bg-blue-800 rounded-xl flex items-center gap-2 sm:gap-2.5 shadow-md transition cursor-pointer whitespace-nowrap"
+                className={`w-full md:w-auto justify-center ${
+                  isCaptain ? 'h-9 px-3.5 text-xs rounded-lg gap-1' : 'h-10 p-[7px] text-xs sm:text-sm rounded-xl gap-1.5 sm:gap-2'
+                } font-black text-white bg-blue-600 hover:bg-blue-700 active:bg-blue-800 flex items-center border border-transparent shadow-md transition cursor-pointer whitespace-nowrap`}
               >
-                <span>Tiếp tục sang Bước {currentStep + 1}</span>
-                <ChevronRight className="w-5 h-5 shrink-0" />
+                <span>{isCaptain ? `Tiếp sang Bước ${currentStep + 1}` : `Tiếp tục sang Bước ${currentStep + 1}`}</span>
+                <ChevronRight className={isCaptain ? 'w-4 h-4 shrink-0' : 'w-4 h-4 sm:w-5 sm:h-5 shrink-0'} />
               </button>
             ) : (
               <button
                 type="button"
                 disabled={step6InspectionSummary.hasBlockingFailure || isBpBlocked || isSubmittingTrip}
                 onClick={() => void handleSubmitTrip()}
-                className="w-full md:w-auto justify-center px-5 sm:px-8 py-3.5 sm:py-4 text-sm sm:text-base font-black text-white bg-blue-600 hover:bg-blue-700 active:bg-blue-800 disabled:bg-slate-300 disabled:cursor-not-allowed rounded-xl flex items-center gap-2.5 sm:gap-3 shadow-lg transition cursor-pointer"
+                className={`w-full md:w-auto justify-center ${
+                  isCaptain ? 'min-h-9 px-3.5 py-1.5 text-xs rounded-lg gap-1.5' : 'min-h-10 p-[7px] text-xs sm:text-sm rounded-xl gap-2'
+                } font-black text-white bg-blue-600 hover:bg-blue-700 active:bg-blue-800 disabled:bg-slate-300 disabled:cursor-not-allowed flex items-center border border-transparent shadow-lg transition cursor-pointer`}
               >
                 {isSubmittingTrip ? (
-                  <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                 ) : (
-                  <Send className="w-5 h-5 shrink-0" />
+                  <Send className="w-4 h-4 shrink-0" />
                 )}
                 <span>{isSubmittingTrip ? 'Đang lưu tệp & gửi hồ sơ...' : 'Xác nhận khai và gửi hồ sơ'}</span>
               </button>
@@ -6230,7 +8053,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         </footer>
       </div>
 
-      {/* MODAL XEM TRƯỚC 3 BIỂU MẪU */}
+      {/* MODAL XEM TRƯỚC BIỂU MẪU */}
       <OfficialFormsModal
         isOpen={previewModalOpen}
         onClose={() => setPreviewModalOpen(false)}
@@ -6238,6 +8061,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         vessel={selectedVessel}
         defaultTab={previewTab}
         allowUnmask={true}
+        allowedTabs={isCaptain ? CAPTAIN_PREVIEW_TABS : undefined}
       />
 
       {/* INPUT TẢI ẢNH / PDF GIẤY CHỨNG NHẬN THUYỀN VIÊN (DÙNG CHUNG BƯỚC 2 & BƯỚC 5) */}
@@ -6306,6 +8130,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             serverUploadStatus: 'UPLOADED',
             serverUploadError: undefined,
             mimeType: saved.mimeType,
+            aiVerification: undefined,
           };
           manuallyRemovedVesselCatsRef.current.delete(targetCategory);
           setUploadedDocuments((prev) => {
@@ -6319,6 +8144,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
             return [...prev.filter((d) => d.id !== previewDocModal.id), updatedDoc];
           });
           setPreviewDocModal(updatedDoc);
+          setDocAiPending(updatedDoc.id, true);
           void analyzeVesselDocumentWithAi(updatedDoc, { file });
         }}
         metadata={

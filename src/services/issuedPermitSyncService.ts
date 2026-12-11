@@ -9,6 +9,7 @@ import { auth, db, OperationType, FirestoreErrorInfo } from '../firebase';
 import { TripRecord } from '../types';
 import { sessionManager } from './sessionManager';
 import { dossierArchiveService } from './dossierArchiveService';
+import { fileStorageService } from './fileStorageService';
 
 export interface IssuedPermitFirestoreDoc {
   tripId: string;
@@ -28,12 +29,13 @@ export interface IssuedPermitFirestoreDoc {
 }
 
 export interface ResolvedIssuedPermitFile {
+  blob: Blob;
   blobUrl: string;
   mimeType: string;
   fileName: string;
   isImage: boolean;
   isPdf: boolean;
-  source: 'SERVER' | 'FIRESTORE' | 'INLINE_DATA' | 'SERVER_ARCHIVE_DISCOVERY';
+  source: 'SERVER' | 'FIRESTORE' | 'INLINE_DATA' | 'LOCAL_CACHE' | 'SERVER_ARCHIVE_DISCOVERY';
   cleanup: () => void;
 }
 
@@ -111,18 +113,54 @@ function isValidFirestoreDocId(id: string): boolean {
   return Boolean(id && id.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(id));
 }
 
+function permitCacheKey(tripId: string): string {
+  return `issued_permit_${tripId}`;
+}
+
+export async function cacheIssuedPermitLocally(
+  tripId: string,
+  fileOrDataUrl: File | Blob | string | null | undefined
+): Promise<void> {
+  if (!tripId || !fileOrDataUrl) return;
+  try {
+    let dataUrl = '';
+    if (typeof fileOrDataUrl === 'string') {
+      if (fileOrDataUrl.startsWith('data:')) {
+        dataUrl = fileOrDataUrl;
+      }
+    } else {
+      dataUrl = await blobToDataUrl(fileOrDataUrl);
+    }
+    if (dataUrl) {
+      await fileStorageService.cacheFileInIndexedDB(permitCacheKey(tripId), dataUrl);
+    }
+  } catch {
+    // ignore cache errors
+  }
+}
+
 async function fetchAuthorizedBlob(url: string): Promise<Blob | null> {
   if (!url) return null;
-  try {
-    const res = await fetch(url, {
+  const doFetch = async () =>
+    fetch(url, {
       method: 'GET',
       credentials: 'include',
       headers: {
         ...sessionManager.getSessionHeaders(),
       },
     });
-    if (res.status === 401) {
-      return null;
+  try {
+    let res = await doFetch();
+    if (res.status === 401 && auth.currentUser) {
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        if (idToken) {
+          await sessionManager.createServerSession(idToken);
+          res = await doFetch();
+        }
+      } catch {
+        // Bỏ qua nếu không thể làm mới phiên, tiếp tục fallback sang cache/Firestore
+      }
     }
     if (!res.ok) return null;
     const contentType = res.headers.get('content-type') || '';
@@ -143,18 +181,22 @@ function makeResolvedFromBlob(
   source: ResolvedIssuedPermitFile['source']
 ): ResolvedIssuedPermitFile {
   const mimeType =
-    blob.type ||
-    (fileName.toLowerCase().endsWith('.png')
+    blob.type && blob.type !== 'application/octet-stream'
+      ? blob.type
+      : fileName.toLowerCase().endsWith('.png')
       ? 'image/png'
       : /\.(jpe?g)$/i.test(fileName)
       ? 'image/jpeg'
-      : 'application/pdf');
+      : /\.webp$/i.test(fileName)
+      ? 'image/webp'
+      : 'application/pdf';
   const normalizedBlob =
     blob.type === mimeType ? blob : new Blob([blob], { type: mimeType });
   const blobUrl = URL.createObjectURL(normalizedBlob);
   const isImage = mimeType.startsWith('image/');
-  const isPdf = mimeType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf');
+  const isPdf = mimeType === 'application/pdf' || (!isImage && fileName.toLowerCase().endsWith('.pdf'));
   return {
+    blob: normalizedBlob,
     blobUrl,
     mimeType,
     fileName,
@@ -187,11 +229,25 @@ export async function publishIssuedPermitToFirestore(
     publishedByName?: string;
   }
 ): Promise<{ synced: boolean; embeddedFile: boolean }> {
+  const tripId = sanitizeStr(trip.id, 128);
+  let resolvedDataUrl = '';
+  if (options.fileDataUrl && options.fileDataUrl.startsWith('data:')) {
+    resolvedDataUrl = options.fileDataUrl;
+  } else if (options.file) {
+    try {
+      resolvedDataUrl = await blobToDataUrl(options.file);
+    } catch {
+      resolvedDataUrl = '';
+    }
+  }
+  if (tripId && resolvedDataUrl) {
+    await cacheIssuedPermitLocally(tripId, resolvedDataUrl);
+  }
+
   const fbUser = auth.currentUser;
   if (!fbUser || !fbUser.email || !fbUser.emailVerified) {
     return { synced: false, embeddedFile: false };
   }
-  const tripId = sanitizeStr(trip.id, 128);
   if (!isValidFirestoreDocId(tripId)) {
     return { synced: false, embeddedFile: false };
   }
@@ -209,11 +265,20 @@ export async function publishIssuedPermitToFirestore(
       };
     }
 
-    let resolvedDataUrl = '';
-    if (options.fileDataUrl && options.fileDataUrl.startsWith('data:')) {
-      resolvedDataUrl = options.fileDataUrl;
-    } else if (options.file) {
-      resolvedDataUrl = await blobToDataUrl(options.file);
+    // Nếu là tệp ảnh vượt ngưỡng Firestore, tự động nén tối ưu để đảm bảo đồng bộ được lên Firestore
+    if (
+      resolvedDataUrl.length > MAX_FIRESTORE_FILE_DATA_URL_CHARS &&
+      options.file instanceof File &&
+      options.file.type.startsWith('image/')
+    ) {
+      try {
+        const optimized = await fileStorageService.optimizeDocumentImageFile(options.file);
+        if (optimized.dataUrl && optimized.dataUrl.length <= MAX_FIRESTORE_FILE_DATA_URL_CHARS) {
+          resolvedDataUrl = optimized.dataUrl;
+        }
+      } catch {
+        // giữ nguyên
+      }
     }
 
     const fileName = sanitizeStr(
@@ -320,15 +385,33 @@ export async function resolveIssuedPermitFile(
   const candidateUrl =
     trip.issuedPdfUrl || trip.officeSubmissionRecord?.issuedPdfUrl || '';
 
-  // 1. Nếu là đường dẫn API Server -> tải kèm header phiên đăng nhập
+  // 1. Nếu là đường dẫn API Server -> tải kèm header phiên đăng nhập (tự làm mới phiên nếu 401)
   if (candidateUrl && candidateUrl.startsWith('/api/dossiers/')) {
     const blob = await fetchAuthorizedBlob(candidateUrl);
     if (blob) {
+      void cacheIssuedPermitLocally(trip.id, blob);
       return makeResolvedFromBlob(blob, defaultName, 'SERVER');
     }
   }
 
-  // 2. Nếu là DataURL trực tiếp trên hồ sơ
+  // 2. Kiểm tra bộ đệm cục bộ IndexedDB (dự phòng tức thời khi máy chủ khởi động lại)
+  if (trip.id) {
+    try {
+      const cachedDataUrl = await fileStorageService.readCachedFileFromIndexedDB(
+        permitCacheKey(trip.id)
+      );
+      if (cachedDataUrl && cachedDataUrl.startsWith('data:')) {
+        const blob = dataUrlToBlob(cachedDataUrl);
+        if (blob && blob.size > 0) {
+          return makeResolvedFromBlob(blob, defaultName, 'LOCAL_CACHE');
+        }
+      }
+    } catch {
+      // bỏ qua lỗi đọc IndexedDB
+    }
+  }
+
+  // 3. Nếu là DataURL trực tiếp trên hồ sơ
   if (candidateUrl && candidateUrl.startsWith('data:')) {
     const blob = dataUrlToBlob(candidateUrl);
     if (blob && blob.size > 0) {
@@ -336,25 +419,27 @@ export async function resolveIssuedPermitFile(
     }
   }
 
-  // 3. Kiểm tra bản ghi bất biến đã đồng bộ trên Firestore `/issued_permits/{tripId}`
+  // 4. Kiểm tra bản ghi bất biến đã đồng bộ trên Firestore `/issued_permits/{tripId}`
   const fsRecord = await fetchIssuedPermitFromFirestore(trip.id);
   if (fsRecord) {
     const fsName = fsRecord.fileName || defaultName;
     if (fsRecord.serverUrl && fsRecord.serverUrl !== candidateUrl) {
       const serverBlob = await fetchAuthorizedBlob(fsRecord.serverUrl);
       if (serverBlob) {
+        void cacheIssuedPermitLocally(trip.id, serverBlob);
         return makeResolvedFromBlob(serverBlob, fsName, 'SERVER');
       }
     }
     if (fsRecord.fileDataUrl && fsRecord.fileDataUrl.startsWith('data:')) {
       const blob = dataUrlToBlob(fsRecord.fileDataUrl);
       if (blob && blob.size > 0) {
+        void cacheIssuedPermitLocally(trip.id, fsRecord.fileDataUrl);
         return makeResolvedFromBlob(blob, fsName, 'FIRESTORE');
       }
     }
   }
 
-  // 4. Dò trực tiếp tệp PDF phát hành trong thư mục `lenh-cap-phep/` trên Server
+  // 5. Dò trực tiếp tệp PDF phát hành trong thư mục `lenh-cap-phep/` trên Server
   if (trip.tripNumber) {
     const archive = await dossierArchiveService.getDossierArchive(trip.tripNumber);
     const pdfEntry =
@@ -371,6 +456,7 @@ export async function resolveIssuedPermitFile(
     if (pdfEntry?.downloadUrl) {
       const blob = await fetchAuthorizedBlob(pdfEntry.downloadUrl);
       if (blob) {
+        void cacheIssuedPermitLocally(trip.id, blob);
         return makeResolvedFromBlob(
           blob,
           pdfEntry.originalFileName || pdfEntry.storedFileName || defaultName,
@@ -380,7 +466,7 @@ export async function resolveIssuedPermitFile(
     }
   }
 
-  // 5. Đường dẫn HTTP/HTTPS bên ngoài nếu có
+  // 6. Đường dẫn HTTP/HTTPS bên ngoài nếu có
   if (candidateUrl && /^https?:\/\//i.test(candidateUrl)) {
     const blob = await fetchAuthorizedBlob(candidateUrl);
     if (blob) {

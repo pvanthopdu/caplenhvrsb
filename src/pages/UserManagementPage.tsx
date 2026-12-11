@@ -22,6 +22,7 @@ import {
   deleteGmailInvite,
   syncSuperAdminAccountsInFirestore,
 } from '../services/firebaseAuthService';
+import { syncRoleNotificationDirectory } from '../services/emailNotificationService';
 import { formatDateTime, getRoleName } from '../utils/formatters';
 import { PaginationBar, usePagination } from '../components/PaginationBar';
 import {
@@ -145,6 +146,12 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
     });
     return combined;
   }, [signedInUsers, preAssignedInvites]);
+
+  // Tự động đồng bộ danh bạ email phân quyền (Ban Quản lý cảng, Chuyên viên, Trưởng phòng ATGT) lên máy chủ & shared_state/config
+  useEffect(() => {
+    if (!isSuperAdmin || loadingUsers || !invitesLoaded) return;
+    void syncRoleNotificationDirectory(users);
+  }, [isSuperAdmin, loadingUsers, invitesLoaded, users]);
 
   // Search & Filter state
   const [searchTerm, setSearchTerm] = useState('');

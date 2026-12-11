@@ -9,9 +9,12 @@ import { Sparkles, Loader2, Ship, QrCode, Compass, FileBarChart2 } from 'lucide-
 import { auth } from './firebase';
 import {
   ensureUserProfileInFirestore,
+  fetchAllGmailUsersAndInvitesOnce,
+  isSuperAdminEmail,
   subscribeCurrentUserProfile,
   signOutGmail,
 } from './services/firebaseAuthService';
+import { syncRoleNotificationDirectory } from './services/emailNotificationService';
 import { firestoreSyncService } from './services/firestoreSyncService';
 import {
   LogoutTriggerReason,
@@ -165,6 +168,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
   const prevRoleRef = useRef<string | null>(null);
   const serverSessionExpiresAtRef = useRef<number | undefined>(undefined);
+  const hasSyncedEmailDirectoryForUidRef = useRef<string | null>(null);
 
   const [weather, setWeather] = useState<WeatherCondition>(() => {
     return repository.getWeather();
@@ -208,6 +212,19 @@ export default function App() {
         if (auth.currentUser) {
           firestoreSyncService.start(auth.currentUser, profile);
         }
+        // Khi Quản trị hệ thống đăng nhập: tự động đồng bộ 1 lần danh bạ email theo vai trò (BQL Cảng, Chuyên viên, Trưởng phòng ATGT)
+        const syncKey = profile.uid || profile.id;
+        if (isSuperAdminEmail(profile.email) && hasSyncedEmailDirectoryForUidRef.current !== syncKey) {
+          hasSyncedEmailDirectoryForUidRef.current = syncKey;
+          void fetchAllGmailUsersAndInvitesOnce(profile.email)
+            .then((allAccounts) => {
+              if (allAccounts.length > 0) {
+                return syncRoleNotificationDirectory(allAccounts, { force: true });
+              }
+              return undefined;
+            })
+            .catch(() => {});
+        }
         // Cán bộ Biên phòng đăng nhập thành công bằng email = tự động đăng ca trực
         if (profile.role === 'BP_TRUC' || profile.role === 'BP_CHIHUY') {
           repository.ensureBpLoginDutyShift(profile);
@@ -240,6 +257,7 @@ export default function App() {
       if (!isMounted) return;
 
       if (!fbUser) {
+        hasSyncedEmailDirectoryForUidRef.current = null;
         firestoreSyncService.stop();
         sessionManager.stopMonitoring();
         repository.setUserMutationListener(null);
@@ -451,7 +469,13 @@ export default function App() {
       const hash = window.location.hash;
       if (hash.includes('/xac-thuc-lenh/')) {
         const parts = hash.split('/xac-thuc-lenh/');
-        const code = decodeURIComponent(parts[1] || '');
+        const rawCode = parts[1] || '';
+        let code = rawCode;
+        try {
+          code = decodeURIComponent(rawCode);
+        } catch {
+          code = rawCode;
+        }
         setPublicVerifyCode(code);
         setCurrentPage('public-verify');
       }
@@ -467,10 +491,21 @@ export default function App() {
       sessionManager.recordUserActivity();
     }
     let targetPage = page;
-    if (currentUser?.role === 'CAPTAIN' && targetPage === 'dashboard') {
-      targetPage = 'trips';
-    }
-    if (currentUser?.role === 'PORT_STAFF') {
+    if (currentUser?.role === 'CAPTAIN') {
+      const allowedCaptain = [
+        'trips',
+        'create-trip',
+        'trip-detail',
+        'view-order',
+        'weather',
+        'crew',
+        'guide',
+        'public-verify',
+      ];
+      if (!allowedCaptain.includes(targetPage)) {
+        targetPage = 'trips';
+      }
+    } else if (currentUser?.role === 'PORT_STAFF') {
       const allowedPortStaff = ['port-inspect', 'guide', 'public-verify'];
       if (!allowedPortStaff.includes(targetPage)) {
         targetPage = 'port-inspect';

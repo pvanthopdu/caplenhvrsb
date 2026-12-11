@@ -11,6 +11,7 @@ import {
   AdminOperationalConfig,
 } from '../types';
 import { repository } from '../services/repository';
+import { auth } from '../firebase';
 import { firestoreSyncService } from '../services/firestoreSyncService';
 import { fileStorageService } from '../services/fileStorageService';
 import { formatDateTime } from '../utils/formatters';
@@ -69,7 +70,12 @@ import {
   saveServerEmailNotificationConfig,
   sendTestNotificationEmail,
   parseEmailAddresses,
+  syncRoleNotificationDirectory,
 } from '../services/emailNotificationService';
+import {
+  fetchAllGmailUsersAndInvitesOnce,
+  isSuperAdminEmail,
+} from '../services/firebaseAuthService';
 import { sessionManager } from '../services/sessionManager';
 import { AdminBackupPanel } from '../components/AdminBackupPanel';
 
@@ -123,7 +129,25 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
   const [isSyncingAllToServer, setIsSyncingAllToServer] = useState(false);
   const [emailServerStatus, setEmailServerStatus] = useState<EmailNotificationServerStatus | null>(null);
   const [isSendingTestEmail, setIsSendingTestEmail] = useState(false);
+  const [isSyncingEmailDirectory, setIsSyncingEmailDirectory] = useState(false);
   const [testEmailResult, setTestEmailResult] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const handleResyncEmailDirectory = async () => {
+    setIsSyncingEmailDirectory(true);
+    try {
+      const allAccounts = await fetchAllGmailUsersAndInvitesOnce(currentUser.email);
+      if (allAccounts.length > 0) {
+        await syncRoleNotificationDirectory(allAccounts, { force: true });
+      }
+      setAdminConfig(repository.getAdminConfig());
+      const freshStatus = await fetchServerEmailNotificationStatus();
+      if (freshStatus) {
+        setEmailServerStatus(freshStatus);
+      }
+    } finally {
+      setIsSyncingEmailDirectory(false);
+    }
+  };
 
   const refreshStorageMetrics = async () => {
     setStorageDiag(repository.getStorageDiagnostics());
@@ -354,6 +378,18 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
       200,
       Math.max(5, Math.floor(Number(adminConfig.paginationPageSize) || 15))
     );
+    const normalizedCaptainTripListPageSize = Math.min(
+      100,
+      Math.max(1, Math.floor(Number(adminConfig.captainTripListPageSize) || 5))
+    );
+    const normalizedPortInspectionPageSize = Math.min(
+      100,
+      Math.max(1, Math.floor(Number(adminConfig.portInspectionPageSize) || 10))
+    );
+    const normalizedDeptIncomingPageSize = Math.min(
+      100,
+      Math.max(1, Math.floor(Number(adminConfig.deptIncomingPageSize) || 10))
+    );
     const permitSignerName =
       (adminConfig.permitSignerName || '').trim() || DEFAULT_ORDER_SIGNER_NAME;
     const permitSignerAuthority =
@@ -429,12 +465,16 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
       deptProcessingSlaMinutes: Math.max(5, Number(adminConfig.deptProcessingSlaMinutes) || 60),
       officeUploadSlaMinutes: Math.max(1, Number(adminConfig.officeUploadSlaMinutes) || 10),
       paginationPageSize: normalizedPageSize,
+      captainTripListPageSize: normalizedCaptainTripListPageSize,
+      portInspectionPageSize: normalizedPortInspectionPageSize,
+      deptIncomingPageSize: normalizedDeptIncomingPageSize,
     };
     repository.saveAdminConfig(normalized, currentUser);
     setAdminConfig(normalized);
 
     let syncedToServer = false;
     try {
+      const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
       const res = await fetch('/api/system/admin-contact', {
         method: 'PUT',
         credentials: 'include',
@@ -442,6 +482,7 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
           ...sessionManager.getSessionHeaders(),
+          ...(idToken ? { 'X-Firebase-Id-Token': idToken } : {}),
         },
         body: JSON.stringify({
           email: adminContactEmail,
@@ -1058,10 +1099,87 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
                 </div>
 
                 <p className="text-[11px] text-slate-600">
-                  Khi Chủ tàu nộp hồ sơ mới hoặc Ban Quản lý cảng chuyển hồ sơ lên Sở Xây dựng, hệ thống tự động gửi email thông báo đến{' '}
-                  <strong>Giám đốc Ban Quản lý cảng</strong>,{' '}
-                  <strong>Trưởng phòng An toàn giao thông</strong> và các tài khoản đang phụ trách bước xử lý tiếp theo.
+                  Khi <strong>Chủ tàu</strong> nộp hồ sơ mới, hệ thống tự động gửi email đến toàn bộ nhóm tài khoản{' '}
+                  <strong>Ban Quản lý cảng</strong>, <strong>Giám đốc BQL cảng</strong> và{' '}
+                  <strong>Trưởng phòng ATGT</strong>. Khi <strong>Ban Quản lý cảng</strong> chuyển hồ sơ lên Sở, hệ thống tự động gửi email đến nhóm tài khoản{' '}
+                  <strong>Chuyên viên Sở</strong> và <strong>Trưởng phòng ATGT</strong>.
                 </p>
+
+                {(() => {
+                  const localDir = Array.isArray(adminConfig.roleNotificationDirectory)
+                    ? adminConfig.roleNotificationDirectory
+                    : [];
+                  const summary = emailServerStatus?.directorySummary;
+                  const portStaffEmails = Array.from(
+                    new Set([
+                      ...(summary?.portStaffEmails || []),
+                      ...localDir.filter((e) => e.role === 'PORT_STAFF').map((e) => e.email),
+                    ])
+                  );
+                  const officerEmails = Array.from(
+                    new Set([
+                      ...(summary?.officerEmails || []),
+                      ...localDir.filter((e) => e.role === 'OFFICER').map((e) => e.email),
+                    ])
+                  );
+                  const deptHeadEmails = Array.from(
+                    new Set([
+                      ...(summary?.deptHeadEmails || []),
+                      ...localDir.filter((e) => e.role === 'DEPT_HEAD').map((e) => e.email),
+                      ...parseEmailAddresses(adminConfig.deptHeadEmails ?? DEFAULT_DEPT_HEAD_EMAILS),
+                    ])
+                  );
+                  return (
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-[11px] text-slate-700 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-slate-800">
+                          Danh bạ nhận mail tự động đã đồng bộ:
+                        </span>
+                        {isSuperAdminEmail(currentUser.email) && (
+                          <button
+                            type="button"
+                            disabled={isSyncingEmailDirectory}
+                            onClick={handleResyncEmailDirectory}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer disabled:opacity-50"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${isSyncingEmailDirectory ? 'animate-spin' : ''}`}
+                            />
+                            {isSyncingEmailDirectory ? 'Đang đồng bộ...' : 'Đồng bộ lại danh bạ'}
+                          </button>
+                        )}
+                      </div>
+                      <div className="space-y-1 text-[11px]">
+                        <div>
+                          <span className="font-bold text-blue-800">
+                            Ban Quản lý cảng ({portStaffEmails.length}):
+                          </span>{' '}
+                          <span className="font-mono text-slate-700 break-all">
+                            {portStaffEmails.length > 0
+                              ? portStaffEmails.join(', ')
+                              : 'Chưa có — bấm "Đồng bộ lại danh bạ" hoặc kiểm tra vai trò PORT_STAFF'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-bold text-indigo-800">
+                            Chuyên viên Sở ({officerEmails.length}):
+                          </span>{' '}
+                          <span className="font-mono text-slate-700 break-all">
+                            {officerEmails.length > 0 ? officerEmails.join(', ') : 'Chưa có'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-bold text-emerald-800">
+                            Trưởng phòng ATGT ({deptHeadEmails.length}):
+                          </span>{' '}
+                          <span className="font-mono text-slate-700 break-all">
+                            {deptHeadEmails.length > 0 ? deptHeadEmails.join(', ') : 'Chưa có'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
                   <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1406,7 +1524,7 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
                 <h4 className="font-extrabold text-[#07244d] uppercase text-[11px]">
                   4. Định mức thời gian xử lý chuẩn (SLA) &amp; Tham số phân trang hệ thống
                 </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">
                       Đồng hồ 1: BQL Cảng (phút)
@@ -1477,6 +1595,69 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
                     />
                     <p className="text-[10px] text-slate-500 mt-1">
                       Mặc định 15. Tự động hiện thanh phân trang khi bảng vượt quá ngưỡng này.
+                    </p>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-blue-900 mb-1">
+                      Phân trang hồ sơ Chủ tàu (hồ sơ/trang)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={adminConfig.captainTripListPageSize ?? 5}
+                      onChange={(e) =>
+                        setAdminConfig({
+                          ...adminConfig,
+                          captainTripListPageSize: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 border border-blue-300 bg-blue-50/40 rounded-xl font-mono font-bold text-blue-950"
+                    />
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      Mặc định 5. Áp dụng cho Danh sách hồ sơ cấp lệnh vào/rời bến VR-SB của Chủ tàu.
+                    </p>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-blue-900 mb-1">
+                      Phân trang kiểm tra tại bến — BQL Cảng (hồ sơ/trang)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={adminConfig.portInspectionPageSize ?? 10}
+                      onChange={(e) =>
+                        setAdminConfig({
+                          ...adminConfig,
+                          portInspectionPageSize: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 border border-blue-300 bg-blue-50/40 rounded-xl font-mono font-bold text-blue-950"
+                    />
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      Mặc định 10. Áp dụng cho Danh sách hồ sơ kiểm tra thực tế tại bến của nhân viên Ban QL cảng.
+                    </p>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-blue-900 mb-1">
+                      Phân trang hồ sơ đến Sở (hồ sơ/trang)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={adminConfig.deptIncomingPageSize ?? 10}
+                      onChange={(e) =>
+                        setAdminConfig({
+                          ...adminConfig,
+                          deptIncomingPageSize: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 border border-blue-300 bg-blue-50/40 rounded-xl font-mono font-bold text-blue-950"
+                    />
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      Mặc định 10. Áp dụng cho Sổ tiếp nhận hồ sơ đến từ BQL Cảng và Danh sách xử lý hồ sơ Sở.
                     </p>
                   </div>
                 </div>

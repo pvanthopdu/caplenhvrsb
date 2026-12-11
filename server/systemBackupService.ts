@@ -76,6 +76,7 @@ const ALLOWED_SERVER_CONFIG_FILES = new Set([
   'admin-contact.json',
   'duty-shifts.json',
   'email-notification-config.json',
+  'email-recipient-directory.json',
 ]);
 const ALLOWED_RESTORE_BINARY_EXTS = new Set([
   '.pdf',

@@ -225,20 +225,49 @@ export const TestScenariosPage: React.FC<TestScenariosPageProps> = ({ currentUse
     const results: ScenarioOutcome[] = [];
 
     const users = repository.getAllUsers();
-    const captain = users.find((u) => u.role === 'CAPTAIN')!;
+    const makeFallbackUser = (
+      id: string,
+      role: UserAccount['role'],
+      fullName: string,
+      assignedPortId?: string
+    ): UserAccount => ({
+      id,
+      username: id.toLowerCase(),
+      fullName,
+      role,
+      department: assignedPortId ? `Cảng ${assignedPortId}` : 'Sở Xây dựng Quảng Ngãi',
+      phone: '0900000000',
+      assignedPortId,
+      isActive: true,
+    });
+
+    const captain =
+      users.find((u) => u.role === 'CAPTAIN') ||
+      makeFallbackUser('U-TEST-CAPTAIN', 'CAPTAIN', 'Chủ tàu kiểm thử');
     const bqlPort1 =
       users.find((u) => u.role === 'PORT_STAFF' && u.assignedPortId === 'PORT-01') ||
-      users.find((u) => u.role === 'PORT_STAFF')!;
-    const bqlPort2 = users.find((u) => u.role === 'PORT_STAFF' && u.assignedPortId === 'PORT-02');
-    const officer = users.find((u) => u.role === 'OFFICER')!;
-    const deptHead = users.find((u) => u.role === 'DEPT_HEAD')!;
+      users.find((u) => u.role === 'PORT_STAFF') ||
+      makeFallbackUser('U-TEST-BQL-P1', 'PORT_STAFF', 'Cán bộ BQL Cảng Đảo Lớn', 'PORT-01');
+    const bqlPort2 =
+      users.find((u) => u.role === 'PORT_STAFF' && u.assignedPortId === 'PORT-02') ||
+      makeFallbackUser('U-TEST-BQL-P2', 'PORT_STAFF', 'Cán bộ BQL Cảng Đảo Bé', 'PORT-02');
+    const officer =
+      users.find((u) => u.role === 'OFFICER') ||
+      makeFallbackUser('U-TEST-OFFICER', 'OFFICER', 'Chuyên viên Sở Xây dựng');
+    const deptHead =
+      users.find((u) => u.role === 'DEPT_HEAD') ||
+      makeFallbackUser('U-TEST-DEPTHEAD', 'DEPT_HEAD', 'Trưởng phòng ATGT');
     const bpPort1 =
       users.find((u) => (u.role === 'BP_TRUC' || u.role === 'BP_CHIHUY') && u.assignedPortId === 'PORT-01') ||
-      users.find((u) => u.role === 'BP_TRUC')!;
+      users.find((u) => u.role === 'BP_TRUC') ||
+      makeFallbackUser('U-TEST-BP-P1', 'BP_TRUC', 'Cán bộ trực Biên phòng Đảo Lớn', 'PORT-01');
     const bpPort2 =
       users.find((u) => (u.role === 'BP_TRUC' || u.role === 'BP_CHIHUY') && u.assignedPortId === 'PORT-02') ||
-      users.find((u) => u.role === 'BP_CHIHUY')!;
-    const bpChiHuy = users.find((u) => u.role === 'BP_CHIHUY') || bpPort1;
+      users.find((u) => u.role === 'BP_CHIHUY') ||
+      makeFallbackUser('U-TEST-BP-P2', 'BP_CHIHUY', 'Chỉ huy Biên phòng Đảo Bé', 'PORT-02');
+    const bpChiHuy =
+      users.find((u) => u.role === 'BP_CHIHUY') ||
+      makeFallbackUser('U-TEST-BP-CH', 'BP_CHIHUY', 'Chỉ huy Biên phòng', 'PORT-01');
 
     // Bảo đảm có ca trực 00:00–23:59 cho hôm nay để kịch bản chạy ở mọi khung giờ
     const todayStr = new Date().toISOString().slice(0, 10);

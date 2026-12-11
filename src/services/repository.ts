@@ -1084,6 +1084,30 @@ class Repository {
     const normalizedPageSize = Number.isFinite(rawPageSize)
       ? Math.min(200, Math.max(5, Math.floor(rawPageSize)))
       : 15;
+    const rawCaptainTripListPageSize = Number(
+      saved.captainTripListPageSize ??
+        DEFAULT_ADMIN_OPERATIONAL_CONFIG.captainTripListPageSize ??
+        5
+    );
+    const normalizedCaptainTripListPageSize = Number.isFinite(rawCaptainTripListPageSize)
+      ? Math.min(100, Math.max(1, Math.floor(rawCaptainTripListPageSize)))
+      : 5;
+    const rawPortInspectionPageSize = Number(
+      saved.portInspectionPageSize ??
+        DEFAULT_ADMIN_OPERATIONAL_CONFIG.portInspectionPageSize ??
+        10
+    );
+    const normalizedPortInspectionPageSize = Number.isFinite(rawPortInspectionPageSize)
+      ? Math.min(100, Math.max(1, Math.floor(rawPortInspectionPageSize)))
+      : 10;
+    const rawDeptIncomingPageSize = Number(
+      saved.deptIncomingPageSize ??
+        DEFAULT_ADMIN_OPERATIONAL_CONFIG.deptIncomingPageSize ??
+        10
+    );
+    const normalizedDeptIncomingPageSize = Number.isFinite(rawDeptIncomingPageSize)
+      ? Math.min(100, Math.max(1, Math.floor(rawDeptIncomingPageSize)))
+      : 10;
     const permitSignerName =
       typeof saved.permitSignerName === 'string' && saved.permitSignerName.trim()
         ? saved.permitSignerName.trim()
@@ -1160,16 +1184,39 @@ class Repository {
       portDirectorEmails,
       deptHeadEmails,
       nextStageExtraEmails,
+      roleNotificationDirectory: Array.isArray(saved.roleNotificationDirectory)
+        ? saved.roleNotificationDirectory
+        : [],
       permitAutoIncrement,
       permitNextSequence,
       permitSeqPadding,
       permitNumberPattern,
       paginationPageSize: normalizedPageSize,
+      captainTripListPageSize: normalizedCaptainTripListPageSize,
+      portInspectionPageSize: normalizedPortInspectionPageSize,
+      deptIncomingPageSize: normalizedDeptIncomingPageSize,
       bqlChecklistConfig:
         saved.bqlChecklistConfig && saved.bqlChecklistConfig.length > 0
           ? saved.bqlChecklistConfig
           : DEFAULT_ADMIN_OPERATIONAL_CONFIG.bqlChecklistConfig,
     };
+  }
+
+  public updateRoleNotificationDirectory(
+    entries: NonNullable<AdminOperationalConfig['roleNotificationDirectory']>
+  ): boolean {
+    const current = this.getAdminConfig();
+    const currentNormalized = JSON.stringify(current.roleNotificationDirectory || []);
+    const nextNormalized = JSON.stringify(entries || []);
+    if (currentNormalized === nextNormalized) {
+      return false;
+    }
+    const nextConfig: AdminOperationalConfig = {
+      ...current,
+      roleNotificationDirectory: entries,
+    };
+    this.setItem(STORAGE_KEYS.ADMIN_CONFIG, nextConfig);
+    return true;
   }
 
   public getAdminContactConfig(): {
@@ -1325,13 +1372,14 @@ class Repository {
   public findDuplicatePermitTrip(orderNumber: string, excludeTripId?: string): TripRecord | undefined {
     const normalizedTarget = (orderNumber || '').trim().toLowerCase();
     if (!normalizedTarget) return undefined;
-    return this.getTrips().find(
-      (t) =>
-        t.id !== excludeTripId &&
-        typeof t.orderNumber === 'string' &&
-        t.orderNumber.trim().toLowerCase() === normalizedTarget &&
-        normalizeStatus(t.status) !== 'THU_HOI'
-    );
+    return this.getTrips().find((t) => {
+      if (t.id === excludeTripId) return false;
+      if (typeof t.orderNumber !== 'string' || t.orderNumber.trim().toLowerCase() !== normalizedTarget) {
+        return false;
+      }
+      const st = normalizeStatus(t.status);
+      return st !== 'THU_HOI' && st !== 'DA_RUT' && st !== 'KHONG_CHAP_THUAN';
+    });
   }
 
   public savePermitNumberingConfig(
@@ -1397,10 +1445,34 @@ class Repository {
     return this.getAdminConfig().paginationPageSize || 15;
   }
 
+  public getCaptainTripListPageSize(): number {
+    return this.getAdminConfig().captainTripListPageSize || 5;
+  }
+
+  public getPortInspectionPageSize(): number {
+    return this.getAdminConfig().portInspectionPageSize || 10;
+  }
+
+  public getDeptIncomingPageSize(): number {
+    return this.getAdminConfig().deptIncomingPageSize || 10;
+  }
+
   public saveAdminConfig(config: AdminOperationalConfig, actor?: UserAccount): void {
     const normalizedPageSize = Math.min(
       200,
       Math.max(5, Math.floor(Number(config.paginationPageSize) || 15))
+    );
+    const normalizedCaptainTripListPageSize = Math.min(
+      100,
+      Math.max(1, Math.floor(Number(config.captainTripListPageSize) || 5))
+    );
+    const normalizedPortInspectionPageSize = Math.min(
+      100,
+      Math.max(1, Math.floor(Number(config.portInspectionPageSize) || 10))
+    );
+    const normalizedDeptIncomingPageSize = Math.min(
+      100,
+      Math.max(1, Math.floor(Number(config.deptIncomingPageSize) || 10))
     );
     const permitSignerName = (config.permitSignerName || '').trim() || DEFAULT_ORDER_SIGNER_NAME;
     const permitSignerAuthority =
@@ -1426,6 +1498,7 @@ class Repository {
     const permitNumberPattern =
       (config.permitNumberPattern || '').trim() || DEFAULT_PERMIT_NUMBER_PATTERN;
 
+    const currentConfig = this.getAdminConfig();
     const payload: AdminOperationalConfig = {
       ...config,
       permitSignerName,
@@ -1439,11 +1512,17 @@ class Repository {
       portDirectorEmails: (config.portDirectorEmails || '').trim(),
       deptHeadEmails: (config.deptHeadEmails ?? DEFAULT_DEPT_HEAD_EMAILS).trim(),
       nextStageExtraEmails: (config.nextStageExtraEmails || '').trim(),
+      roleNotificationDirectory: Array.isArray(config.roleNotificationDirectory)
+        ? config.roleNotificationDirectory
+        : currentConfig.roleNotificationDirectory || [],
       permitAutoIncrement: config.permitAutoIncrement !== false,
       permitNextSequence,
       permitSeqPadding,
       permitNumberPattern,
       paginationPageSize: normalizedPageSize,
+      captainTripListPageSize: normalizedCaptainTripListPageSize,
+      portInspectionPageSize: normalizedPortInspectionPageSize,
+      deptIncomingPageSize: normalizedDeptIncomingPageSize,
     };
     this.setItem(STORAGE_KEYS.ADMIN_CONFIG, payload);
     if (actor) {
@@ -1454,7 +1533,7 @@ class Repository {
         userRole: actor.role,
         action: 'CẬP_NHẬT_CẤU_HÌNH_VẬN_HÀNH',
         targetType: 'SYSTEM',
-        details: `Cập nhật cấu hình QR thanh toán, người ký phát hành Giấy phép (${permitSignerName} - ${signerRoleSummary}, địa danh: ${permitSignLocation}), email liên hệ quản trị (${adminContactEmail}), mẫu thông báo/giấy phép, checklist 8 nhóm BQL, định mức (${payload.bqlProcessingSlaMinutes}/${payload.deptProcessingSlaMinutes}/${payload.officeUploadSlaMinutes}p) và phân trang (${normalizedPageSize} bản ghi/trang).`,
+        details: `Cập nhật cấu hình QR thanh toán, người ký phát hành Giấy phép (${permitSignerName} - ${signerRoleSummary}, địa danh: ${permitSignLocation}), email liên hệ quản trị (${adminContactEmail}), mẫu thông báo/giấy phép, checklist 8 nhóm BQL, định mức (${payload.bqlProcessingSlaMinutes}/${payload.deptProcessingSlaMinutes}/${payload.officeUploadSlaMinutes}p) và phân trang (${normalizedPageSize} bản ghi/trang, Chủ tàu: ${normalizedCaptainTripListPageSize}, BQL Cảng: ${normalizedPortInspectionPageSize}, Hồ sơ đến Sở: ${normalizedDeptIncomingPageSize} hồ sơ/trang).`,
       });
     }
     this.emitUserMutation();
@@ -2414,9 +2493,18 @@ class Repository {
   }
 
   public generateNextNoticeNumber(): string {
-    const seq = Math.floor(100 + Math.random() * 899);
     const year = new Date().getFullYear();
-    return `TB-${seq}/${year}/BQLC`;
+    const regex = new RegExp(`^TB-(\\d+)\\/${year}\\/BQLC$`, 'i');
+    let maxSeq = 0;
+    this.getTrips().forEach((t) => {
+      const m = (t.approvalNotice?.noticeNumber || '').trim().match(regex);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (!isNaN(n) && n > maxSeq) maxSeq = n;
+      }
+    });
+    const nextSeq = String(maxSeq + 1).padStart(3, '0');
+    return `TB-${nextSeq}/${year}/BQLC`;
   }
 
   // =================== QUY TRÌNH XỬ LÝ HỒ SƠ MỚI (MỤC 4) ===================
@@ -2425,6 +2513,10 @@ class Repository {
     const now = new Date().toISOString();
     const existing = trip.id ? this.getTripById(trip.id) : undefined;
     const existingStatus = existing ? normalizeStatus(existing.status) : undefined;
+    // Bảo vệ hồ sơ đã nộp/đã cấp phép: không cho phép lưu nháp/auto-save ghi đè quay ngược về NHAP
+    if (existing && existingStatus && existingStatus !== 'NHAP' && existingStatus !== 'TRA_CHU_TAU') {
+      return existing;
+    }
     // Giữ nguyên trạng thái TRA_CHU_TAU khi Chủ tàu đang chỉnh sửa hồ sơ bị trả lại (tránh auto-save làm mất thông tin trả lại)
     const preservedStatus: TripStatus =
       existingStatus === 'TRA_CHU_TAU' ? 'TRA_CHU_TAU' : 'NHAP';
@@ -2487,6 +2579,25 @@ class Repository {
       };
     }
     const existing = tripInput.id ? this.getTripById(tripInput.id) : undefined;
+    if (existing) {
+      const existingSt = normalizeStatus(existing.status);
+      if (!['NHAP', 'TRA_CHU_TAU'].includes(existingSt)) {
+        return {
+          success: false,
+          error: `Hồ sơ ${existing.tripNumber} đang ở trạng thái ${existingSt}, không thể nộp lại khi chưa được trả về.`,
+        };
+      }
+    }
+    if (actor.role === 'CAPTAIN') {
+      const targetVesselId = tripInput.vesselId || existing?.vesselId;
+      const accessibleVesselIds = getUserAccessibleVesselIds(actor, this.getVessels(), this.getCrew());
+      if (targetVesselId && accessibleVesselIds.length > 0 && !accessibleVesselIds.includes(targetVesselId)) {
+        return {
+          success: false,
+          error: 'Tài khoản Chủ tàu/Thuyền trưởng chỉ được phép nộp hồ sơ cho phương tiện thuộc quyền quản lý của mình.',
+        };
+      }
+    }
     const mergedInput: TripRecord = {
       ...(existing || {}),
       ...tripInput,
@@ -2644,21 +2755,89 @@ class Repository {
     return { success: true, trip: saved, ruleResults };
   }
 
+  public canWithdrawTripDossier(trip: TripRecord, actor: UserAccount): boolean {
+    if (!trip || !actor) return false;
+    if (!['CAPTAIN', 'ADMIN'].includes(actor.role)) return false;
+
+    const st = normalizeStatus(trip.status);
+
+    if (actor.role === 'CAPTAIN') {
+      const accessibleVesselIds = getUserAccessibleVesselIds(actor, this.getVessels(), this.getCrew());
+      const ownsTrip =
+        trip.createdById === actor.id ||
+        (accessibleVesselIds.length > 0 && accessibleVesselIds.includes(trip.vesselId));
+      if (!ownsTrip) return false;
+
+      // Chủ tàu chỉ được rút hồ sơ đã nộp lên hệ thống và chưa được Ban QL Cảng xử lý
+      return (
+        st === 'CHO_KIEM_TRA' &&
+        String(trip.status) !== 'PORT_INSPECTING' &&
+        !trip.portInspection &&
+        !trip.approvalNotice
+      );
+    }
+
+    return ![
+      'DA_CAP_PHEP',
+      'THU_HOI',
+      'HET_HIEU_LUC',
+      'TAM_GIU_BIEN_PHONG',
+      'DA_XUAT_BEN',
+      'DA_CAP_BEN',
+      'DA_RUT',
+      'KHONG_CHAP_THUAN',
+    ].includes(st);
+  }
+
   public withdrawTripDossier(
     tripId: string,
     actor: UserAccount,
-    reason = 'Chủ tàu chủ động rút hồ sơ trước khi cấp phép.'
+    reason = 'Chủ tàu chủ động rút hồ sơ trước khi Ban QL Cảng xử lý.'
   ): { success: boolean; trip?: TripRecord; error?: string } {
+    if (!['CAPTAIN', 'ADMIN'].includes(actor.role)) {
+      return { success: false, error: 'Chỉ Chủ tàu/Thuyền trưởng hoặc Quản trị viên mới được phép rút hồ sơ.' };
+    }
     const trip = this.getTripById(tripId);
     if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
 
     const st = normalizeStatus(trip.status);
-    if (
-      ['DA_CAP_PHEP', 'THU_HOI', 'HET_HIEU_LUC', 'TAM_GIU_BIEN_PHONG', 'DA_XUAT_BEN', 'DA_CAP_BEN'].includes(
-        st
-      )
+
+    if (actor.role === 'CAPTAIN') {
+      const accessibleVesselIds = getUserAccessibleVesselIds(actor, this.getVessels(), this.getCrew());
+      const ownsTrip =
+        trip.createdById === actor.id ||
+        (accessibleVesselIds.length > 0 && accessibleVesselIds.includes(trip.vesselId));
+      if (!ownsTrip) {
+        return { success: false, error: 'Bạn không có quyền rút hồ sơ của phương tiện khác.' };
+      }
+
+      if (
+        st !== 'CHO_KIEM_TRA' ||
+        String(trip.status) === 'PORT_INSPECTING' ||
+        Boolean(trip.portInspection) ||
+        Boolean(trip.approvalNotice)
+      ) {
+        return {
+          success: false,
+          error:
+            st === 'NHAP'
+              ? 'Hồ sơ bản nháp chưa nộp lên hệ thống, không áp dụng rút hồ sơ.'
+              : 'Chỉ được rút hồ sơ đã nộp khi Ban Quản lý Cảng chưa xử lý.',
+        };
+      }
+    } else if (
+      [
+        'DA_CAP_PHEP',
+        'THU_HOI',
+        'HET_HIEU_LUC',
+        'TAM_GIU_BIEN_PHONG',
+        'DA_XUAT_BEN',
+        'DA_CAP_BEN',
+        'DA_RUT',
+        'KHONG_CHAP_THUAN',
+      ].includes(st)
     ) {
-      return { success: false, error: 'Hồ sơ đã được cấp Giấy phép hoặc đã rời bến, không thể rút.' };
+      return { success: false, error: 'Hồ sơ đã được cấp Giấy phép, đã rời bến hoặc đã đóng, không thể rút.' };
     }
 
     const nowIso = new Date().toISOString();
@@ -2697,6 +2876,9 @@ class Repository {
     reason: string,
     phamVi: ReturnScope = 'BO_SUNG_THONG_TIN'
   ): { success: boolean; trip?: TripRecord; error?: string } {
+    if (!['PORT_STAFF', 'ADMIN'].includes(actor.role)) {
+      return { success: false, error: 'Chỉ cán bộ Ban Quản lý Cảng mới có quyền trả hồ sơ cho Chủ tàu.' };
+    }
     const trip = this.getTripById(tripId);
     if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
     const shiftCheck = this.validateShiftAndPortForAction(actor, trip.departurePortId);
@@ -2711,6 +2893,7 @@ class Repository {
     }
 
     const nowIso = new Date().toISOString();
+    const actorAccount = (actor.email || actor.username || actor.id || '').trim();
     trip.status = 'TRA_CHU_TAU';
     trip.rejectReason = reason.trim();
     trip.rejectedByRole = actor.role;
@@ -2725,8 +2908,10 @@ class Repository {
       thoiDiem: nowIso,
       traBoiId: actor.id,
       traBoiName: actor.fullName,
+      traBoiAccount: actorAccount,
       nguoiTraId: actor.id,
       nguoiTraTen: actor.fullName,
+      nguoiTraTaiKhoan: actorAccount,
     };
     trip.statusLogs = [
       ...(trip.statusLogs || []),
@@ -2774,6 +2959,9 @@ class Repository {
     approved: boolean,
     rejectReason?: string
   ): { success: boolean; trip?: TripRecord; notice?: ApprovalNoticeData; error?: string } {
+    if (!['PORT_STAFF', 'ADMIN'].includes(actor.role)) {
+      return { success: false, error: 'Chỉ cán bộ Ban Quản lý Cảng mới có quyền kết luận kiểm tra tại bến.' };
+    }
     const trip = this.getTripById(tripId);
     if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
 
@@ -2786,10 +2974,14 @@ class Repository {
     }
 
     const nowIso = new Date().toISOString();
+    const actorAccount = (actor.email || actor.username || actor.id || '').trim();
     trip.portInspection = {
       ...appendix01,
       inspectorId: actor.id,
       inspectorName: actor.fullName,
+      inspectorAccount: actorAccount,
+      inspectorUsername: actor.username,
+      inspectorEmail: actor.email,
       inspectedAt: nowIso,
       conclusion: approved ? 'ELIGIBLE' : 'INELIGIBLE',
     };
@@ -2839,7 +3031,7 @@ class Repository {
 
     // Đủ điều kiện -> Ra Thông báo chấp thuận (DA_CHAP_THUAN -> CHO_SO_XU_LY), đóng đồng hồ BQL, mở đồng hồ Sở
     const noticeNumber = this.generateNextNoticeNumber();
-    const summaryText = `Đã kiểm tra thực tế điều kiện an toàn tại bến (Phụ lục 01) ở ${trip.departurePortName}. Thực tế: ${appendix01.actualPassengerCount} hành khách, ${appendix01.actualCargoTons} tấn hàng.`;
+    const summaryText = `Đã kiểm tra thực tế điều kiện an toàn tại bến (Phụ lục 01) ở ${trip.departurePortName}. Thực tế: ${appendix01.actualPassengerCount ?? trip.passengerCount} hành khách, ${appendix01.actualCargoTons ?? trip.cargoTons ?? 0} tấn hàng.`;
     const notice: ApprovalNoticeData = {
       noticeNumber,
       issuedAt: nowIso,
@@ -2848,9 +3040,11 @@ class Repository {
       portName: trip.departurePortName,
       issuerId: actor.id,
       issuerName: actor.fullName,
+      issuerAccount: actorAccount,
       issuedById: actor.id,
       issuedByName: actor.fullName,
       inspectorName: actor.fullName,
+      inspectorAccount: actorAccount,
       checklistSummary: summaryText,
       conclusionSummary: summaryText,
       summary: summaryText,
@@ -2917,6 +3111,9 @@ class Repository {
     appendix01: NonNullable<TripRecord['portInspection']>,
     note: string
   ): { success: boolean; trip?: TripRecord; error?: string } {
+    if (!['PORT_STAFF', 'ADMIN'].includes(actor.role)) {
+      return { success: false, error: 'Chỉ cán bộ Ban Quản lý Cảng mới có quyền gửi lại hồ sơ lên Sở.' };
+    }
     const trip = this.getTripById(tripId);
     if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
 
@@ -2929,15 +3126,19 @@ class Repository {
     }
 
     const nowIso = new Date().toISOString();
+    const actorAccount = (actor.email || actor.username || actor.id || '').trim();
     trip.portInspection = {
       ...appendix01,
       inspectorId: actor.id,
       inspectorName: actor.fullName,
+      inspectorAccount: actorAccount,
+      inspectorUsername: actor.username,
+      inspectorEmail: actor.email,
       inspectedAt: nowIso,
       conclusion: 'ELIGIBLE',
       notes: note || appendix01.notes,
     };
-    const refreshedSummary = `BQL Cảng đã rà soát, bổ sung kết quả kiểm tra thực tế (Phụ lục 01) tại ${trip.departurePortName}. Thực tế: ${appendix01.actualPassengerCount} hành khách, ${appendix01.actualCargoTons} tấn hàng.`;
+    const refreshedSummary = `BQL Cảng đã rà soát, bổ sung kết quả kiểm tra thực tế (Phụ lục 01) tại ${trip.departurePortName}. Thực tế: ${appendix01.actualPassengerCount ?? trip.passengerCount} hành khách, ${appendix01.actualCargoTons ?? trip.cargoTons ?? 0} tấn hàng.`;
     const noticeNumber = trip.approvalNotice?.noticeNumber || this.generateNextNoticeNumber();
     trip.approvalNotice = {
       ...(trip.approvalNotice || {}),
@@ -2948,9 +3149,11 @@ class Repository {
       portName: trip.departurePortName,
       issuerId: actor.id,
       issuerName: actor.fullName,
+      issuerAccount: actorAccount,
       issuedById: actor.id,
       issuedByName: actor.fullName,
       inspectorName: actor.fullName,
+      inspectorAccount: actorAccount,
       checklistSummary: refreshedSummary,
       conclusionSummary: refreshedSummary,
       summary: refreshedSummary,
@@ -3007,6 +3210,9 @@ class Repository {
       forecastNote: string;
     }
   ): { success: boolean; trip?: TripRecord; error?: string } {
+    if (!['OFFICER', 'DEPT_HEAD', 'ADMIN'].includes(actor.role)) {
+      return { success: false, error: 'Chỉ Chuyên viên hoặc Lãnh đạo Phòng ATGT mới được ghi nhận kiểm tra thời tiết.' };
+    }
     const trip = this.getTripById(tripId);
     if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
 
@@ -3266,6 +3472,9 @@ class Repository {
     reason: string,
     phamVi: ReturnScope = 'bo_sung_chung_tu'
   ): { success: boolean; trip?: TripRecord; error?: string } {
+    if (!['OFFICER', 'DEPT_HEAD', 'ADMIN'].includes(actor.role)) {
+      return { success: false, error: 'Chỉ Chuyên viên hoặc Lãnh đạo Phòng ATGT mới được trả hồ sơ về Chủ tàu.' };
+    }
     const trip = this.getTripById(tripId);
     if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
 
@@ -3343,6 +3552,9 @@ class Repository {
     reason: string,
     phamVi: ReturnScope = 'bql_sai_kiem_tra_ben'
   ): { success: boolean; trip?: TripRecord; error?: string } {
+    if (!['OFFICER', 'DEPT_HEAD', 'ADMIN'].includes(actor.role)) {
+      return { success: false, error: 'Chỉ Chuyên viên hoặc Lãnh đạo Phòng ATGT mới được trả hồ sơ về BQL Cảng.' };
+    }
     const trip = this.getTripById(tripId);
     if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
 
@@ -3418,6 +3630,9 @@ class Repository {
     now: Date = new Date(),
     draftOrderNumber?: string
   ): { success: boolean; trip?: TripRecord; error?: string } {
+    if (!['OFFICER', 'DEPT_HEAD', 'ADMIN'].includes(actor.role)) {
+      return { success: false, error: 'Chỉ Chuyên viên hoặc Lãnh đạo Phòng ATGT mới được duyệt dự thảo Giấy phép.' };
+    }
     const trip = this.getTripById(tripId);
     if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
 
@@ -3495,6 +3710,9 @@ class Repository {
     actor: UserAccount,
     officeDocRef?: string
   ): { success: boolean; trip?: TripRecord; error?: string } {
+    if (!['OFFICER', 'DEPT_HEAD', 'ADMIN'].includes(actor.role)) {
+      return { success: false, error: 'Chỉ Chuyên viên hoặc Lãnh đạo Phòng ATGT mới được đánh dấu trình Office.' };
+    }
     const trip = this.getTripById(tripId);
     if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
 
@@ -3553,6 +3771,9 @@ class Repository {
       reason: string;
     }
   ): { success: boolean; trip?: TripRecord; error?: string } {
+    if (!['OFFICER', 'DEPT_HEAD', 'ADMIN'].includes(actor.role)) {
+      return { success: false, error: 'Chỉ Chuyên viên hoặc Lãnh đạo Phòng ATGT mới được ghi nhận Office trả lại.' };
+    }
     const trip = this.getTripById(tripId);
     if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
 
@@ -3625,6 +3846,9 @@ class Repository {
     },
     now: Date = new Date()
   ): { success: boolean; trip?: TripRecord; error?: string } {
+    if (!['OFFICER', 'DEPT_HEAD', 'ADMIN'].includes(actor.role)) {
+      return { success: false, error: 'Chỉ Chuyên viên hoặc Lãnh đạo Phòng ATGT mới được phát hành Giấy phép.' };
+    }
     const trip = this.getTripById(tripId);
     if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến.' };
 
@@ -3646,7 +3870,15 @@ class Repository {
 
     const nowIso = now.toISOString();
     const orderNumber = params.orderNumber.trim();
-    const verificationCode = trip.verificationCode || `VR-SB-2026-${trip.tripNumber.slice(-4)}`;
+    const duplicatePermit = this.findDuplicatePermitTrip(orderNumber, trip.id);
+    if (duplicatePermit) {
+      return {
+        success: false,
+        error: `Số Giấy phép "${orderNumber}" đã được cấp cho hồ sơ ${duplicatePermit.tripNumber} (${duplicatePermit.vesselName}). Vui lòng kiểm tra và sử dụng số Giấy phép khác.`,
+      };
+    }
+    const issuedYear = new Date(issuedMs).getFullYear();
+    const verificationCode = trip.verificationCode || `VR-SB-${issuedYear}-${trip.tripNumber.slice(-4)}`;
     const qrPayloadUrl = `/#/xac-thuc-lenh/${encodeURIComponent(orderNumber)}`;
 
     trip.orderNumber = orderNumber;
@@ -3879,6 +4111,27 @@ class Repository {
     ];
     const saved = this.saveTrip(trip);
 
+    // Đóng mọi biên bản tạm giữ Biên phòng đang hiệu lực của hồ sơ này để tránh gỡ nhầm khôi phục giấy phép đã thu hồi
+    const existingStops = this.getDeNghiDungs();
+    let stopsUpdated = false;
+    const closedStops = existingStops.map((dn) => {
+      if (dn.hoSoId === saved.id && dn.trangThai === 'dang_hieu_luc') {
+        stopsUpdated = true;
+        return {
+          ...dn,
+          trangThai: 'da_go' as const,
+          nguoiGo: actor.fullName,
+          nguoiGoId: actor.id,
+          thoiDiemGo: nowIso,
+          ketQuaXacMinh: `Đóng tự động do Giấy phép đã bị thu hồi: ${reason.trim()}`,
+        };
+      }
+      return dn;
+    });
+    if (stopsUpdated) {
+      this.setItem(STORAGE_KEYS.BP_DE_NGHI_DUNG, closedStops);
+    }
+
     this.getCaptainRecipientIdsForTrip(saved).forEach((cid) => {
       this.addNotification({
         recipientUserId: cid,
@@ -4044,33 +4297,36 @@ class Repository {
     );
     const ruleResults = evalOut.results;
 
-    this.setItem(STORAGE_KEYS.BP_KIEM_SOAT, [
-      {
-        id: `KS-${Date.now()}`,
-        hoSoId: trip.id,
-        soNguoiThucTe: onboardCount,
-        soNguoiTheoDanhSach: listedCount,
-        ketQua:
-          onboardCount === listedCount && unlistedCount === 0 && !control.crewChanged
-            ? 'khop'
-            : 'chenh_lech',
-        ghiChu:
-          control.anomalyDescription ||
-          (control.crewChanged
-            ? `Đổi thuyền viên: ${control.crewChangeNote || 'Yêu cầu Chủ tàu điều chỉnh'}`
-            : `Kiểm soát cuối cùng bởi ${actor.fullName} (Thực tế ${onboardCount}/${listedCount} người)`),
-        nguoiKiemSoat: actor.fullName,
-        nguoiKiemSoatId: actor.id,
-        thoiDiem: nowIso,
-      },
-      ...this.getKiemSoatList(),
-    ]);
+    const persistKiemSoatRecord = () => {
+      this.setItem(STORAGE_KEYS.BP_KIEM_SOAT, [
+        {
+          id: `KS-${Date.now()}`,
+          hoSoId: trip.id,
+          soNguoiThucTe: onboardCount,
+          soNguoiTheoDanhSach: listedCount,
+          ketQua:
+            onboardCount === listedCount && unlistedCount === 0 && !control.crewChanged
+              ? 'khop'
+              : 'chenh_lech',
+          ghiChu:
+            control.anomalyDescription ||
+            (control.crewChanged
+              ? `Đổi thuyền viên: ${control.crewChangeNote || 'Yêu cầu Chủ tàu điều chỉnh'}`
+              : `Kiểm soát cuối cùng bởi ${actor.fullName} (Thực tế ${onboardCount}/${listedCount} người)`),
+          nguoiKiemSoat: actor.fullName,
+          nguoiKiemSoatId: actor.id,
+          thoiDiem: nowIso,
+        },
+        ...this.getKiemSoatList(),
+      ]);
+    };
 
     // 1. Có bất thường (buôn lậu, hàng cấm, truy nã, giấy tờ giả, ANTT) -> TAM_GIU_BIEN_PHONG + QR tự chuyển "Tạm đình chỉ"
     if (control.action === 'TAM_GIU_BIEN_PHONG' || control.hasAnomaly) {
       if (!control.anomalyDescription || control.anomalyDescription.trim().length < 5) {
         return { success: false, error: 'Vui lòng mô tả chi tiết bất thường khi lập Tạm giữ / Đình chỉ xuất bến.' };
       }
+      persistKiemSoatRecord();
       trip.bpDepartureControl = {
         ...fullControl,
         action: 'TAM_GIU_BIEN_PHONG',
@@ -4151,6 +4407,7 @@ class Repository {
     // Luồng sau đó: Chủ tàu điều chỉnh -> BQL Cảng kiểm tra lại (sức chở, áo phao) -> Sở cấp lại GP -> Biên phòng kiểm soát lại
     const r12Violation = ruleResults.find((r) => r.ruleCode === 'R12' && r.status === 'FAILED');
     if (control.action === 'TRA_CHU_TAU_R12' || r12Violation || control.crewChanged) {
+      persistKiemSoatRecord();
       const r12Reason =
         r12Violation?.message ||
         (control.crewChanged
@@ -4263,6 +4520,7 @@ class Repository {
       };
     }
 
+    persistKiemSoatRecord();
     trip.bpDepartureControl = {
       ...fullControl,
       action: 'CHO_XUAT_BEN',
@@ -4333,7 +4591,7 @@ class Repository {
   ): { success: boolean; trip?: TripRecord; error?: string } {
     const activeDn = this.getActiveDeNghiDungForTrip(tripId);
     if (activeDn) {
-      const res = this.liftBpStop({ deNghiId: activeDn.id, ketQuaXacMinh, actor });
+      const res = this.liftBpStop({ deNghiId: activeDn.id, ketQuaXacMinh, actor, now });
       if (!res.success) return { success: false, error: res.error };
       return { success: true, trip: res.trip };
     }
@@ -4466,7 +4724,13 @@ class Repository {
     trip?: TripRecord;
     reasonDetail: string;
   } {
-    const clean = decodeURIComponent(codeOrUrl || '')
+    let decodedCode = codeOrUrl || '';
+    try {
+      decodedCode = decodeURIComponent(decodedCode);
+    } catch {
+      // Giữ nguyên chuỗi gốc nếu chứa ký tự '%' không đúng chuẩn URI
+    }
+    const clean = decodedCode
       .replace(/^.*\/xac-thuc-lenh\//, '')
       .trim();
     if (!clean) {
@@ -5679,8 +5943,9 @@ class Repository {
     deNghiId: string;
     ketQuaXacMinh: string;
     actor: UserAccount;
+    now?: Date;
   }): { success: boolean; record?: DeNghiDung; trip?: TripRecord; error?: string } {
-    const { deNghiId, ketQuaXacMinh, actor } = params;
+    const { deNghiId, ketQuaXacMinh, actor, now: nowDate = new Date() } = params;
     const list = this.getDeNghiDungs();
     const idx = list.findIndex((d) => d.id === deNghiId);
     if (idx < 0) return { success: false, error: 'Không tìm thấy biên bản tạm giữ cần gỡ.' };
@@ -5696,7 +5961,15 @@ class Repository {
     const trip = this.getTripById(rec.hoSoId);
     if (!trip) return { success: false, error: 'Không tìm thấy hồ sơ chuyến liên kết.' };
 
-    const now = new Date().toISOString();
+    const prevStatus = normalizeStatus(trip.status);
+    if (prevStatus !== 'TAM_GIU_BIEN_PHONG') {
+      return {
+        success: false,
+        error: `Không thể gỡ tạm giữ vì hồ sơ đang ở trạng thái ${prevStatus} (không còn ở trạng thái Tạm giữ Biên phòng).`,
+      };
+    }
+
+    const now = nowDate.toISOString();
     const updatedRec: DeNghiDung = {
       ...rec,
       trangThai: 'da_go',
@@ -5708,7 +5981,6 @@ class Repository {
     list[idx] = updatedRec;
     this.setItem(STORAGE_KEYS.BP_DE_NGHI_DUNG, list);
 
-    const prevStatus = normalizeStatus(trip.status);
     trip.status = 'DA_CAP_PHEP';
     trip.isPermitSuspended = false;
     trip.previousStatusBeforeBpStop = undefined;
@@ -5725,7 +5997,7 @@ class Repository {
       },
     ];
     let saved = this.saveTrip(trip);
-    saved = this.checkAndExpirePermitIf24h(saved);
+    saved = this.checkAndExpirePermitIf24h(saved, nowDate);
 
     this.addNotification({
       recipientUserId: 'ROLE:OFFICER',

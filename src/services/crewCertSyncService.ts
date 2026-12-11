@@ -12,6 +12,7 @@ import {
 } from '../types';
 import { formatDate } from '../utils/formatters';
 import { normalizeStatus } from '../utils/userPermissions';
+import { fileStorageService } from './fileStorageService';
 import { repository } from './repository';
 
 export type CrewCertDecisionStatus =
@@ -53,6 +54,71 @@ export interface CrewCertCheckResult {
 
 export function getTodayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+export function isDocMissingOnServer(
+  doc?: Pick<UploadedDocument, 'serverUrl' | 'storageKey' | 'previewUrl' | 'serverUploadStatus'> | null
+): boolean {
+  if (!doc) return false;
+  if (doc.serverUploadStatus === 'MISSING_ON_SERVER') {
+    return true;
+  }
+  const hasLocal = Boolean(doc.storageKey || (doc.previewUrl && doc.previewUrl.startsWith('data:')));
+  return Boolean(doc.serverUrl && fileStorageService.isServerUrlKnownMissing(doc.serverUrl) && !hasLocal);
+}
+
+export function isDocServerUploadFailed(
+  doc?: Pick<UploadedDocument, 'serverUrl' | 'storageKey' | 'serverUploadStatus'> | null
+): boolean {
+  if (!doc) return false;
+  return doc.serverUploadStatus === 'FAILED' || (Boolean(doc.storageKey) && !doc.serverUrl);
+}
+
+export function hasLiveDocFile(
+  doc?: Pick<UploadedDocument, 'serverUrl' | 'storageKey' | 'previewUrl' | 'serverUploadStatus'> | null
+): boolean {
+  if (!doc) return false;
+  if (isDocMissingOnServer(doc)) return false;
+  return Boolean(
+    (doc.serverUrl && !fileStorageService.isServerUrlKnownMissing(doc.serverUrl)) ||
+      doc.storageKey ||
+      (doc.previewUrl && doc.previewUrl.startsWith('data:'))
+  );
+}
+
+function normalizeTextForDocMatch(value?: string): string {
+  return (value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function doesDocMatchCrewMember(
+  doc: UploadedDocument,
+  cm: Pick<TripCrewMemberInput, 'crewId' | 'fullName' | 'certNumber'>,
+  matchedCatalogCrew?: CrewMember
+): boolean {
+  if (doc.category !== 'CREW_CERTIFICATE') return false;
+  if (doc.crewId && (doc.crewId === cm.crewId || (matchedCatalogCrew?.id && doc.crewId === matchedCatalogCrew.id))) {
+    return true;
+  }
+  const cleanCert = (cm.certNumber || '').trim().toLowerCase();
+  if (cleanCert && cleanCert.length >= 4 && cleanCert !== 'cc-vr-sb-tạm' && doc.note?.toLowerCase().includes(cleanCert)) {
+    return true;
+  }
+  const cleanName = normalizeTextForDocMatch(cm.fullName);
+  if (cleanName && cleanName.length >= 5) {
+    const fileNorm = normalizeTextForDocMatch(doc.fileName);
+    const noteNorm = normalizeTextForDocMatch(doc.note);
+    if (fileNorm.includes(cleanName) || noteNorm.includes(cleanName)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function computeCrewCertStatus(
@@ -150,21 +216,18 @@ function findPriorTripCertSubmission(
       }
     }
 
-    const matchingDoc = trip.uploadedDocuments?.find(
+    const matchingDocs = (trip.uploadedDocuments || []).filter(
       (d) =>
-        d.category === 'CREW_CERTIFICATE' &&
-        ((d.crewId && d.crewId === targetCrewId) ||
-          (targetCert && d.note?.toLowerCase().includes(targetCert)) ||
-          (targetName && d.fileName.toLowerCase().includes(targetName.replace(/\s+/g, '_'))))
+        doesDocMatchCrewMember(d, cm, matchedCatalogCrew) &&
+        !isDocMissingOnServer(d) &&
+        !isDocServerUploadFailed(d)
     );
+    const matchingDoc =
+      matchingDocs.find((d) => hasLiveDocFile(d)) || matchingDocs[0];
 
     if (matchingDoc) {
-      const matchingHasFile = Boolean(
-        matchingDoc.serverUrl || matchingDoc.storageKey || matchingDoc.previewUrl
-      );
-      const foundHasFile = Boolean(
-        foundDoc && (foundDoc.serverUrl || foundDoc.storageKey || foundDoc.previewUrl)
-      );
+      const matchingHasFile = hasLiveDocFile(matchingDoc);
+      const foundHasFile = hasLiveDocFile(foundDoc);
       if (!foundDoc || (matchingHasFile && !foundHasFile)) {
         foundDoc = matchingDoc;
       }
@@ -180,9 +243,9 @@ function findPriorTripCertSubmission(
 
 /**
  * Đánh giá tình trạng chứng chỉ cho từng thuyền viên trong hồ sơ chuyến:
- * - Nếu đã nộp trước đó (trong danh mục có tệp hoặc đã được duyệt/nộp ở chuyến trước với cùng số bằng) VÀ còn hạn -> TỰ ĐỘNG DÙNG LẠI (`REUSE_VALID`).
- * - Nếu đã nộp trong Bước 5 của hồ sơ hiện tại VÀ còn hạn -> HỢP LỆ (`UPLOADED_IN_STEP5`).
- * - Nếu ĐÃ HẾT HẠN hoặc CHƯA NỘP TRƯỚC ĐÓ -> YÊU CẦU THUYỀN TRƯỞNG CUNG CẤP Ở BƯỚC 5 (`EXPIRED_REQUIRE_UPLOAD` / `MISSING_REQUIRE_UPLOAD`).
+ * - Nếu đã nộp trước đó (trong danh mục có tệp hoặc đã được duyệt/nộp ở chuyến trước với cùng số bằng) VÀ còn hạn VÀ tệp không bị mất trên máy chủ -> TỰ ĐỘNG DÙNG LẠI (`REUSE_VALID`).
+ * - Nếu đã nộp trong Bước 5 của hồ sơ hiện tại VÀ còn hạn VÀ tệp không bị lỗi/mất trên máy chủ -> HỢP LỆ (`UPLOADED_IN_STEP5`).
+ * - Nếu ĐÃ HẾT HẠN, CHƯA NỘP TRƯỚC ĐÓ, hoặc TỆP KHÔNG CÒN TRÊN MÁY CHỦ -> YÊU CẦU CUNG CẤP/TẢI LẠI Ở BƯỚC 5 (`EXPIRED_REQUIRE_UPLOAD` / `MISSING_REQUIRE_UPLOAD`).
  */
 export function evaluateCrewMemberCertificate(
   cm: TripCrewMemberInput,
@@ -195,14 +258,24 @@ export function evaluateCrewMemberCertificate(
   const matchedCatalog = findMatchingCatalogCrew(cm, crewCatalog);
   const prior = findPriorTripCertSubmission(cm, matchedCatalog, previousTrips, currentTripId);
 
-  // Tìm tệp mới tải lên trong Bước 5 cho thuyền viên này
-  const step5Doc = currentUploadedDocs.find(
-    (d) =>
-      d.category === 'CREW_CERTIFICATE' &&
-      !d.id.startsWith('DOC-CREW-') &&
-      ((d.crewId && (d.crewId === cm.crewId || d.crewId === matchedCatalog?.id)) ||
-        (cm.certNumber && d.note?.toLowerCase().includes(cm.certNumber.trim().toLowerCase())))
+  // Tìm tất cả tệp CREW_CERTIFICATE đang có trong hồ sơ hiện tại cho thuyền viên này
+  const matchingCurrentDocs = currentUploadedDocs.filter((d) =>
+    doesDocMatchCrewMember(d, cm, matchedCatalog)
   );
+  const manualStep5Docs = matchingCurrentDocs.filter((d) => !d.id.startsWith('DOC-CREW-'));
+  const healthyManualStep5Doc = manualStep5Docs.find(
+    (d) => !isDocMissingOnServer(d) && !isDocServerUploadFailed(d)
+  );
+  const healthyAutoDoc = matchingCurrentDocs.find(
+    (d) => d.id.startsWith('DOC-CREW-') && !isDocMissingOnServer(d) && !isDocServerUploadFailed(d)
+  );
+  const brokenCurrentDoc = matchingCurrentDocs.find(
+    (d) => isDocMissingOnServer(d) || isDocServerUploadFailed(d)
+  );
+
+  // Tệp đại diện cho Bước 5 (ưu tiên tệp mới tải lên còn sống; nếu chỉ còn tệp lỗi/404 thì giữ để hiển thị đúng cảnh báo & nút tải lại)
+  const step5Doc = healthyManualStep5Doc || manualStep5Docs[0];
+  const activeCurrentDoc = healthyManualStep5Doc || healthyAutoDoc || brokenCurrentDoc;
 
   // Đồng bộ ngày hết hạn mới nhất giữa dòng khai báo và danh mục hệ thống
   const catalogCertMatches =
@@ -225,44 +298,79 @@ export function evaluateCrewMemberCertificate(
     isExpiringSoon = diffDays <= 30;
   }
 
-  const catalogDoc = matchedCatalog?.certDocument;
-  const catalogDocHasFile = Boolean(
-    catalogDoc && (catalogDoc.serverUrl || catalogDoc.storageKey || catalogDoc.previewUrl)
-  );
-  const priorDocHasFile = Boolean(
-    prior.doc && (prior.doc.serverUrl || prior.doc.storageKey || prior.doc.previewUrl)
-  );
+  const rawCatalogDoc = matchedCatalog?.certDocument;
+  const catalogDoc =
+    rawCatalogDoc && !isDocMissingOnServer(rawCatalogDoc) ? rawCatalogDoc : undefined;
+  const catalogDocHasFile = hasLiveDocFile(catalogDoc);
+  const priorDoc = prior.doc && !isDocMissingOnServer(prior.doc) ? prior.doc : undefined;
+  const priorDocHasFile = hasLiveDocFile(priorDoc);
+
+  const currentDocIsBroken =
+    Boolean(activeCurrentDoc) &&
+    !healthyManualStep5Doc &&
+    !healthyAutoDoc &&
+    (isDocMissingOnServer(activeCurrentDoc) || isDocServerUploadFailed(activeCurrentDoc));
+
+  // Nếu tệp gắn với thuyền viên trên hồ sơ hiện tại đang bị 404/mất trên máy chủ hoặc lỗi đồng bộ,
+  // KHÔNG cho hiện trạng thái xanh (REUSE_VALID / UPLOADED_IN_STEP5) để đồng nhất 100% giữa Bước 5 và Bước 6.
+  if (currentDocIsBroken && activeCurrentDoc) {
+    const missingOnSrv = isDocMissingOnServer(activeCurrentDoc);
+    return {
+      crewId: cm.crewId,
+      fullName: cm.fullName,
+      positionTitle: cm.positionTitle,
+      certNumber: cm.certNumber,
+      effectiveExpireDate,
+      status: isExpired ? 'EXPIRED_REQUIRE_UPLOAD' : 'MISSING_REQUIRE_UPLOAD',
+      canReuse: false,
+      requiresStep5Upload: true,
+      hasPreviouslySubmitted: false,
+      isExpired,
+      isExpiringSoon: !isExpired && isExpiringSoon,
+      reasonText: missingOnSrv
+        ? `Tệp chứng chỉ (${activeCurrentDoc.fileName}) không còn trên máy chủ — Vui lòng bấm Tải lại để bổ sung ảnh/PDF mới.`
+        : `Tệp chứng chỉ (${activeCurrentDoc.fileName}) chưa lưu được lên máy chủ — Vui lòng bấm Thử lưu lại hoặc chọn tải lại tệp.`,
+      matchedCatalogCrew: matchedCatalog,
+      reusableAttachment: undefined,
+      currentStep5Doc: activeCurrentDoc,
+    };
+  }
 
   const hasCatalogAttachment = Boolean(
     catalogCertMatches &&
-      (catalogDocHasFile || catalogDoc?.fileName)
+      (catalogDocHasFile || (catalogDoc?.fileName && !catalogDoc.serverUrl))
   );
-  const hasPriorTripDoc = Boolean(prior.doc);
+  const hasPriorTripDoc = Boolean(priorDoc);
   const hasPreviouslySubmitted =
     !cm.isTemporary &&
-    (hasCatalogAttachment || hasPriorTripDoc || (Boolean(catalogCertMatches) && prior.hadApprovedOrSubmittedTrip));
+    (hasCatalogAttachment ||
+      hasPriorTripDoc ||
+      (Boolean(catalogCertMatches) &&
+        prior.hadApprovedOrSubmittedTrip &&
+        !isDocMissingOnServer(rawCatalogDoc)));
 
   const reusableAttachment: CrewCertificateAttachment | undefined =
     catalogDoc && catalogCertMatches && (catalogDocHasFile || !priorDocHasFile)
       ? catalogDoc
-      : prior.doc
+      : priorDoc
       ? {
-          storageKey: prior.doc.storageKey,
-          fileName: prior.doc.fileName,
-          fileType: prior.doc.fileType,
-          mimeType: prior.doc.mimeType || (prior.doc.fileType === 'PDF' ? 'application/pdf' : 'image/jpeg'),
-          fileSize: prior.doc.fileSize,
-          uploadedAt: prior.doc.uploadedAt,
-          previewUrl: prior.doc.previewUrl,
-          serverUrl: prior.doc.serverUrl,
-          serverPath: prior.doc.serverPath,
-          note: prior.doc.note,
+          storageKey: priorDoc.storageKey,
+          fileName: priorDoc.fileName,
+          fileType: priorDoc.fileType,
+          mimeType:
+            priorDoc.mimeType || (priorDoc.fileType === 'PDF' ? 'application/pdf' : 'image/jpeg'),
+          fileSize: priorDoc.fileSize,
+          uploadedAt: priorDoc.uploadedAt,
+          previewUrl: priorDoc.previewUrl,
+          serverUrl: priorDoc.serverUrl,
+          serverPath: priorDoc.serverPath,
+          note: priorDoc.note,
         }
       : catalogDoc && catalogCertMatches
       ? catalogDoc
       : undefined;
 
-  if (step5Doc && !isExpired) {
+  if (healthyManualStep5Doc && !isExpired) {
     return {
       crewId: cm.crewId,
       fullName: cm.fullName,
@@ -275,10 +383,10 @@ export function evaluateCrewMemberCertificate(
       hasPreviouslySubmitted,
       isExpired: false,
       isExpiringSoon,
-      reasonText: `Đã tải lên giấy chứng nhận (${step5Doc.fileName}) • Còn hạn đến ${formatDate(effectiveExpireDate)} — Đã lưu để tự động đọc lại cho các chuyến sau.`,
+      reasonText: `Đã tải lên giấy chứng nhận (${healthyManualStep5Doc.fileName}) • Còn hạn đến ${formatDate(effectiveExpireDate)} — Đã lưu để tự động đọc lại cho các chuyến sau.`,
       matchedCatalogCrew: matchedCatalog,
       reusableAttachment,
-      currentStep5Doc: step5Doc,
+      currentStep5Doc: healthyManualStep5Doc,
     };
   }
 
@@ -374,7 +482,10 @@ export function buildReusableCrewDocuments(
   return checks
     .filter((c) => c.canReuse)
     .map((c) => {
-      const att = c.reusableAttachment;
+      const att =
+        c.reusableAttachment && !isDocMissingOnServer(c.reusableAttachment)
+          ? c.reusableAttachment
+          : undefined;
       const crewId = c.matchedCatalogCrew?.id || c.crewId;
       const safeName = (c.fullName || 'ThuyenVien').replace(/\s+/g, '_');
       return {
@@ -419,12 +530,16 @@ export function syncTripCrewAndCertificatesToSystem(
     if (!cm.fullName || !cm.fullName.trim()) return;
 
     const existing = findMatchingCatalogCrew(cm, catalog);
-    const matchingStep5Doc = uploadedDocuments.find(
+    const matchingStep5Docs = uploadedDocuments.filter(
       (d) =>
-        d.category === 'CREW_CERTIFICATE' &&
-        ((d.crewId && (d.crewId === cm.crewId || d.crewId === existing?.id)) ||
-          (cm.certNumber && d.note?.toLowerCase().includes(cm.certNumber.trim().toLowerCase())))
+        doesDocMatchCrewMember(d, cm, existing) &&
+        !isDocMissingOnServer(d) &&
+        !isDocServerUploadFailed(d)
     );
+    const matchingStep5Doc =
+      matchingStep5Docs.find((d) => !d.id.startsWith('DOC-CREW-') && hasLiveDocFile(d)) ||
+      matchingStep5Docs.find((d) => hasLiveDocFile(d)) ||
+      matchingStep5Docs[0];
 
     const posLower = (cm.positionTitle || '').toLowerCase();
     const inferredPos: CrewMember['position'] = posLower.includes('thuyền trưởng')
@@ -439,7 +554,7 @@ export function syncTripCrewAndCertificatesToSystem(
     const nextAttachment: CrewCertificateAttachment | undefined =
       matchingStep5Doc &&
       !isAiNameMismatch &&
-      (matchingStep5Doc.storageKey || matchingStep5Doc.previewUrl || matchingStep5Doc.serverUrl)
+      hasLiveDocFile(matchingStep5Doc)
         ? {
             storageKey: matchingStep5Doc.storageKey,
             fileName: matchingStep5Doc.fileName,
@@ -457,7 +572,9 @@ export function syncTripCrewAndCertificatesToSystem(
             note: matchingStep5Doc.note,
             aiVerification: matchingStep5Doc.aiVerification,
           }
-        : existing?.certDocument;
+        : existing?.certDocument && !isDocMissingOnServer(existing.certDocument)
+        ? existing.certDocument
+        : undefined;
 
     const updatedRecord: CrewMember = {
       id: existing?.id || (cm.crewId && !cm.crewId.startsWith('TEMP-') ? cm.crewId : `CREW-${Date.now()}-${Math.floor(Math.random() * 1000)}`),

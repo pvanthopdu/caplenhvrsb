@@ -27,7 +27,14 @@ import {
   IssuedPermitLockedError,
   resolveDossierStorageRoot,
 } from './server/dossierStorageService.ts';
-import { EmailNotificationService } from './server/emailNotificationService.ts';
+import {
+  EmailNotificationService,
+  sanitizeRoleDirectoryEntries,
+} from './server/emailNotificationService.ts';
+import type {
+  EmailRecipientDirectoryEntry,
+  ServerEmailNotificationConfig,
+} from './server/emailNotificationService.ts';
 import { SystemBackupService } from './server/systemBackupService.ts';
 import type { BackupScope } from './server/systemBackupService.ts';
 import {
@@ -123,6 +130,34 @@ function isConfiguredAdminEmail(email: string): boolean {
   return SUPER_ADMIN_EMAILS.has(normalized) || EXTRA_ADMIN_EMAILS.has(normalized);
 }
 
+function decodeFirestoreRestValue(val: unknown): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  const v = val as Record<string, unknown>;
+  if ('nullValue' in v) return null;
+  if (typeof v.stringValue === 'string') return v.stringValue;
+  if (typeof v.booleanValue === 'boolean') return v.booleanValue;
+  if (typeof v.integerValue === 'string' || typeof v.integerValue === 'number') {
+    const n = Number(v.integerValue);
+    return Number.isFinite(n) ? n : 0;
+  }
+  if (typeof v.doubleValue === 'number') return v.doubleValue;
+  if (typeof v.timestampValue === 'string') return v.timestampValue;
+  if (v.arrayValue && typeof v.arrayValue === 'object') {
+    const arr = (v.arrayValue as { values?: unknown[] }).values;
+    return Array.isArray(arr) ? arr.map((item) => decodeFirestoreRestValue(item)) : [];
+  }
+  if (v.mapValue && typeof v.mapValue === 'object') {
+    const fields = (v.mapValue as { fields?: Record<string, unknown> }).fields;
+    if (!fields || typeof fields !== 'object') return {};
+    const out: Record<string, unknown> = {};
+    for (const [k, fv] of Object.entries(fields)) {
+      out[k] = decodeFirestoreRestValue(fv);
+    }
+    return out;
+  }
+  return undefined;
+}
+
 // Khởi tạo Gemini client trên Server-side
 const apiKey = (process.env.GEMINI_API_KEY || '').trim();
 const ai = apiKey
@@ -151,6 +186,157 @@ export async function createApp(options: CreateAppOptions = {}) {
   const verifyToken = options.verifyIdTokenFn ?? verifyFirebaseIdToken;
   const dossierStorage = new DossierStorageService(options.dossierStorageDir);
   const systemBackupService = new SystemBackupService(options.dossierStorageDir);
+  const resolvedStorageRoot = resolveDossierStorageRoot(options.dossierStorageDir);
+  const systemConfigDir = path.join(resolvedStorageRoot, '_system_config');
+  const emailNotificationService = new EmailNotificationService(systemConfigDir);
+
+  let firestoreEmailRoutingCache: {
+    expiresAt: number;
+    remoteConfig?: Partial<ServerEmailNotificationConfig>;
+    remoteDirectory: EmailRecipientDirectoryEntry[];
+  } | null = null;
+
+  const verifiedUserRoleCache = new Map<
+    string,
+    { role: string; status: string; expiresAt: number }
+  >();
+
+  const syncAuthenticatedUserIntoEmailDirectory = async (
+    uid: string,
+    email: string,
+    idToken: string
+  ): Promise<void> => {
+    if (!uid || !email || !idToken || !FIREBASE_PROJECT_ID || !FIRESTORE_DATABASE_ID) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        FIREBASE_PROJECT_ID
+      )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/users/${encodeURIComponent(
+        uid
+      )}`;
+      const fsRes = await fetch(docUrl, {
+        headers: { Authorization: `Bearer ${idToken}` },
+        signal: controller.signal,
+      });
+      if (!fsRes.ok) return;
+      const docJson = (await fsRes.json()) as { fields?: Record<string, unknown> };
+      const fields = docJson?.fields || {};
+      const roleVal = String(decodeFirestoreRestValue(fields.role) || '').trim();
+      const statusVal = String(decodeFirestoreRestValue(fields.status) || 'ACTIVE').trim();
+      if (!roleVal) return;
+      verifiedUserRoleCache.set(uid, {
+        role: roleVal,
+        status: statusVal,
+        expiresAt: Date.now() + 5 * 60_000,
+      });
+      emailNotificationService.upsertRoleDirectoryAccount({
+        email,
+        role: roleVal,
+        status: statusVal,
+        assignedPortId: String(decodeFirestoreRestValue(fields.assignedPortId) || ''),
+        fullName: String(decodeFirestoreRestValue(fields.fullName) || ''),
+        department: String(decodeFirestoreRestValue(fields.department) || ''),
+        notes: String(decodeFirestoreRestValue(fields.notes) || ''),
+      });
+    } catch {
+      // Không chặn đăng nhập nếu đồng bộ danh bạ email ngầm gặp lỗi mạng
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const fetchFirestoreEmailRoutingOverlay = async (
+    callerUid: string,
+    firebaseIdToken: string
+  ): Promise<{
+    remoteConfig?: Partial<ServerEmailNotificationConfig>;
+    remoteDirectory: EmailRecipientDirectoryEntry[];
+  }> => {
+    if (firestoreEmailRoutingCache && firestoreEmailRoutingCache.expiresAt > Date.now()) {
+      return {
+        remoteConfig: firestoreEmailRoutingCache.remoteConfig,
+        remoteDirectory: firestoreEmailRoutingCache.remoteDirectory,
+      };
+    }
+
+    if (!callerUid || !firebaseIdToken || !FIREBASE_PROJECT_ID || !FIRESTORE_DATABASE_ID) {
+      return { remoteDirectory: [] };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const verified = await verifyToken(firebaseIdToken, FIREBASE_PROJECT_ID);
+      if (verified.uid !== callerUid) {
+        return { remoteDirectory: [] };
+      }
+
+      const configUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        FIREBASE_PROJECT_ID
+      )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/shared_state/config`;
+      const fsRes = await fetch(configUrl, {
+        headers: { Authorization: `Bearer ${firebaseIdToken}` },
+        signal: controller.signal,
+      });
+      if (!fsRes.ok) {
+        return { remoteDirectory: [] };
+      }
+
+      const docJson = (await fsRes.json()) as { fields?: Record<string, unknown> };
+      const decodedData = decodeFirestoreRestValue(docJson?.fields?.data) as
+        | Record<string, unknown>
+        | undefined;
+      const adminConfigRaw =
+        decodedData && typeof decodedData.adminConfig === 'object' && decodedData.adminConfig
+          ? (decodedData.adminConfig as Record<string, unknown>)
+          : undefined;
+
+      if (!adminConfigRaw) {
+        return { remoteDirectory: [] };
+      }
+
+      const remoteDirectory = sanitizeRoleDirectoryEntries(
+        adminConfigRaw.roleNotificationDirectory
+      );
+      const remoteConfig: Partial<ServerEmailNotificationConfig> = {
+        enabled: adminConfigRaw.emailNotificationsEnabled !== false,
+        portDirectorEmails:
+          typeof adminConfigRaw.portDirectorEmails === 'string'
+            ? adminConfigRaw.portDirectorEmails
+            : '',
+        deptHeadEmails:
+          typeof adminConfigRaw.deptHeadEmails === 'string'
+            ? adminConfigRaw.deptHeadEmails
+            : undefined,
+        nextStageExtraEmails:
+          typeof adminConfigRaw.nextStageExtraEmails === 'string'
+            ? adminConfigRaw.nextStageExtraEmails
+            : '',
+      };
+
+      // Nếu máy chủ mới khởi động lại (Cloud Run cold-start) hoặc có bản cập nhật mới từ Firestore -> lưu bản cục bộ
+      if (remoteDirectory.length > 0 && emailNotificationService.readRoleDirectory().entries.length === 0) {
+        try {
+          emailNotificationService.saveRoleDirectory(remoteDirectory, verified.email || 'firestore-sync');
+        } catch {
+          // bỏ qua nếu không ghi được đĩa cục bộ
+        }
+      }
+
+      // Chỉ cache 60 giây khi đã có danh bạ vai trò; nếu danh bạ còn trống chỉ cache ngắn 3 giây để nhận ngay ngay sau khi Admin đồng bộ
+      firestoreEmailRoutingCache = {
+        expiresAt: Date.now() + (remoteDirectory.length > 0 ? 60_000 : 3_000),
+        remoteConfig,
+        remoteDirectory,
+      };
+      return { remoteConfig, remoteDirectory };
+    } catch {
+      return { remoteDirectory: [] };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   // Bộ hẹn giờ kiểm tra sao lưu định kỳ tự động trên Server (mỗi 15 phút)
   if (options.enableStaticAndVite !== false) {
@@ -175,6 +361,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(self)');
     next();
   });
@@ -263,6 +450,9 @@ export async function createApp(options: CreateAppOptions = {}) {
       const { record, cookieValue } = sessionStore.createSession(verified.uid, verified.email);
       setSessionCookie(req, res, cookieValue, sessionStore.getIdleTimeoutMs());
 
+      // Tự động cập nhật vai trò/email tài khoản đang đăng nhập vào danh bạ định tuyến email của máy chủ
+      void syncAuthenticatedUserIntoEmailDirectory(verified.uid, verified.email, idToken);
+
       return res.json({
         authenticated: true,
         uid: record.uid,
@@ -293,7 +483,7 @@ export async function createApp(options: CreateAppOptions = {}) {
       if (tokenValue) {
         clearSessionCookie(req, res);
       }
-      return res.status(401).json({
+      return res.status(200).json({
         authenticated: false,
         reason: validation.reason,
         message:
@@ -1302,8 +1492,6 @@ export async function createApp(options: CreateAppOptions = {}) {
   // =========================================================================
   // CẤU HÌNH THÔNG TIN LIÊN HỆ QUẢN TRỊ HỆ THỐNG (ĐỒNG BỘ TOÀN SERVER)
   // =========================================================================
-  const resolvedStorageRoot = resolveDossierStorageRoot(options.dossierStorageDir);
-  const systemConfigDir = path.join(resolvedStorageRoot, '_system_config');
   const legacySystemConfigDir = path.join(__dirname, 'CAPLENHVAORA', '_system_config');
   const adminContactFilePath = path.join(systemConfigDir, 'admin-contact.json');
   const legacyAdminContactFilePath = path.join(legacySystemConfigDir, 'admin-contact.json');
@@ -1354,6 +1542,171 @@ export async function createApp(options: CreateAppOptions = {}) {
     return { ...DEFAULT_SERVER_ADMIN_CONTACT, updatedAt: null };
   };
 
+  const resolveCallerVerifiedRole = async (
+    req: Request
+  ): Promise<{ role: string; status: string } | null> => {
+    const authSession = (req as any).authSession as { uid?: string; email?: string } | undefined;
+    const callerEmail = String(authSession?.email || '').trim().toLowerCase();
+    const callerUid = String(authSession?.uid || '').trim();
+    if (!callerEmail || !callerUid) return null;
+    if (isConfiguredAdminEmail(callerEmail)) {
+      return { role: 'ADMIN', status: 'ACTIVE' };
+    }
+
+    const cached = verifiedUserRoleCache.get(callerUid);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { role: cached.role, status: cached.status };
+    }
+
+    const firebaseIdToken =
+      typeof req.headers['x-firebase-id-token'] === 'string'
+        ? req.headers['x-firebase-id-token'].trim()
+        : '';
+
+    if (firebaseIdToken && FIREBASE_PROJECT_ID && FIRESTORE_DATABASE_ID) {
+      try {
+        const verified = await verifyToken(firebaseIdToken, FIREBASE_PROJECT_ID);
+        if (verified.uid === callerUid) {
+          const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+            FIREBASE_PROJECT_ID
+          )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/users/${encodeURIComponent(
+            verified.uid
+          )}`;
+          const fsRes = await fetch(docUrl, {
+            headers: { Authorization: `Bearer ${firebaseIdToken}` },
+          });
+          if (fsRes.ok) {
+            const docJson = (await fsRes.json()) as {
+              fields?: {
+                role?: { stringValue?: string };
+                status?: { stringValue?: string };
+              };
+            };
+            const roleVal = docJson?.fields?.role?.stringValue || '';
+            const statusVal = docJson?.fields?.status?.stringValue || '';
+            if (roleVal) {
+              verifiedUserRoleCache.set(callerUid, {
+                role: roleVal,
+                status: statusVal,
+                expiresAt: Date.now() + 30_000,
+              });
+              return { role: roleVal, status: statusVal };
+            }
+          }
+        }
+      } catch {
+        // Không thể xác minh token/vai trò từ Firestore -> thử tra cứu danh bạ cục bộ ở bước dưới
+      }
+    }
+
+    const dirEntry = emailNotificationService
+      .readRoleDirectory()
+      .entries.find((e) => e.email.toLowerCase() === callerEmail);
+    if (dirEntry && dirEntry.role) {
+      return { role: dirEntry.role, status: 'ACTIVE' };
+    }
+    return null;
+  };
+
+  const isCallerSystemAdmin = async (req: Request): Promise<boolean> => {
+    const authSession = (req as any).authSession as { uid?: string; email?: string } | undefined;
+    const callerEmail = String(authSession?.email || '').trim().toLowerCase();
+    const callerUid = String(authSession?.uid || '').trim();
+    if (!callerEmail || !callerUid) return false;
+    if (isConfiguredAdminEmail(callerEmail)) return true;
+
+    const cached = verifiedUserRoleCache.get(callerUid);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.role === 'ADMIN' && cached.status === 'ACTIVE';
+    }
+
+    const firebaseIdToken =
+      typeof req.headers['x-firebase-id-token'] === 'string'
+        ? req.headers['x-firebase-id-token'].trim()
+        : '';
+
+    if (firebaseIdToken && FIREBASE_PROJECT_ID && FIRESTORE_DATABASE_ID) {
+      try {
+        const verified = await verifyToken(firebaseIdToken, FIREBASE_PROJECT_ID);
+        if (verified.uid === callerUid) {
+          const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+            FIREBASE_PROJECT_ID
+          )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/users/${encodeURIComponent(
+            verified.uid
+          )}`;
+          const fsRes = await fetch(docUrl, {
+            headers: { Authorization: `Bearer ${firebaseIdToken}` },
+          });
+          if (fsRes.ok) {
+            const docJson = (await fsRes.json()) as {
+              fields?: {
+                role?: { stringValue?: string };
+                status?: { stringValue?: string };
+              };
+            };
+            const roleVal = docJson?.fields?.role?.stringValue || '';
+            const statusVal = docJson?.fields?.status?.stringValue || '';
+            verifiedUserRoleCache.set(callerUid, {
+              role: roleVal,
+              status: statusVal,
+              expiresAt: Date.now() + 30_000,
+            });
+            return roleVal === 'ADMIN' && statusVal === 'ACTIVE';
+          }
+        }
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+
+  const requireSystemAdmin = async (req: Request, res: Response, next: NextFunction) => {
+    const authSession = (req as any).authSession as { uid?: string; email?: string } | undefined;
+    const callerEmail = String(authSession?.email || '').trim().toLowerCase();
+    const callerUid = String(authSession?.uid || '').trim();
+
+    if (!callerEmail || !callerUid) {
+      return res.status(401).json({
+        success: false,
+        error: 'UNAUTHORIZED',
+        message: 'Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.',
+      });
+    }
+
+    if (await isCallerSystemAdmin(req)) {
+      return next();
+    }
+
+    return res.status(403).json({
+      success: false,
+      error: 'FORBIDDEN',
+      message: 'Chỉ tài khoản Quản trị hệ thống mới được phép thực hiện thao tác quản trị này.',
+    });
+  };
+
+  const DUTY_SHIFT_FORBIDDEN_ROLES = new Set(['CAPTAIN', 'VERIFIER', 'UNASSIGNED']);
+  const requireDutyShiftMutationRole = async (req: Request, res: Response, next: NextFunction) => {
+    const resolved = await resolveCallerVerifiedRole(req);
+    if (resolved) {
+      if (resolved.status && resolved.status !== 'ACTIVE') {
+        return res.status(403).json({
+          success: false,
+          error: 'FORBIDDEN',
+          message: 'Tài khoản chưa được kích hoạt để cập nhật lịch ca trực.',
+        });
+      }
+      if (DUTY_SHIFT_FORBIDDEN_ROLES.has(resolved.role)) {
+        return res.status(403).json({
+          success: false,
+          error: 'FORBIDDEN',
+          message: 'Tài khoản của bạn không có quyền thay đổi lịch ca trực.',
+        });
+      }
+    }
+    return next();
+  };
+
   app.use('/api/system', (_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
@@ -1367,17 +1720,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     '/api/system/admin-contact',
     adminConfigRateLimiter,
     requireActiveSession,
+    requireSystemAdmin,
     requireMutationCsrfCheck,
     (req: Request, res: Response) => {
       try {
         const callerEmail = String((req as any).authSession?.email || '').trim().toLowerCase();
-        if (!SUPER_ADMIN_EMAILS.has(callerEmail)) {
-          return res.status(403).json({
-            success: false,
-            error: 'FORBIDDEN',
-            message: 'Chỉ tài khoản Quản trị hệ thống mới được phép cập nhật thông tin liên hệ quản trị.',
-          });
-        }
 
         const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 240) : '';
         const rawName = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 180) : '';
@@ -1419,10 +1766,8 @@ export async function createApp(options: CreateAppOptions = {}) {
 
   // =========================================================================
   // CẤU HÌNH & GỬI EMAIL THÔNG BÁO TỰ ĐỘNG KHI CÓ HỒ SƠ MỚI
-  // (Giám đốc Ban Quản lý cảng, Trưởng phòng ATGT & Nhóm xử lý tiếp theo)
+  // (Ban Quản lý cảng, Chuyên viên, Trưởng phòng ATGT & Nhóm xử lý tiếp theo)
   // =========================================================================
-  const emailNotificationService = new EmailNotificationService(systemConfigDir);
-
   app.use('/api/notifications', (_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
@@ -1431,11 +1776,29 @@ export async function createApp(options: CreateAppOptions = {}) {
   app.get(
     '/api/system/email-notification-config',
     requireActiveSession,
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       try {
-        const callerEmail = String((req as any).authSession?.email || '').trim().toLowerCase();
-        const isSuperAdmin = SUPER_ADMIN_EMAILS.has(callerEmail);
+        const authSession = (req as any).authSession as { uid?: string; email?: string } | undefined;
+        const callerUid = String(authSession?.uid || '').trim();
+        const isSuperAdmin = await isCallerSystemAdmin(req);
         const status = emailNotificationService.getStatusAndConfig();
+
+        let directorySummary = status.directorySummary;
+        if (isSuperAdmin && directorySummary.total === 0) {
+          const firebaseIdToken =
+            typeof req.headers['x-firebase-id-token'] === 'string'
+              ? req.headers['x-firebase-id-token'].trim()
+              : '';
+          if (firebaseIdToken) {
+            const overlay = await fetchFirestoreEmailRoutingOverlay(callerUid, firebaseIdToken);
+            if (overlay.remoteDirectory.length > 0) {
+              directorySummary = emailNotificationService.getRoleDirectorySummary(
+                overlay.remoteDirectory
+              );
+            }
+          }
+        }
+
         return res.json({
           success: true,
           config: status.config,
@@ -1443,6 +1806,7 @@ export async function createApp(options: CreateAppOptions = {}) {
           smtpHost: isSuperAdmin ? status.smtpHost : '',
           smtpFrom: isSuperAdmin ? status.smtpFrom : '',
           recentLogs: isSuperAdmin ? status.recentLogs : [],
+          directorySummary: isSuperAdmin ? directorySummary : undefined,
         });
       } catch (err: any) {
         return res.status(500).json({
@@ -1457,17 +1821,11 @@ export async function createApp(options: CreateAppOptions = {}) {
     '/api/system/email-notification-config',
     adminConfigRateLimiter,
     requireActiveSession,
+    requireSystemAdmin,
     requireMutationCsrfCheck,
     (req: Request, res: Response) => {
       try {
         const callerEmail = String((req as any).authSession?.email || '').trim().toLowerCase();
-        if (!SUPER_ADMIN_EMAILS.has(callerEmail)) {
-          return res.status(403).json({
-            success: false,
-            error: 'FORBIDDEN',
-            message: 'Chỉ tài khoản Quản trị hệ thống mới được phép cập nhật cấu hình email thông báo.',
-          });
-        }
         const saved = emailNotificationService.saveConfig(
           {
             enabled: req.body?.enabled !== false,
@@ -1482,6 +1840,7 @@ export async function createApp(options: CreateAppOptions = {}) {
           },
           callerEmail
         );
+        firestoreEmailRoutingCache = null;
         return res.json({ success: true, config: saved });
       } catch (err: any) {
         return res.status(400).json({
@@ -1493,21 +1852,41 @@ export async function createApp(options: CreateAppOptions = {}) {
     }
   );
 
+  app.put(
+    '/api/system/email-recipient-directory',
+    adminConfigRateLimiter,
+    requireActiveSession,
+    requireSystemAdmin,
+    requireMutationCsrfCheck,
+    (req: Request, res: Response) => {
+      try {
+        const callerEmail = String((req as any).authSession?.email || '').trim().toLowerCase();
+        const rawEntries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+        const snapshot = emailNotificationService.saveRoleDirectory(rawEntries, callerEmail);
+        firestoreEmailRoutingCache = null;
+        return res.json({
+          success: true,
+          summary: emailNotificationService.getRoleDirectorySummary(snapshot.entries),
+        });
+      } catch (err: any) {
+        return res.status(400).json({
+          success: false,
+          error: 'INVALID_RECIPIENT_DIRECTORY',
+          message: err?.message || 'Không thể lưu danh bạ email phân quyền.',
+        });
+      }
+    }
+  );
+
   app.post(
     '/api/system/email-notification-test',
     adminConfigRateLimiter,
     requireActiveSession,
+    requireSystemAdmin,
     requireMutationCsrfCheck,
     async (req: Request, res: Response) => {
       try {
         const callerEmail = String((req as any).authSession?.email || '').trim().toLowerCase();
-        if (!SUPER_ADMIN_EMAILS.has(callerEmail)) {
-          return res.status(403).json({
-            success: false,
-            error: 'FORBIDDEN',
-            message: 'Chỉ tài khoản Quản trị hệ thống mới được phép gửi email kiểm tra.',
-          });
-        }
         const rawTargets = Array.isArray(req.body?.targetEmails) ? req.body.targetEmails : [];
         const log = await emailNotificationService.sendTestEmail(rawTargets, callerEmail);
         return res.json({
@@ -1534,7 +1913,9 @@ export async function createApp(options: CreateAppOptions = {}) {
     requireMutationCsrfCheck,
     async (req: Request, res: Response) => {
       try {
-        const callerEmail = String((req as any).authSession?.email || '').trim().toLowerCase();
+        const authSession = (req as any).authSession as { uid?: string; email?: string } | undefined;
+        const callerEmail = String(authSession?.email || '').trim().toLowerCase();
+        const callerUid = String(authSession?.uid || '').trim();
         const tripNumber = typeof req.body?.tripNumber === 'string' ? req.body.tripNumber.trim() : '';
         const stageRaw = typeof req.body?.stage === 'string' ? req.body.stage.trim() : '';
         const allowedStages = new Set([
@@ -1552,35 +1933,50 @@ export async function createApp(options: CreateAppOptions = {}) {
           });
         }
 
-        const log = await emailNotificationService.sendDossierNotification({
-          tripNumber,
-          vesselName: String(req.body?.vesselName || ''),
-          vesselRegNumber: String(req.body?.vesselRegNumber || ''),
-          routeName: String(req.body?.routeName || ''),
-          departurePortName: String(req.body?.departurePortName || ''),
-          arrivalPortName: String(req.body?.arrivalPortName || ''),
-          scheduledDepartureTime: String(req.body?.scheduledDepartureTime || ''),
-          passengerCount: Number(req.body?.passengerCount) || 0,
-          cargoTons: Number(req.body?.cargoTons) || 0,
-          captainName: String(req.body?.captainName || ''),
-          declarantName: String(req.body?.declarantName || ''),
-          stage: stageRaw as
-            | 'NEW_DOSSIER_TO_PORT'
-            | 'PORT_APPROVED_TO_DEPT'
-            | 'RESUBMITTED_TO_DEPT'
-            | 'PORT_RETURNED_TO_CAPTAIN'
-            | 'PORT_REJECTED_TO_CAPTAIN',
-          isResubmission: Boolean(req.body?.isResubmission),
-          noticeNumber: typeof req.body?.noticeNumber === 'string' ? req.body.noticeNumber : undefined,
-          returnReason: typeof req.body?.returnReason === 'string' ? req.body.returnReason : undefined,
-          returnScopeLabel:
-            typeof req.body?.returnScopeLabel === 'string' ? req.body.returnScopeLabel : undefined,
-          inspectorName:
-            typeof req.body?.inspectorName === 'string' ? req.body.inspectorName : undefined,
-          extraRecipients: Array.isArray(req.body?.extraRecipients) ? req.body.extraRecipients : [],
-          triggeredByEmail: callerEmail,
-          appUrl: typeof req.body?.appUrl === 'string' ? req.body.appUrl : undefined,
-        });
+        const firebaseIdToken =
+          typeof req.headers['x-firebase-id-token'] === 'string'
+            ? req.headers['x-firebase-id-token'].trim()
+            : '';
+        const overlay = await fetchFirestoreEmailRoutingOverlay(callerUid, firebaseIdToken);
+
+        const log = await emailNotificationService.sendDossierNotification(
+          {
+            tripNumber,
+            vesselName: String(req.body?.vesselName || ''),
+            vesselRegNumber: String(req.body?.vesselRegNumber || ''),
+            routeName: String(req.body?.routeName || ''),
+            departurePortId:
+              typeof req.body?.departurePortId === 'string' ? req.body.departurePortId.trim() : '',
+            departurePortName: String(req.body?.departurePortName || ''),
+            arrivalPortName: String(req.body?.arrivalPortName || ''),
+            scheduledDepartureTime: String(req.body?.scheduledDepartureTime || ''),
+            passengerCount: Number(req.body?.passengerCount) || 0,
+            cargoTons: Number(req.body?.cargoTons) || 0,
+            captainName: String(req.body?.captainName || ''),
+            declarantName: String(req.body?.declarantName || ''),
+            stage: stageRaw as
+              | 'NEW_DOSSIER_TO_PORT'
+              | 'PORT_APPROVED_TO_DEPT'
+              | 'RESUBMITTED_TO_DEPT'
+              | 'PORT_RETURNED_TO_CAPTAIN'
+              | 'PORT_REJECTED_TO_CAPTAIN',
+            isResubmission: Boolean(req.body?.isResubmission),
+            noticeNumber: typeof req.body?.noticeNumber === 'string' ? req.body.noticeNumber : undefined,
+            returnReason: typeof req.body?.returnReason === 'string' ? req.body.returnReason : undefined,
+            returnScopeLabel:
+              typeof req.body?.returnScopeLabel === 'string' ? req.body.returnScopeLabel : undefined,
+            inspectorName:
+              typeof req.body?.inspectorName === 'string' ? req.body.inspectorName : undefined,
+            extraRecipients: Array.isArray(req.body?.extraRecipients) ? req.body.extraRecipients : [],
+            triggeredByEmail: callerEmail,
+            appUrl: typeof req.body?.appUrl === 'string' ? req.body.appUrl : undefined,
+          },
+          overlay
+        );
+
+        console.info(
+          `[EmailNotification] stage=${log.stage} trip=${log.tripNumber} status=${log.status} recipients=${log.recipients.length}`
+        );
 
         return res.json({
           success: log.status === 'SENT' || log.status === 'PENDING_SMTP_CONFIG' || log.status === 'SKIPPED_DISABLED',
@@ -1731,6 +2127,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     '/api/system/duty-shifts',
     dutyShiftRateLimiter,
     requireActiveSession,
+    requireDutyShiftMutationRole,
     requireMutationCsrfCheck,
     (req: Request, res: Response) => {
       try {
@@ -1760,6 +2157,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     '/api/system/duty-shifts/:id',
     dutyShiftRateLimiter,
     requireActiveSession,
+    requireDutyShiftMutationRole,
     requireMutationCsrfCheck,
     (req: Request, res: Response) => {
       try {
@@ -1793,6 +2191,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     '/api/system/duty-shifts/:id',
     dutyShiftRateLimiter,
     requireActiveSession,
+    requireDutyShiftMutationRole,
     requireMutationCsrfCheck,
     (req: Request, res: Response) => {
       try {
@@ -2094,81 +2493,6 @@ export async function createApp(options: CreateAppOptions = {}) {
   // =========================================================================
   // SAO LƯU & KHÔI PHỤC DỮ LIỆU, HỒ SƠ TOÀN HỆ THỐNG (CHỈ QUẢN TRỊ HỆ THỐNG)
   // =========================================================================
-  const verifiedAdminRoleCache = new Map<string, { isAdmin: boolean; expiresAt: number }>();
-
-  const requireSystemAdmin = async (req: Request, res: Response, next: NextFunction) => {
-    const authSession = (req as any).authSession as { uid?: string; email?: string } | undefined;
-    const callerEmail = String(authSession?.email || '').trim().toLowerCase();
-    const callerUid = String(authSession?.uid || '').trim();
-
-    if (!callerEmail || !callerUid) {
-      return res.status(401).json({
-        success: false,
-        error: 'UNAUTHORIZED',
-        message: 'Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.',
-      });
-    }
-
-    if (isConfiguredAdminEmail(callerEmail)) {
-      return next();
-    }
-
-    // Kiểm tra quyền ADMIN được phân quyền trên Firestore thông qua Firebase ID Token đã ký RS256
-    const cached = verifiedAdminRoleCache.get(callerUid);
-    if (cached && cached.expiresAt > Date.now()) {
-      if (cached.isAdmin) return next();
-      return res.status(403).json({
-        success: false,
-        error: 'FORBIDDEN',
-        message: 'Chỉ tài khoản Quản trị hệ thống mới được phép sử dụng chức năng sao lưu và khôi phục.',
-      });
-    }
-
-    const firebaseIdToken =
-      typeof req.headers['x-firebase-id-token'] === 'string'
-        ? req.headers['x-firebase-id-token'].trim()
-        : '';
-
-    if (firebaseIdToken) {
-      try {
-        const verified = await verifyToken(firebaseIdToken, FIREBASE_PROJECT_ID);
-        if (verified.uid === callerUid) {
-          const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-            FIREBASE_PROJECT_ID
-          )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/users/${encodeURIComponent(
-            verified.uid
-          )}`;
-          const fsRes = await fetch(docUrl, {
-            headers: { Authorization: `Bearer ${firebaseIdToken}` },
-          });
-          if (fsRes.ok) {
-            const docJson = (await fsRes.json()) as {
-              fields?: {
-                role?: { stringValue?: string };
-                status?: { stringValue?: string };
-              };
-            };
-            const roleVal = docJson?.fields?.role?.stringValue || '';
-            const statusVal = docJson?.fields?.status?.stringValue || '';
-            const isAdmin = roleVal === 'ADMIN' && statusVal === 'ACTIVE';
-            verifiedAdminRoleCache.set(callerUid, {
-              isAdmin,
-              expiresAt: Date.now() + 30_000,
-            });
-            if (isAdmin) return next();
-          }
-        }
-      } catch {
-        // Không thể xác minh token/vai trò -> từ chối
-      }
-    }
-
-    return res.status(403).json({
-      success: false,
-      error: 'FORBIDDEN',
-      message: 'Chỉ tài khoản Quản trị hệ thống mới được phép sử dụng chức năng sao lưu và khôi phục.',
-    });
-  };
 
   app.use(
     '/api/admin',
@@ -2549,9 +2873,6 @@ export async function createApp(options: CreateAppOptions = {}) {
 }
 
 function resolveListenPort(): number {
-  if (process.env.PORT && Number(process.env.PORT) > 0) {
-    return Number(process.env.PORT);
-  }
   const portFlagIdx = process.argv.indexOf('--port');
   if (portFlagIdx >= 0 && process.argv[portFlagIdx + 1]) {
     const cliPort = Number(process.argv[portFlagIdx + 1]);
@@ -2559,7 +2880,21 @@ function resolveListenPort(): number {
       return cliPort;
     }
   }
-  return 3000;
+  const defaultAppPort =
+    process.env.DEFAULT_APP_PORT && Number(process.env.DEFAULT_APP_PORT) > 0
+      ? Number(process.env.DEFAULT_APP_PORT)
+      : 3000;
+  if (process.env.NODE_ENV !== 'production') {
+    return defaultAppPort;
+  }
+  if (
+    process.env.PORT &&
+    Number(process.env.PORT) > 0 &&
+    process.env.PORT !== process.env.NGINX_PORT
+  ) {
+    return Number(process.env.PORT);
+  }
+  return defaultAppPort;
 }
 
 export async function startServer() {

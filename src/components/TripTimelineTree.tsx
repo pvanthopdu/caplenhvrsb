@@ -400,6 +400,17 @@ export const TripTimelineTree: React.FC<TripTimelineTreeProps> = ({
                   </h3>
                   <p className="text-xs text-slate-600 mt-0.5">
                     Cán bộ ca trực: <strong>{trip.portInspection?.inspectorName || 'Chờ phân ca tại bến'}</strong>
+                    {(trip.portInspection?.inspectorAccount ||
+                      trip.portInspection?.inspectorEmail ||
+                      trip.portInspection?.inspectorUsername) && (
+                      <span className="ml-1 font-mono text-[11px] text-blue-700">
+                        (
+                        {trip.portInspection.inspectorAccount ||
+                          trip.portInspection.inspectorEmail ||
+                          trip.portInspection.inspectorUsername}
+                        )
+                      </span>
+                    )}
                     {trip.portInspection?.inspectedAt && ` • Lúc ${formatDateTime(trip.portInspection.inspectedAt)}`}
                   </p>
                 </div>

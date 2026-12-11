@@ -27,6 +27,7 @@ import {
   getScopedTripsForUser,
   isBqlQueueStatus,
   isDeptProcessingStatus,
+  isOfficeTrackingQueueStatus,
   isBpWaitControlStatus,
 } from '../utils/systemMetrics';
 import { TripTimelineTree } from '../components/TripTimelineTree';
@@ -34,8 +35,12 @@ import { PaginationBar, usePagination } from '../components/PaginationBar';
 import heroSeaportImg from '../assets/images/hero_seaport_panorama_1795076039376.jpg';
 import {
   AlertTriangle,
+  AlertCircle,
+  Building2,
+  CalendarDays,
   CheckCircle2,
   Compass,
+  FileCheck2,
   Ship,
   CalendarCheck,
   ShieldCheck,
@@ -214,12 +219,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
     let waitBql = 0;
     let waitDeptOffice = 0;
+    let officerUrgentCount = 0;
+    let officerOfficeCount = 0;
     let waitBpControl = 0;
     let underwayCount = 0;
     let completedToday = 0;
     let slaOrHoldAlertCount = 0;
 
     realTimeTripsEvaluation.forEach(({ trip, st, bqlClock, deptClock }) => {
+      if (isOfficeTrackingQueueStatus(st)) {
+        officerOfficeCount += 1;
+      }
       if (isBqlQueueStatus(st)) {
         waitBql += 1;
         if (bqlClock.isAmber || bqlClock.isRed) slaOrHoldAlertCount += 1;
@@ -227,6 +237,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         waitDeptOffice += 1;
         if (st !== 'TAM_DUNG_THOI_TIET' && (deptClock.isAmber || deptClock.isRed)) {
           slaOrHoldAlertCount += 1;
+        }
+        if (
+          st !== 'TAM_DUNG_THOI_TIET' &&
+          (deptClock.isRed || deptClock.isAmber || st === 'OFFICE_TRA_LAI')
+        ) {
+          officerUrgentCount += 1;
         }
       } else if (isBpWaitControlStatus(st)) {
         waitBpControl += 1;
@@ -243,6 +259,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     return {
       waitBql,
       waitDeptOffice,
+      officerUrgentCount,
+      officerOfficeCount,
       pendingOrProcessing: waitBql + waitDeptOffice,
       pendingIncoming,
       waitBpControl,
@@ -465,8 +483,119 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
       </div>
 
-      {/* 5 THẺ CHỈ SỐ TỔNG QUAN */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 auto-rows-fr gap-3 sm:gap-4 tabular-nums">
+      {/* THẺ CHỈ SỐ TỔNG QUAN */}
+      {currentUser.role === 'OFFICER' ? (
+        <div className="flex flex-wrap items-stretch gap-3 tabular-nums">
+          {/* 1. Hồ sơ cần xử lý */}
+          <button
+            type="button"
+            onClick={() => onNavigate('internal-workflow')}
+            className="flex-1 basis-[230px] min-w-0 text-left bg-gradient-to-br from-[#eaf3ff] to-[#ddeaff] hover:from-[#e3efff] hover:to-[#d5e6ff] px-3.5 py-3 rounded-2xl border border-[#c7dfff] border-b-[3.5px] border-b-[#1976f2] shadow-[0_6px_18px_-6px_rgba(13,98,232,0.14)] flex flex-col justify-between gap-1.5 transition cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-8 h-8 rounded-full bg-[#b8d8ff] text-[#0c4a9c] flex items-center justify-center shrink-0 shadow-xs">
+                  <FileCheck2 className="w-4 h-4" />
+                </span>
+                <span className="text-[13px] font-extrabold text-[#0c2d5c] leading-snug truncate">
+                  Hồ sơ cần xử lý
+                </span>
+              </div>
+              <span className="text-2xl leading-none font-black text-[#0d62e8] shrink-0">
+                {stats.waitDeptOffice}
+              </span>
+            </div>
+            <p className="text-[11.5px] text-[#3a557c] font-medium leading-snug pl-10 truncate">
+              Định mức SLA: {deptLimit} phút / hồ sơ
+            </p>
+          </button>
+
+          {/* 2. Ưu tiên gấp / Gần hết hạn */}
+          <button
+            type="button"
+            onClick={() => onNavigate('internal-workflow')}
+            className="flex-1 basis-[230px] min-w-0 text-left bg-gradient-to-br from-[#fff4e2] to-[#ffebd1] hover:from-[#ffefd6] hover:to-[#ffe4c2] px-3.5 py-3 rounded-2xl border border-[#faddb5] border-b-[3.5px] border-b-[#f59e0b] shadow-[0_6px_18px_-6px_rgba(217,119,6,0.14)] flex flex-col justify-between gap-1.5 transition cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-8 h-8 rounded-full bg-[#ffc436] text-[#c81e1e] flex items-center justify-center shrink-0 shadow-xs">
+                  <AlertCircle className="w-4 h-4" />
+                </span>
+                <span className="text-[13px] font-extrabold text-[#c81e1e] leading-snug truncate">
+                  Ưu tiên gấp / Gần hết hạn
+                </span>
+              </div>
+              <span
+                className={`text-2xl leading-none font-black shrink-0 ${
+                  stats.officerUrgentCount > 0 ? 'text-[#dc2626]' : 'text-[#7c2d12]'
+                }`}
+              >
+                {stats.officerUrgentCount}
+              </span>
+            </div>
+            <p className="text-[11.5px] text-[#5e4630] font-medium leading-snug pl-10 truncate">
+              Quá hạn, sắp quá hạn hoặc Office trả lại
+            </p>
+          </button>
+
+          {/* 3. Quy trình trình ký Office */}
+          <button
+            type="button"
+            onClick={() => onNavigate('internal-workflow')}
+            className="flex-1 basis-[230px] min-w-0 text-left bg-gradient-to-br from-[#e0f8ee] to-[#d2f4e6] hover:from-[#d7f5e9] hover:to-[#c8f0e0] px-3.5 py-3 rounded-2xl border border-[#b4e8d3] border-b-[3.5px] border-b-[#10b981] shadow-[0_6px_18px_-6px_rgba(16,185,129,0.14)] flex flex-col justify-between gap-1.5 transition cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-8 h-8 rounded-full bg-[#6ee7b7] text-[#065f46] flex items-center justify-center shrink-0 shadow-xs">
+                  <Building2 className="w-4 h-4" />
+                </span>
+                <span className="text-[13px] font-extrabold text-[#065f46] leading-snug truncate">
+                  Quy trình trình ký Office
+                </span>
+              </div>
+              <span className="text-2xl leading-none font-black text-[#047857] shrink-0">
+                {stats.officerOfficeCount}
+              </span>
+            </div>
+            <p className="text-[11.5px] text-[#2b5e4c] font-medium leading-snug pl-10 truncate">
+              Đã duyệt dự thảo - Đang trình - Trả lại
+            </p>
+          </button>
+
+          {/* 4. Thời tiết */}
+          <button
+            type="button"
+            onClick={() => onNavigate('weather')}
+            className="flex-[1.25] basis-[255px] min-w-0 text-left bg-gradient-to-br from-[#f1ebff] to-[#e7ddff] hover:from-[#eae1ff] hover:to-[#dfd2ff] px-3.5 py-2.5 rounded-2xl border border-[#d6c6fa] border-b-[3.5px] border-b-[#8b5cf6] shadow-[0_6px_18px_-6px_rgba(124,58,237,0.14)] flex flex-col justify-between gap-1.5 transition cursor-pointer"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-8 h-8 rounded-full bg-[#d6c5ff] text-[#3b2577] flex items-center justify-center shrink-0 shadow-xs">
+                <CalendarDays className="w-4 h-4" />
+              </span>
+              <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
+                <span className="text-[13px] font-extrabold text-[#2e1e6b] leading-snug shrink-0">
+                  Thời tiết:
+                </span>
+                <span
+                  className={`text-[13px] leading-snug font-black truncate ${
+                    weather.isRouteSuspended ? 'text-[#b91c1c]' : 'text-[#065f46]'
+                  }`}
+                >
+                  {weather.isRouteSuspended
+                    ? 'Tạm dừng toàn tuyến'
+                    : `Gió cấp ${weather.windForceBeaufort} · Sóng ${weather.waveHeightMeters}m`}
+                </span>
+              </div>
+            </div>
+            <p className="text-[11px] text-[#4c3a7d] font-medium leading-snug pl-10 truncate">
+              {weather.isRouteSuspended
+                ? `Gió cấp ${weather.windForceBeaufort} · Sóng ${weather.waveHeightMeters}m`
+                : 'Tuyến hoạt động bình thường'}
+            </p>
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 auto-rows-fr gap-3 sm:gap-4 tabular-nums">
         {/* 1. Chuyến tàu hôm nay */}
         <div
           onClick={() => onNavigate('trips')}
@@ -578,6 +707,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </p>
         </div>
       </div>
+      )}
 
       {/* KHỐI 1: HÀNG CHỜ CÔNG VIỆC KHẨN & ĐỒNG HỒ SLA THỜI GIAN THỰC */}
       <div

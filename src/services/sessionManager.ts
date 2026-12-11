@@ -375,8 +375,8 @@ class ClientSessionManager {
         cache: 'no-store',
       });
       const data = (await res.json().catch(() => ({}))) as ServerSessionCheckResult;
-      if (!res.ok) {
-        if (res.status === 401) {
+      if (!res.ok || !data.authenticated) {
+        if (res.status === 401 || data.authenticated === false) {
           this.writeSessionToken(null);
         }
         return {

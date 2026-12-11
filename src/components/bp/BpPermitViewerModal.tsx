@@ -25,6 +25,7 @@ import {
   ResolvedIssuedPermitFile,
   resolveIssuedPermitFile,
 } from '../../services/issuedPermitSyncService';
+import { PdfCanvasViewer } from '../PdfCanvasViewer';
 
 interface BpPermitViewerModalProps {
   isOpen: boolean;
@@ -224,10 +225,13 @@ export const BpPermitViewerModal: React.FC<BpPermitViewerModalProps> = ({
                   className="w-full h-auto max-h-[76vh] object-contain mx-auto"
                 />
               ) : (
-                <iframe
+                <PdfCanvasViewer
+                  blob={resolvedFile.blob}
                   src={resolvedFile.blobUrl}
-                  title={signedPdfName}
-                  className="w-full h-[74vh] border-0 bg-white"
+                  fileName={signedPdfName}
+                  onDownload={() => void handleDownloadPdf()}
+                  className="border-0 rounded-none"
+                  containerHeightClass="max-h-[72vh] min-h-[420px]"
                 />
               )}
             </div>

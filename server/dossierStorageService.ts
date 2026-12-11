@@ -111,7 +111,17 @@ export function parseDossierDownloadUrl(rawUrl?: string): {
   }
 }
 
-const ISSUED_LOCKED_STATUSES = new Set(['ISSUED', 'COMPLETED', 'EXPIRED']);
+const ISSUED_LOCKED_STATUSES = new Set([
+  'ISSUED',
+  'COMPLETED',
+  'EXPIRED',
+  'DA_CAP_PHEP',
+  'DA_XUAT_BEN',
+  'DA_CAP_BEN',
+  'HET_HIEU_LUC',
+  'TAM_GIU_BIEN_PHONG',
+  'THU_HOI',
+]);
 
 const ALLOWED_EXTENSION_MIME: Record<string, string> = {
   '.pdf': 'application/pdf',
@@ -641,17 +651,61 @@ export class DossierStorageService {
       }
     }
 
-    // 1. Kiểm tra các phần mở rộng ảnh tương đương trong cùng thư mục (VD: .png đã tối ưu sang .jpg)
-    for (const candidate of candidateNames) {
-      const candidatePath = resolveConfinedPath(sourceDirPath, sourceSubFolder, candidate);
-      if (await fileExists(candidatePath)) {
-        return { filePath: candidatePath, storedFileName: candidate, dirPath: sourceDirPath };
+    const baseStem = stem.replace(/_\d{4,}$/, '');
+    const findMatchInSubFolder = async (
+      targetDir: string
+    ): Promise<{ filePath: string; storedFileName: string; dirPath: string } | null> => {
+      for (const candidate of candidateNames) {
+        let candidatePath: string;
+        try {
+          candidatePath = resolveConfinedPath(targetDir, sourceSubFolder, candidate);
+        } catch {
+          continue;
+        }
+        if (await fileExists(candidatePath)) {
+          return { filePath: candidatePath, storedFileName: candidate, dirPath: targetDir };
+        }
       }
+
+      // Khớp theo tiền tố tên tệp gốc (bỏ hậu tố số ngẫu nhiên _937415 ở cuối) nếu tên chính xác không tồn tại
+      if (baseStem && baseStem.length >= 6) {
+        let subDirPath: string;
+        try {
+          subDirPath = resolveConfinedPath(targetDir, sourceSubFolder);
+        } catch {
+          return null;
+        }
+        const filesInSub = await fs.readdir(subDirPath, { withFileTypes: true }).catch(() => []);
+        const allowedExts = altImageExts.includes(ext) ? altImageExts : [ext];
+        const lowerBase = baseStem.toLowerCase();
+        for (const f of filesInSub) {
+          if (!f.isFile()) continue;
+          const fExt = path.extname(f.name).toLowerCase();
+          if (!allowedExts.includes(fExt)) continue;
+          const fStem = fExt ? f.name.slice(0, f.name.length - fExt.length) : f.name;
+          const fBase = fStem.replace(/_\d{4,}$/, '').toLowerCase();
+          if (fBase === lowerBase) {
+            try {
+              const matchedPath = resolveConfinedPath(targetDir, sourceSubFolder, f.name);
+              return { filePath: matchedPath, storedFileName: f.name, dirPath: targetDir };
+            } catch {
+              continue;
+            }
+          }
+        }
+      }
+      return null;
+    };
+
+    // 1. Kiểm tra trong cùng thư mục hồ sơ (phần mở rộng ảnh tương đương hoặc tiền tố gốc)
+    const localMatch = await findMatchInSubFolder(sourceDirPath);
+    if (localMatch) {
+      return localMatch;
     }
 
     if (!searchOtherDossiers) return null;
 
-    // 2. Nếu tệp nguồn không còn ở thư mục cũ, tìm bản sao cùng tên trong các thư mục hồ sơ khác trên Server
+    // 2. Nếu tệp nguồn không còn ở thư mục hiện tại, tìm bản sao cùng tên/tiền tố trong các thư mục hồ sơ khác trên Server
     const rootEntries = await fs.readdir(this.storageRoot, { withFileTypes: true }).catch(() => []);
     for (const entry of rootEntries) {
       if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name.startsWith('_')) continue;
@@ -662,16 +716,9 @@ export class DossierStorageService {
         continue;
       }
       if (otherDir === sourceDirPath) continue;
-      for (const candidate of candidateNames) {
-        let candidatePath: string;
-        try {
-          candidatePath = resolveConfinedPath(otherDir, sourceSubFolder, candidate);
-        } catch {
-          continue;
-        }
-        if (await fileExists(candidatePath)) {
-          return { filePath: candidatePath, storedFileName: candidate, dirPath: otherDir };
-        }
+      const otherMatch = await findMatchInSubFolder(otherDir);
+      if (otherMatch) {
+        return otherMatch;
       }
     }
 
@@ -696,7 +743,12 @@ export class DossierStorageService {
     let resolvedFileName = safeFileName;
 
     if (!(await fileExists(filePath))) {
-      const recovered = await this.findFallbackSourceFile(dirPath, subFolder, safeFileName, false);
+      const recovered = await this.findFallbackSourceFile(
+        dirPath,
+        subFolder,
+        safeFileName,
+        subFolder !== 'lenh-cap-phep'
+      );
       if (!recovered) {
         return null;
       }
@@ -763,6 +815,7 @@ export class DossierStorageService {
     const sourceSubFolder = sanitizeSubFolder(srcSub);
     const targetSubFolder = sanitizeSubFolder(params.targetSubFolder || sourceSubFolder);
     const { folderName: sourceFolderName, dirPath: initialSourceDirPath } = this.getDossierDir(srcTrip);
+    let actualSourceFolderName = sourceFolderName;
     let sourceDirPath = initialSourceDirPath;
     let safeSourceFileName = sanitizeStoredFileName(srcFile);
     let sourceFilePath = resolveConfinedPath(sourceDirPath, sourceSubFolder, safeSourceFileName);
@@ -780,6 +833,7 @@ export class DossierStorageService {
       sourceFilePath = recovered.filePath;
       safeSourceFileName = recovered.storedFileName;
       sourceDirPath = recovered.dirPath;
+      actualSourceFolderName = path.basename(recovered.dirPath);
     }
 
     // Xác minh không vượt ra ngoài storageRoot (chống symlink) và kiểm tra giới hạn dung lượng
@@ -821,9 +875,9 @@ export class DossierStorageService {
     );
     const { mimeType } = validateUploadExtensionAndMime(desiredFileName);
 
-    // Nếu nguồn và đích trùng thư mục + trùng tệp thì trả về ngay bản ghi hiện có
+    // Nếu nguồn và đích thực tế trùng thư mục + trùng tệp thì trả về ngay bản ghi hiện có
     if (
-      sourceFolderName === targetFolderName &&
+      actualSourceFolderName === targetFolderName &&
       sourceSubFolder === targetSubFolder &&
       safeSourceFileName === desiredFileName
     ) {

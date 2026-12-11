@@ -1005,6 +1005,9 @@ export const DEFAULT_ADMIN_OPERATIONAL_CONFIG: AdminOperationalConfig = {
   deptProcessingSlaMinutes: 60,
   officeUploadSlaMinutes: 10,
   paginationPageSize: 15,
+  captainTripListPageSize: 5,
+  portInspectionPageSize: 10,
+  deptIncomingPageSize: 10,
   bqlChecklistConfig: DEFAULT_BQL_CHECKLIST_CONFIG,
 };
 

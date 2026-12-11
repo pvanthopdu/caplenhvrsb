@@ -654,6 +654,7 @@ export const dossierArchiveService = {
     permitPdfUrl?: string;
     permitPdfName?: string;
     permitPdfServerPath?: string;
+    permitPdfBlob?: Blob;
     filesCount?: number;
     error?: string;
   }> {
@@ -670,6 +671,7 @@ export const dossierArchiveService = {
       let permitPdfUrl = trip.issuedPdfUrl;
       let permitPdfName = trip.issuedPdfName;
       let permitPdfServerPath = trip.issuedPdfServerPath;
+      let permitPdfBlob: Blob | undefined = options.uploadedPermitFile || undefined;
 
       // 1. Lưu bản Word (.doc) chính thức của dự thảo / giấy phép vào thư mục lenh-cap-phep/
       const wordDoc = buildOrderWordDocument(trip, options.vessel);
@@ -720,6 +722,7 @@ export const dossierArchiveService = {
           permitPdfServerPath = uploadedPdf.relativePath;
         } else if (!alreadyOnServer) {
           const generatedPdf = buildPermitArchivePdfBlob(trip, options.vessel);
+          permitPdfBlob = generatedPdf.blob;
           const uploadedPdf = await this.uploadBlobToDossier(
             cleanCode,
             'lenh-cap-phep',
@@ -761,6 +764,7 @@ export const dossierArchiveService = {
         permitPdfUrl,
         permitPdfName,
         permitPdfServerPath,
+        permitPdfBlob,
         filesCount: synced.dossier?.files.length,
       };
     } catch (err: any) {

@@ -3,10 +3,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { TripRecord, UserAccount } from '../types';
+import { EmailRecipientDirectoryEntry, TripRecord, UserAccount } from '../types';
+import { auth } from '../firebase';
 import { repository } from './repository';
+import { firestoreSyncService } from './firestoreSyncService';
 import { sessionManager } from './sessionManager';
 import { formatDateTime } from '../utils/formatters';
+
+export interface EmailRecipientDirectorySummary {
+  total: number;
+  portStaffCount: number;
+  officerCount: number;
+  deptHeadCount: number;
+  portDirectorCount: number;
+  portStaffEmails?: string[];
+  officerEmails?: string[];
+  deptHeadEmails?: string[];
+  updatedAt?: string | null;
+}
 
 export interface EmailNotificationServerConfig {
   enabled: boolean;
@@ -42,9 +56,109 @@ export interface EmailNotificationServerStatus {
   smtpHost: string;
   smtpFrom: string;
   recentLogs: EmailDispatchLogItem[];
+  directorySummary?: EmailRecipientDirectorySummary;
 }
 
 const EMAIL_RE = /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/;
+
+async function getOptionalFirebaseIdTokenHeader(): Promise<Record<string, string>> {
+  try {
+    const token = await auth.currentUser?.getIdToken();
+    if (token) {
+      return { 'X-Firebase-Id-Token': token };
+    }
+  } catch {
+    // ignore token fetch error
+  }
+  return {};
+}
+
+export function buildRoleNotificationDirectoryFromUsers(
+  users: UserAccount[]
+): EmailRecipientDirectoryEntry[] {
+  const byEmail = new Map<string, EmailRecipientDirectoryEntry>();
+  for (const user of users) {
+    if (user.status === 'LOCKED' || user.isActive === false) continue;
+    const email = (user.email || '').trim().toLowerCase();
+    if (!email || !EMAIL_RE.test(email)) continue;
+
+    const desc = `${user.fullName || ''} ${user.department || ''} ${user.notes || ''}`.toLowerCase();
+    const isPortDirector =
+      desc.includes('giám đốc') && (desc.includes('cảng') || desc.includes('bql'));
+    const assignedPortId =
+      user.assignedPortId === 'PORT-01' || user.assignedPortId === 'PORT-02'
+        ? user.assignedPortId
+        : '';
+
+    if (user.role === 'PORT_STAFF' || user.role === 'OFFICER' || user.role === 'DEPT_HEAD') {
+      byEmail.set(email, {
+        email,
+        role: user.role,
+        assignedPortId,
+        isPortDirector,
+      });
+    } else if (isPortDirector && user.role !== 'UNASSIGNED') {
+      byEmail.set(email, {
+        email,
+        role: 'PORT_DIRECTOR',
+        assignedPortId,
+        isPortDirector: true,
+      });
+    }
+  }
+
+  return Array.from(byEmail.values()).sort((a, b) => a.email.localeCompare(b.email));
+}
+
+let lastSyncedServerDirectoryDigest = '';
+
+export async function syncRoleNotificationDirectory(
+  users: UserAccount[],
+  options?: { force?: boolean }
+): Promise<{
+  entries: EmailRecipientDirectoryEntry[];
+  summary?: EmailRecipientDirectorySummary;
+}> {
+  const entries = buildRoleNotificationDirectoryFromUsers(users);
+
+  // Chờ bucket 'config' tải xong bản mới nhất từ Firestore trước khi ghi, tránh bị snapshot đầu tiên ghi đè mất roleNotificationDirectory
+  await firestoreSyncService.waitForBucketHydrated('config', 6000);
+
+  const changedLocally = repository.updateRoleNotificationDirectory(entries);
+  if (changedLocally || options?.force) {
+    await firestoreSyncService.flushBucketNow('config').catch(() => {});
+  }
+
+  const digest = JSON.stringify(entries);
+  if (!options?.force && digest === lastSyncedServerDirectoryDigest) {
+    return { entries };
+  }
+
+  try {
+    const firebaseTokenHeader = await getOptionalFirebaseIdTokenHeader();
+    const res = await fetch('/api/system/email-recipient-directory', {
+      method: 'PUT',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        ...sessionManager.getSessionHeaders(),
+        ...firebaseTokenHeader,
+      },
+      body: JSON.stringify({ entries }),
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (data?.success) {
+        lastSyncedServerDirectoryDigest = digest;
+        return { entries, summary: data.summary };
+      }
+    }
+  } catch {
+    // Không chặn giao diện nếu máy chủ tạm bận; dữ liệu đã được flush lên Firestore shared_state/config
+  }
+  return { entries };
+}
 
 export function parseEmailAddresses(raw?: string): string[] {
   if (!raw) return [];
@@ -60,9 +174,8 @@ export function parseEmailAddresses(raw?: string): string[] {
 
 /**
  * Thu thập đầy đủ danh sách email nhóm xử lý tiếp theo khi có hồ sơ mới:
- * - Giám đốc Ban Quản lý cảng (cấu hình + tài khoản liên quan)
- * - Trưởng phòng An toàn giao thông (cấu hình + tài khoản vai trò DEPT_HEAD)
- * - Nhóm cán bộ xử lý bước tiếp theo (PORT_STAFF theo bến hoặc OFFICER tại Sở)
+ * - Bước NEW_DOSSIER_TO_PORT (Chủ tàu nộp): Ban Quản lý cảng theo bến + Giám đốc BQL cảng + Trưởng phòng ATGT
+ * - Bước PORT_APPROVED_TO_DEPT / RESUBMITTED_TO_DEPT (BQL cảng gửi lên Sở): Chuyên viên Sở + Trưởng phòng ATGT
  */
 export function collectNextStageRecipientEmails(
   trip: TripRecord,
@@ -71,32 +184,56 @@ export function collectNextStageRecipientEmails(
   const adminConfig = repository.getAdminConfig();
   const recipients = new Set<string>();
 
-  parseEmailAddresses(adminConfig.portDirectorEmails).forEach((e) => recipients.add(e));
+  if (stage === 'NEW_DOSSIER_TO_PORT') {
+    parseEmailAddresses(adminConfig.portDirectorEmails).forEach((e) => recipients.add(e));
+  }
   parseEmailAddresses(adminConfig.deptHeadEmails).forEach((e) => recipients.add(e));
   parseEmailAddresses(adminConfig.nextStageExtraEmails).forEach((e) => recipients.add(e));
 
+  // 1. Đọc từ danh bạ phân quyền đã đồng bộ trong shared_state/config (khả dụng cho mọi vai trò, kể cả Chủ tàu & BQL cảng)
+  const directory = Array.isArray(adminConfig.roleNotificationDirectory)
+    ? adminConfig.roleNotificationDirectory
+    : [];
+  for (const entry of directory) {
+    const email = (entry.email || '').trim().toLowerCase();
+    if (!email || !EMAIL_RE.test(email)) continue;
+
+    if (stage === 'NEW_DOSSIER_TO_PORT') {
+      if (
+        entry.role === 'PORT_STAFF' ||
+        entry.role === 'DEPT_HEAD' ||
+        entry.isPortDirector ||
+        entry.role === 'PORT_DIRECTOR'
+      ) {
+        recipients.add(email);
+      }
+    } else if (
+      (stage === 'PORT_APPROVED_TO_DEPT' || stage === 'RESUBMITTED_TO_DEPT') &&
+      (entry.role === 'OFFICER' || entry.role === 'DEPT_HEAD')
+    ) {
+      recipients.add(email);
+    }
+  }
+
+  // 2. Bổ sung thêm từ danh sách tài khoản cục bộ (nếu có)
   const users = repository.getAllUsers();
   for (const user of users) {
     if (user.status === 'LOCKED' || user.isActive === false) continue;
     const email = (user.email || '').trim().toLowerCase();
     if (!email || !EMAIL_RE.test(email)) continue;
 
-    // Luôn bao gồm Trưởng phòng An toàn giao thông
     if (user.role === 'DEPT_HEAD') {
       recipients.add(email);
       continue;
     }
 
-    // Bao gồm tài khoản Giám đốc Ban Quản lý cảng nếu được khai báo trong chức danh/đơn vị/ghi chú
-    const desc = `${user.fullName || ''} ${user.department || ''} ${user.notes || ''}`.toLowerCase();
-    if (desc.includes('giám đốc') && (desc.includes('cảng') || desc.includes('bql'))) {
-      recipients.add(email);
-      continue;
-    }
-
-    // Nhóm xử lý tiếp theo tùy theo bước
-    if (stage === 'NEW_DOSSIER_TO_PORT' && user.role === 'PORT_STAFF') {
-      if (!user.assignedPortId || user.assignedPortId === trip.departurePortId) {
+    if (stage === 'NEW_DOSSIER_TO_PORT') {
+      const desc = `${user.fullName || ''} ${user.department || ''} ${user.notes || ''}`.toLowerCase();
+      if (desc.includes('giám đốc') && (desc.includes('cảng') || desc.includes('bql'))) {
+        recipients.add(email);
+        continue;
+      }
+      if (user.role === 'PORT_STAFF') {
         recipients.add(email);
       }
     } else if (
@@ -253,6 +390,7 @@ export async function dispatchNewDossierEmailNotification(params: {
   }
 
   const extraRecipients = collectNextStageRecipientEmails(params.trip, params.stage);
+  const firebaseTokenHeader = await getOptionalFirebaseIdTokenHeader();
 
   try {
     const response = await fetch('/api/notifications/dossier-email', {
@@ -262,12 +400,14 @@ export async function dispatchNewDossierEmailNotification(params: {
         'Content-Type': 'application/json',
         'X-Requested-With': 'XMLHttpRequest',
         ...sessionManager.getSessionHeaders(),
+        ...firebaseTokenHeader,
       },
       body: JSON.stringify({
         tripNumber: params.trip.tripNumber,
         vesselName: params.trip.vesselName,
         vesselRegNumber: params.trip.vesselRegNumber,
         routeName: params.trip.routeName,
+        departurePortId: params.trip.departurePortId || '',
         departurePortName: params.trip.departurePortName,
         arrivalPortName: params.trip.arrivalPortName,
         scheduledDepartureTime: formatDateTime(params.trip.scheduledDepartureTime),
@@ -324,11 +464,13 @@ export async function dispatchNewDossierEmailNotification(params: {
 
 export async function fetchServerEmailNotificationStatus(): Promise<EmailNotificationServerStatus | null> {
   try {
+    const firebaseTokenHeader = await getOptionalFirebaseIdTokenHeader();
     const res = await fetch('/api/system/email-notification-config', {
       method: 'GET',
       credentials: 'include',
       headers: {
         ...sessionManager.getSessionHeaders(),
+        ...firebaseTokenHeader,
       },
     });
     if (res.status === 401) {
@@ -344,6 +486,7 @@ export async function fetchServerEmailNotificationStatus(): Promise<EmailNotific
       smtpHost: data.smtpHost || '',
       smtpFrom: data.smtpFrom || '',
       recentLogs: Array.isArray(data.recentLogs) ? data.recentLogs : [],
+      directorySummary: data.directorySummary,
     };
   } catch {
     return null;

@@ -21,6 +21,7 @@ import {
   FILE_NOT_FOUND_ON_SERVER_MESSAGE,
   fileStorageService,
 } from '../services/fileStorageService';
+import { PdfCanvasViewer } from './PdfCanvasViewer';
 
 export interface PreviewMetadataItem {
   label: string;
@@ -300,16 +301,12 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
             </div>
           ) : displayUrl ? (
             isPdf ? (
-              <div className="space-y-2">
-                <iframe
-                  src={displayUrl}
-                  title={fileName || title}
-                  className="w-full h-[52vh] sm:h-[60vh] min-h-[260px] sm:min-h-[380px] rounded-xl border border-slate-300 bg-white shadow-inner"
-                />
-                <p className="text-[11px] text-slate-500 text-center">
-                  Nếu trình duyệt trên điện thoại không hiển thị khung PDF trực tiếp, vui lòng bấm <strong>Tải về máy</strong> hoặc <strong>Mở tab mới</strong> bên dưới.
-                </p>
-              </div>
+              <PdfCanvasViewer
+                src={displayUrl}
+                fileName={effectiveFileName || title}
+                onDownload={handleDownload}
+                containerHeightClass="max-h-[58vh] min-h-[300px]"
+              />
             ) : (
               <div className="bg-white rounded-xl border border-slate-200 p-3 flex flex-col items-center justify-center min-h-[320px] overflow-auto">
                 <img

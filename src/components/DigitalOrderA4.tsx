@@ -8,7 +8,6 @@ import QRCode from 'qrcode';
 import { TripRecord, Vessel } from '../types';
 import { repository } from '../services/repository';
 import { normalizeStatus } from '../utils/userPermissions';
-import { dossierArchiveService } from '../services/dossierArchiveService';
 import {
   Printer,
   Download,
@@ -16,8 +15,6 @@ import {
   Loader2,
   QrCode,
   ShieldCheck,
-  Server,
-  CheckCircle2,
   Pencil,
   Check,
   X,
@@ -27,8 +24,7 @@ import {
   exportPassengersToExcel,
   downloadOrderWord,
   downloadOrderPdf,
-  buildOrderWordDocument,
-  generateOrderPdfDataUrl,
+  formatDeparturePortAsCang,
 } from '../utils/exportUtils';
 
 interface DigitalOrderA4Props {
@@ -72,8 +68,6 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
-  const [isArchivingServer, setIsArchivingServer] = useState<boolean>(false);
-  const [serverArchiveNotice, setServerArchiveNotice] = useState<string | null>(null);
   const [signerCfg, setSignerCfg] = useState(() => repository.getPermitSignerConfig());
   const [, setConfigVersion] = useState<number>(0);
   const [inlineEditingPermitNo, setInlineEditingPermitNo] = useState<boolean>(false);
@@ -144,7 +138,7 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
       ? '00 tấn'
       : `${Number.isInteger(cargoVal) ? String(cargoVal).padStart(2, '0') : cargoVal} tấn`;
 
-  const callSignStr = trip.callSign || vesselObj?.callSign || '.....';
+  const departurePortAsCang = formatDeparturePortAsCang(trip.departurePortName);
   const grossTonnageStr = trip.grossTonnage
     ? `${trip.grossTonnage}`
     : vesselObj?.grossTonnage
@@ -170,94 +164,12 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
     !isDraftForSignature && (forceShowStamp || isIssuedStatus);
   const isPdfOnlyMode = Boolean(pdfOnlyActions || (!isDraftForSignature && isIssuedStatus));
 
-  const archiveOrderFilesToServer = async (includePdf: boolean, showFeedback: boolean) => {
-    if (!trip.tripNumber) return;
-    if (showFeedback) {
-      setIsArchivingServer(true);
-      setServerArchiveNotice(null);
-    }
-    try {
-      const actorName = repository.getCurrentUser()?.fullName;
-      const { fileName: docFileName, blob: wordBlob } = buildOrderWordDocument(
-        trip,
-        vesselObj,
-        permitNo
-      );
-      await dossierArchiveService.uploadBlobToDossier(
-        trip.tripNumber,
-        'lenh-cap-phep',
-        wordBlob,
-        {
-          fileName: docFileName,
-          mimeType: 'application/msword',
-          category: 'ISSUED_ORDER_DOC',
-          categoryName: 'Giấy phép rời cảng (Word)',
-          note: `Số hiệu lệnh ${permitNo} • Trạng thái: ${isDraftForSignature ? 'Dự thảo trình ký' : 'Chính thức'}`,
-          uploadedByName: actorName,
-          overwriteSameName: true,
-        }
-      );
-
-      if (includePdf) {
-        const pdfDataUrl = await generateOrderPdfDataUrl('printable-order-a4');
-        if (pdfDataUrl) {
-          const pdfFileName = `Giay_Phep_Roi_Cang_${permitNo.replace(/[\/\\]/g, '_')}.pdf`;
-          const archivedPdf = await dossierArchiveService.uploadDataUrlToDossier(
-            trip.tripNumber,
-            'lenh-cap-phep',
-            {
-              fileName: pdfFileName,
-              dataUrlOrBase64: pdfDataUrl,
-              mimeType: 'application/pdf',
-              category: 'ISSUED_ORDER_PDF',
-              categoryName: 'Giấy phép rời cảng (PDF)',
-              note: `Bản lệnh A4 lưu trữ trên Server cho hồ sơ ${trip.tripNumber}`,
-              uploadedByName: actorName,
-              overwriteSameName: true,
-            }
-          );
-
-          // Cập nhật đường dẫn lệnh PDF nếu hồ sơ đã ở giai đoạn phát hành và chưa có file PDF riêng
-          const p4 = trip.internalPhases?.[3];
-          if (p4 && !p4.uploadedPdfUrl) {
-            p4.uploadedPdfName = archivedPdf.storedFileName;
-            p4.uploadedPdfUrl = archivedPdf.downloadUrl;
-            p4.uploadedPdfServerPath = archivedPdf.relativePath;
-          }
-        }
-      }
-
-      await dossierArchiveService.syncTripToServer(trip, {
-        actorName,
-        syncPendingAttachments: true,
-      });
-
-      if (showFeedback) {
-        setServerArchiveNotice(
-          `Đã lưu lệnh vào thư mục Server: ${trip.tripNumber}/lenh-cap-phep/`
-        );
-      }
-    } catch (err: any) {
-      if (showFeedback) {
-        setServerArchiveNotice(
-          err?.message || 'Chưa lưu được lên Server (kiểm tra lại phiên đăng nhập).'
-        );
-      }
-    } finally {
-      if (showFeedback) {
-        setIsArchivingServer(false);
-      }
-    }
-  };
-
   const handleDownloadPdf = async () => {
     setIsExportingPdf(true);
     try {
       const fileName = `Giay_Phep_Roi_Cang_${permitNo.replace(/[\/\\]/g, '_')}.pdf`;
       const ok = await downloadOrderPdf('printable-order-a4', fileName);
-      if (ok && !isPdfOnlyMode && !isIssuedStatus) {
-        void archiveOrderFilesToServer(true, false);
-      } else if (!ok && !isPdfOnlyMode) {
+      if (!ok && !isPdfOnlyMode) {
         triggerPrintOrder();
       }
     } finally {
@@ -267,7 +179,6 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
 
   const handleDownloadWord = () => {
     downloadOrderWord(trip, vesselObj, permitNo);
-    void archiveOrderFilesToServer(false, false);
   };
 
   return (
@@ -317,40 +228,17 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
                 <span>{isExportingPdf ? 'Đang xuất PDF...' : 'Tải file PDF'}</span>
               </button>
               {!isPdfOnlyMode && (
-                <>
-                  <button
-                    type="button"
-                    disabled={isArchivingServer}
-                    onClick={() => archiveOrderFilesToServer(true, true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 disabled:opacity-60 rounded-xl transition cursor-pointer"
-                    title={`Lưu bản lệnh PDF/Word vào thư mục ${trip.tripNumber}/lenh-cap-phep trên Server`}
-                  >
-                    {isArchivingServer ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Server className="w-3.5 h-3.5 text-emerald-700" />
-                    )}
-                    <span>{isArchivingServer ? 'Đang lưu Server...' : 'Lưu lên Server'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={triggerPrintOrder}
-                    className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-extrabold text-white bg-[#0d62e8] hover:bg-[#084fc0] rounded-xl transition cursor-pointer shadow-xs"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    <span>In Giấy phép (A4)</span>
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={triggerPrintOrder}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-extrabold text-white bg-[#0d62e8] hover:bg-[#084fc0] rounded-xl transition cursor-pointer shadow-xs"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>In Giấy phép (A4)</span>
+                </button>
               )}
             </div>
           </div>
-
-          {serverArchiveNotice && (
-            <div className="px-3.5 py-2 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-semibold text-emerald-900 flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>{serverArchiveNotice}</span>
-            </div>
-          )}
         </div>
       )}
 
@@ -415,7 +303,7 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
                   <p className="text-[10.5pt] sm:text-[11.5pt]">Flag State of ship</p>
                 </div>
                 <div className="sm:col-span-3 print:col-span-3 min-w-0">
-                  <p>Hô hiệu {callSignStr}</p>
+                  <p>Hô hiệu</p>
                   <p className="text-[10.5pt] sm:text-[11.5pt]">Call sign</p>
                 </div>
               </div>
@@ -490,7 +378,7 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
                 <p>
                   Thời gian rời cảng:{' '}
                   <strong>
-                    {trip.departurePortName}, lúc {depH} giờ {depMin}, ngày {depD} tháng {depM} năm {depY}
+                    {departurePortAsCang}, lúc {depH} giờ {depMin}, ngày {depD} tháng {depM} năm {depY}
                   </strong>
                 </p>
                 <p className="text-[11pt] sm:text-[11.5pt] flex items-center justify-between max-w-[260px] gap-4">

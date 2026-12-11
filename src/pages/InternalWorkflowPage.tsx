@@ -89,6 +89,7 @@ import {
 import { dossierArchiveService } from '../services/dossierArchiveService';
 import { fileStorageService } from '../services/fileStorageService';
 import {
+  cacheIssuedPermitLocally,
   downloadResolvedPermitFile,
   publishIssuedPermitToFirestore,
 } from '../services/issuedPermitSyncService';
@@ -343,9 +344,11 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
     });
   }, [prioritizedQueue, listFilterTab, listSearch]);
 
+  const deptIncomingPageSize = Math.max(1, adminConfig.deptIncomingPageSize || 10);
   const listPagination = usePagination(
     filteredListItems,
-    `${listFilterTab}|${listSearch.trim().toLowerCase()}`
+    `${listFilterTab}|${listSearch.trim().toLowerCase()}`,
+    deptIncomingPageSize
   );
 
   const listSummary = useMemo(() => {
@@ -592,119 +595,248 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
         )}
 
         {/* 4 THẺ CHỈ SỐ TỔNG QUAN HÀNG ĐỢI SỞ */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 tabular-nums">
-          {/* Card 1: Hồ sơ cần xử lý */}
-          <button
-            type="button"
-            onClick={() => setListFilterTab('ACTIONABLE')}
-            className="text-left bg-gradient-to-br from-[#eaf3ff] to-[#ddeaff] hover:from-[#e3efff] hover:to-[#d5e6ff] p-4 sm:p-5 rounded-2xl border border-[#c7dfff] border-b-[3.5px] border-b-[#1976f2] shadow-[0_6px_18px_-6px_rgba(13,98,232,0.14)] flex items-center gap-4 transition cursor-pointer"
-          >
-            <div className="w-12 h-12 rounded-full bg-[#b8d8ff] text-[#0c4a9c] flex items-center justify-center shrink-0 shadow-xs">
-              <FileCheck2 className="w-6 h-6" />
-            </div>
-            <div className="min-w-0 flex-1 space-y-1">
-              <p className="text-[13px] font-extrabold text-[#0c2d5c] leading-snug">
-                Hồ sơ cần xử lý
-              </p>
-              <p className="text-[30px] leading-none font-black text-[#0d62e8]">
-                {listSummary.actionableCount}
-              </p>
-              <p className="text-[11.5px] text-[#3a557c] font-medium truncate">
+        {currentUser.role === 'OFFICER' ? (
+          <div className="flex flex-wrap items-stretch gap-3 tabular-nums">
+            {/* 1. Hồ sơ cần xử lý */}
+            <button
+              type="button"
+              onClick={() => setListFilterTab('ACTIONABLE')}
+              className="flex-1 basis-[230px] min-w-0 text-left bg-gradient-to-br from-[#eaf3ff] to-[#ddeaff] hover:from-[#e3efff] hover:to-[#d5e6ff] px-3.5 py-3 rounded-2xl border border-[#c7dfff] border-b-[3.5px] border-b-[#1976f2] shadow-[0_6px_18px_-6px_rgba(13,98,232,0.14)] flex flex-col justify-between gap-1.5 transition cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-8 h-8 rounded-full bg-[#b8d8ff] text-[#0c4a9c] flex items-center justify-center shrink-0 shadow-xs">
+                    <FileCheck2 className="w-4 h-4" />
+                  </span>
+                  <span className="text-[13px] font-extrabold text-[#0c2d5c] leading-snug truncate">
+                    Hồ sơ cần xử lý
+                  </span>
+                </div>
+                <span className="text-2xl leading-none font-black text-[#0d62e8] shrink-0">
+                  {listSummary.actionableCount}
+                </span>
+              </div>
+              <p className="text-[11.5px] text-[#3a557c] font-medium leading-snug pl-10 truncate">
                 Định mức SLA: {deptLimit} phút / hồ sơ
               </p>
-            </div>
-          </button>
+            </button>
 
-          {/* Card 2: Ưu tiên gấp / Gần hết hạn */}
-          <button
-            type="button"
-            onClick={() => setListFilterTab('ACTIONABLE')}
-            className="text-left bg-gradient-to-br from-[#fff4e2] to-[#ffebd1] hover:from-[#ffefd6] hover:to-[#ffe4c2] p-4 sm:p-5 rounded-2xl border border-[#faddb5] border-b-[3.5px] border-b-[#f59e0b] shadow-[0_6px_18px_-6px_rgba(217,119,6,0.14)] flex items-center gap-4 transition cursor-pointer"
-          >
-            <div className="w-12 h-12 rounded-full bg-[#ffc436] text-[#c81e1e] flex items-center justify-center shrink-0 shadow-xs">
-              <AlertCircle className="w-6 h-6" />
-            </div>
-            <div className="min-w-0 flex-1 space-y-1">
-              <p className="text-[13px] font-extrabold text-[#c81e1e] leading-snug">
-                Ưu tiên gấp / Gần hết hạn
-              </p>
-              <p className={`text-[30px] leading-none font-black ${listSummary.urgentCount > 0 ? 'text-[#dc2626]' : 'text-[#7c2d12]'}`}>
-                {listSummary.urgentCount}
-              </p>
-              <p className="text-[11.5px] text-[#5e4630] font-medium truncate">
+            {/* 2. Ưu tiên gấp / Gần hết hạn */}
+            <button
+              type="button"
+              onClick={() => setListFilterTab('ACTIONABLE')}
+              className="flex-1 basis-[230px] min-w-0 text-left bg-gradient-to-br from-[#fff4e2] to-[#ffebd1] hover:from-[#ffefd6] hover:to-[#ffe4c2] px-3.5 py-3 rounded-2xl border border-[#faddb5] border-b-[3.5px] border-b-[#f59e0b] shadow-[0_6px_18px_-6px_rgba(217,119,6,0.14)] flex flex-col justify-between gap-1.5 transition cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-8 h-8 rounded-full bg-[#ffc436] text-[#c81e1e] flex items-center justify-center shrink-0 shadow-xs">
+                    <AlertCircle className="w-4 h-4" />
+                  </span>
+                  <span className="text-[13px] font-extrabold text-[#c81e1e] leading-snug truncate">
+                    Ưu tiên gấp / Gần hết hạn
+                  </span>
+                </div>
+                <span
+                  className={`text-2xl leading-none font-black shrink-0 ${
+                    listSummary.urgentCount > 0 ? 'text-[#dc2626]' : 'text-[#7c2d12]'
+                  }`}
+                >
+                  {listSummary.urgentCount}
+                </span>
+              </div>
+              <p className="text-[11.5px] text-[#5e4630] font-medium leading-snug pl-10 truncate">
                 Quá hạn, sắp quá hạn hoặc Office trả lại
               </p>
-            </div>
-          </button>
+            </button>
 
-          {/* Card 3: Quy trình trình ký Office */}
-          <button
-            type="button"
-            onClick={() => setListFilterTab('ALL')}
-            className="text-left bg-gradient-to-br from-[#e0f8ee] to-[#d2f4e6] hover:from-[#d7f5e9] hover:to-[#c8f0e0] p-4 sm:p-5 rounded-2xl border border-[#b4e8d3] border-b-[3.5px] border-b-[#10b981] shadow-[0_6px_18px_-6px_rgba(16,185,129,0.14)] flex items-center gap-4 transition cursor-pointer"
-          >
-            <div className="w-12 h-12 rounded-full bg-[#6ee7b7] text-[#065f46] flex items-center justify-center shrink-0 shadow-xs">
-              <Building2 className="w-6 h-6" />
-            </div>
-            <div className="min-w-0 flex-1 space-y-1">
-              <p className="text-[13px] font-extrabold text-[#065f46] leading-snug">
-                Quy trình trình ký Office
-              </p>
-              <p className="text-[30px] leading-none font-black text-[#047857]">
-                {listSummary.officeCount}
-              </p>
-              <p className="text-[11.5px] text-[#2b5e4c] font-medium truncate">
+            {/* 3. Quy trình trình ký Office */}
+            <button
+              type="button"
+              onClick={() => setListFilterTab('ALL')}
+              className="flex-1 basis-[230px] min-w-0 text-left bg-gradient-to-br from-[#e0f8ee] to-[#d2f4e6] hover:from-[#d7f5e9] hover:to-[#c8f0e0] px-3.5 py-3 rounded-2xl border border-[#b4e8d3] border-b-[3.5px] border-b-[#10b981] shadow-[0_6px_18px_-6px_rgba(16,185,129,0.14)] flex flex-col justify-between gap-1.5 transition cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-8 h-8 rounded-full bg-[#6ee7b7] text-[#065f46] flex items-center justify-center shrink-0 shadow-xs">
+                    <Building2 className="w-4 h-4" />
+                  </span>
+                  <span className="text-[13px] font-extrabold text-[#065f46] leading-snug truncate">
+                    Quy trình trình ký Office
+                  </span>
+                </div>
+                <span className="text-2xl leading-none font-black text-[#047857] shrink-0">
+                  {listSummary.officeCount}
+                </span>
+              </div>
+              <p className="text-[11.5px] text-[#2b5e4c] font-medium leading-snug pl-10 truncate">
                 Đã duyệt dự thảo - Đang trình - Trả lại
               </p>
-            </div>
-          </button>
+            </button>
 
-          {/* Card 4: Thời tiết tuyến thời gian thực */}
-          <div className="bg-gradient-to-br from-[#f1ebff] to-[#e7ddff] p-4 sm:p-5 rounded-2xl border border-[#d6c6fa] border-b-[3.5px] border-b-[#8b5cf6] shadow-[0_6px_18px_-6px_rgba(124,58,237,0.14)] flex items-center gap-4">
-            <div className="w-12 h-12 rounded-full bg-[#d6c5ff] text-[#3b2577] flex items-center justify-center shrink-0 shadow-xs">
-              <CalendarDays className="w-6 h-6" />
-            </div>
-            <div className="min-w-0 flex-1 space-y-1.5">
-              <p className="text-[13px] font-extrabold text-[#2e1e6b] leading-snug">
-                Thời tiết tuyến thời gian thực
-              </p>
-              <p
-                className={`text-[17px] leading-tight font-black ${
-                  weather.isRouteSuspended ? 'text-[#b91c1c]' : 'text-[#065f46]'
-                }`}
-              >
-                {weather.isRouteSuspended
-                  ? 'Đang tạm dừng toàn tuyến'
-                  : `Gió cấp ${weather.windForceBeaufort} · Sóng ${weather.waveHeightMeters}m`}
-              </p>
-              {isOfficerOrAdmin ? (
+            {/* 4. Thời tiết */}
+            <div className="flex-[1.25] basis-[255px] min-w-0 bg-gradient-to-br from-[#f1ebff] to-[#e7ddff] px-3.5 py-2.5 rounded-2xl border border-[#d6c6fa] border-b-[3.5px] border-b-[#8b5cf6] shadow-[0_6px_18px_-6px_rgba(124,58,237,0.14)] flex flex-col justify-between gap-1.5">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-8 h-8 rounded-full bg-[#d6c5ff] text-[#3b2577] flex items-center justify-center shrink-0 shadow-xs">
+                    <CalendarDays className="w-4 h-4" />
+                  </span>
+                  <div className="flex items-baseline gap-1.5 min-w-0 flex-wrap">
+                    <span className="text-[13px] font-extrabold text-[#2e1e6b] leading-snug shrink-0">
+                      Thời tiết:
+                    </span>
+                    <span
+                      className={`text-[13px] leading-snug font-black truncate ${
+                        weather.isRouteSuspended ? 'text-[#b91c1c]' : 'text-[#065f46]'
+                      }`}
+                    >
+                      {weather.isRouteSuspended
+                        ? 'Tạm dừng toàn tuyến'
+                        : `Gió cấp ${weather.windForceBeaufort} · Sóng ${weather.waveHeightMeters}m`}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="pl-10 flex items-center justify-between gap-2 min-w-0">
+                <span className="text-[11px] text-[#4c3a7d] font-medium truncate">
+                  {weather.isRouteSuspended
+                    ? `Gió cấp ${weather.windForceBeaufort} · Sóng ${weather.waveHeightMeters}m`
+                    : 'Tuyến hoạt động bình thường'}
+                </span>
                 <button
                   type="button"
                   onClick={handleToggleWeatherSuspension}
                   disabled={!canEditDept}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-extrabold text-[11.5px] transition cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-extrabold text-[10.5px] leading-tight transition cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
                     weather.isRouteSuspended
                       ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
                       : 'bg-[#ffd8dd] hover:bg-[#ffc3cb] text-[#b91c1c]'
                   }`}
                 >
                   {weather.isRouteSuspended ? (
-                    <Sun className="w-3.5 h-3.5 shrink-0" />
+                    <Sun className="w-3 h-3 shrink-0" />
                   ) : (
-                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <Clock className="w-3 h-3 shrink-0" />
                   )}
                   <span>{weather.isRouteSuspended ? 'Mở lại tuyến' : 'Tạm dừng toàn tuyến'}</span>
                 </button>
-              ) : (
-                <p className="text-[11.5px] text-[#4c3a7d] font-medium">
-                  {weather.isRouteSuspended
-                    ? `Gió cấp ${weather.windForceBeaufort} · Sóng ${weather.waveHeightMeters}m`
-                    : 'Tuyến hoạt động bình thường'}
-                </p>
-              )}
+              </div>
             </div>
           </div>
-        </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 tabular-nums">
+            {/* Card 1: Hồ sơ cần xử lý */}
+            <button
+              type="button"
+              onClick={() => setListFilterTab('ACTIONABLE')}
+              className="text-left bg-gradient-to-br from-[#eaf3ff] to-[#ddeaff] hover:from-[#e3efff] hover:to-[#d5e6ff] p-4 sm:p-5 rounded-2xl border border-[#c7dfff] border-b-[3.5px] border-b-[#1976f2] shadow-[0_6px_18px_-6px_rgba(13,98,232,0.14)] flex items-center gap-4 transition cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-full bg-[#b8d8ff] text-[#0c4a9c] flex items-center justify-center shrink-0 shadow-xs">
+                <FileCheck2 className="w-6 h-6" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-[13px] font-extrabold text-[#0c2d5c] leading-snug">
+                  Hồ sơ cần xử lý
+                </p>
+                <p className="text-[30px] leading-none font-black text-[#0d62e8]">
+                  {listSummary.actionableCount}
+                </p>
+                <p className="text-[11.5px] text-[#3a557c] font-medium truncate">
+                  Định mức SLA: {deptLimit} phút / hồ sơ
+                </p>
+              </div>
+            </button>
+
+            {/* Card 2: Ưu tiên gấp / Gần hết hạn */}
+            <button
+              type="button"
+              onClick={() => setListFilterTab('ACTIONABLE')}
+              className="text-left bg-gradient-to-br from-[#fff4e2] to-[#ffebd1] hover:from-[#ffefd6] hover:to-[#ffe4c2] p-4 sm:p-5 rounded-2xl border border-[#faddb5] border-b-[3.5px] border-b-[#f59e0b] shadow-[0_6px_18px_-6px_rgba(217,119,6,0.14)] flex items-center gap-4 transition cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-full bg-[#ffc436] text-[#c81e1e] flex items-center justify-center shrink-0 shadow-xs">
+                <AlertCircle className="w-6 h-6" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-[13px] font-extrabold text-[#c81e1e] leading-snug">
+                  Ưu tiên gấp / Gần hết hạn
+                </p>
+                <p className={`text-[30px] leading-none font-black ${listSummary.urgentCount > 0 ? 'text-[#dc2626]' : 'text-[#7c2d12]'}`}>
+                  {listSummary.urgentCount}
+                </p>
+                <p className="text-[11.5px] text-[#5e4630] font-medium truncate">
+                  Quá hạn, sắp quá hạn hoặc Office trả lại
+                </p>
+              </div>
+            </button>
+
+            {/* Card 3: Quy trình trình ký Office */}
+            <button
+              type="button"
+              onClick={() => setListFilterTab('ALL')}
+              className="text-left bg-gradient-to-br from-[#e0f8ee] to-[#d2f4e6] hover:from-[#d7f5e9] hover:to-[#c8f0e0] p-4 sm:p-5 rounded-2xl border border-[#b4e8d3] border-b-[3.5px] border-b-[#10b981] shadow-[0_6px_18px_-6px_rgba(16,185,129,0.14)] flex items-center gap-4 transition cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-full bg-[#6ee7b7] text-[#065f46] flex items-center justify-center shrink-0 shadow-xs">
+                <Building2 className="w-6 h-6" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-[13px] font-extrabold text-[#065f46] leading-snug">
+                  Quy trình trình ký Office
+                </p>
+                <p className="text-[30px] leading-none font-black text-[#047857]">
+                  {listSummary.officeCount}
+                </p>
+                <p className="text-[11.5px] text-[#2b5e4c] font-medium truncate">
+                  Đã duyệt dự thảo - Đang trình - Trả lại
+                </p>
+              </div>
+            </button>
+
+            {/* Card 4: Thời tiết tuyến thời gian thực */}
+            <div className="bg-gradient-to-br from-[#f1ebff] to-[#e7ddff] p-4 sm:p-5 rounded-2xl border border-[#d6c6fa] border-b-[3.5px] border-b-[#8b5cf6] shadow-[0_6px_18px_-6px_rgba(124,58,237,0.14)] flex items-center gap-4">
+              <div className="w-12 h-12 rounded-full bg-[#d6c5ff] text-[#3b2577] flex items-center justify-center shrink-0 shadow-xs">
+                <CalendarDays className="w-6 h-6" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <p className="text-[13px] font-extrabold text-[#2e1e6b] leading-snug">
+                  Thời tiết tuyến thời gian thực
+                </p>
+                <p
+                  className={`text-[17px] leading-tight font-black ${
+                    weather.isRouteSuspended ? 'text-[#b91c1c]' : 'text-[#065f46]'
+                  }`}
+                >
+                  {weather.isRouteSuspended
+                    ? 'Đang tạm dừng toàn tuyến'
+                    : `Gió cấp ${weather.windForceBeaufort} · Sóng ${weather.waveHeightMeters}m`}
+                </p>
+                {isOfficerOrAdmin ? (
+                  <button
+                    type="button"
+                    onClick={handleToggleWeatherSuspension}
+                    disabled={!canEditDept}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-extrabold text-[11.5px] transition cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                      weather.isRouteSuspended
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                        : 'bg-[#ffd8dd] hover:bg-[#ffc3cb] text-[#b91c1c]'
+                    }`}
+                  >
+                    {weather.isRouteSuspended ? (
+                      <Sun className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{weather.isRouteSuspended ? 'Mở lại tuyến' : 'Tạm dừng toàn tuyến'}</span>
+                  </button>
+                ) : (
+                  <p className="text-[11.5px] text-[#4c3a7d] font-medium">
+                    {weather.isRouteSuspended
+                      ? `Gió cấp ${weather.windForceBeaufort} · Sóng ${weather.waveHeightMeters}m`
+                      : 'Tuyến hoạt động bình thường'}
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* THANH BỘ LỌC & TÌM KIẾM */}
         <div className="bg-white/95 px-4 py-3 rounded-2xl border border-[#dce8f7] shadow-[0_4px_16px_-6px_rgba(12,62,136,0.08)] flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -1323,40 +1455,21 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
     setActionErrorMsg(null);
     try {
       const saved = await fileStorageService.saveUploadedFile(file, `office_signed_${trip.tripNumber}`);
-      const inlineDataUrl = saved.previewUrl || '';
-      let finalUrl =
+      const inlineDataUrl = saved.optimizedDataUrl || saved.previewUrl || '';
+      if (inlineDataUrl) {
+        void cacheIssuedPermitLocally(trip.id, inlineDataUrl);
+      }
+      const stagedUrl =
         inlineDataUrl ||
         `/local-archive/${encodeURIComponent(trip.tripNumber)}/${encodeURIComponent(file.name)}`;
-      let finalPath = '';
-      try {
-        const uploaded = await dossierArchiveService.uploadBlobToDossier(
-          trip.tripNumber,
-          'lenh-cap-phep',
-          file,
-          {
-            fileName: file.name,
-            mimeType: file.type || 'application/pdf',
-            category: 'ISSUED_ORDER_PDF',
-            categoryName: 'Giấy phép rời cảng PDF đã ký số trên Office',
-            note: `Chuyên viên ${currentUser.fullName} tải lên từ Office`,
-            uploadedByName: currentUser.fullName,
-            overwriteSameName: true,
-          }
-        );
-        finalUrl = uploaded.downloadUrl;
-        finalPath = uploaded.relativePath;
-      } catch {
-        // Giữ URL cục bộ nếu server archive không hoạt động; sẽ đồng bộ tiếp qua Firestore khi phát hành
-      }
+
       setPendingPermitFile(file);
       setPermitPdfName(file.name);
-      setPermitPdfUrl(finalUrl);
+      setPermitPdfUrl(stagedUrl);
       setPermitPdfDataUrl(inlineDataUrl);
-      setPermitServerPath(finalPath);
+      setPermitServerPath('');
       setActionSuccessMsg(
-        finalPath
-          ? `Đã tải tệp Giấy phép ký số "${file.name}" lên Server (${finalPath}). Nhấn "Phát hành Giấy phép lên ứng dụng" để khóa thông tin và đồng bộ cho các tài khoản liên quan.`
-          : `Đã chọn tệp Giấy phép đã ký số: "${file.name}". Nhấn "Phát hành Giấy phép lên ứng dụng" để hoàn tất và đồng bộ cho các tài khoản liên quan.`
+        `Đã chọn bản Giấy phép chính thức "${file.name}". Hệ thống sẽ tự động lưu lên Server khi nhấn "Phát hành Giấy phép lên ứng dụng".`
       );
     } catch (err: any) {
       setActionErrorMsg(err?.message || 'Không thể đọc tệp Giấy phép đã chọn.');
@@ -1381,15 +1494,12 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
       const defaultPdfFileName =
         permitPdfName || `Giay_Phep_${permitOrderNumber.replace(/[\/\\\s]+/g, '_')}.pdf`;
 
-      // Đảm bảo tệp ký số đã chọn được tải lên máy chủ trước khi chốt & khóa hồ sơ phát hành
+      // Tự động lưu bản Giấy phép chính thức đã tải lên vào Server khi nhấn nút Phát hành Giấy phép lên ứng dụng
       let resolvedPdfUrl = permitPdfUrl;
       let resolvedPdfName = defaultPdfFileName;
       let resolvedServerPath = permitServerPath;
 
-      if (
-        pendingPermitFile &&
-        (!resolvedServerPath || !resolvedPdfUrl.startsWith('/api/dossiers/'))
-      ) {
+      if (pendingPermitFile) {
         try {
           const uploaded = await dossierArchiveService.uploadBlobToDossier(
             trip.tripNumber,
@@ -1399,8 +1509,8 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
               fileName: pendingPermitFile.name,
               mimeType: pendingPermitFile.type || 'application/pdf',
               category: 'ISSUED_ORDER_PDF',
-              categoryName: 'Giấy phép rời cảng PDF đã ký số trên Office',
-              note: `Chuyên viên ${currentUser.fullName} tải lên khi phát hành Giấy phép số ${permitOrderNumber}`,
+              categoryName: 'Giấy phép rời cảng chính thức đã ký số trên Office',
+              note: `Chuyên viên ${currentUser.fullName} phát hành Giấy phép số ${permitOrderNumber}`,
               uploadedByName: currentUser.fullName,
               overwriteSameName: true,
             }
@@ -1408,8 +1518,10 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
           resolvedPdfUrl = uploaded.downloadUrl;
           resolvedPdfName = uploaded.originalFileName || pendingPermitFile.name;
           resolvedServerPath = uploaded.relativePath;
+          setPermitPdfUrl(resolvedPdfUrl);
+          setPermitServerPath(resolvedServerPath);
         } catch {
-          // Tiếp tục phát hành kèm đồng bộ dự phòng qua Firestore
+          // Tiếp tục phát hành kèm lưu dự phòng qua archiveApprovedOrIssuedTrip & Firestore
         }
       }
 
@@ -1459,12 +1571,13 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
         }
       }
 
-      // Đồng bộ bản phát hành bất biến lên Firestore `/issued_permits/{tripId}` để tất cả nhóm tài khoản liên quan đều xem được
+      // Đồng bộ bản phát hành bất biến lên Firestore `/issued_permits/{tripId}` & bộ đệm cục bộ để tất cả nhóm tài khoản liên quan đều xem được
+      const permitBlobForSync = pendingPermitFile || archiveRes.permitPdfBlob || null;
       const fsSyncRes = await publishIssuedPermitToFirestore(finalIssuedTrip, {
-        file: pendingPermitFile,
+        file: permitBlobForSync,
         fileDataUrl: permitPdfDataUrl || (resolvedPdfUrl.startsWith('data:') ? resolvedPdfUrl : null),
         fileName: finalIssuedTrip.issuedPdfName || resolvedPdfName,
-        mimeType: pendingPermitFile?.type || 'application/pdf',
+        mimeType: pendingPermitFile?.type || archiveRes.permitPdfBlob?.type || 'application/pdf',
         serverUrl: finalIssuedTrip.issuedPdfUrl,
         serverPath: finalIssuedTrip.issuedPdfServerPath,
         publishedByName: currentUser.fullName,
