@@ -512,14 +512,17 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     existingTrip?.transitCargoDescription || ''
   );
   const lifeJacketsManuallyEditedRef = useRef<boolean>(
-    Boolean(existingTrip && existingTrip.actualLifeJacketsReported !== undefined)
+    isCaptain ? false : Boolean(existingTrip && existingTrip.actualLifeJacketsReported !== undefined)
   );
   const [actualLifeJackets, setActualLifeJackets] = useState<number>(() => {
+    const initVessel = vessels.find((v) => v.id === selectedVesselId) || vessels[0];
+    if (isCaptain) {
+      return (Number(initVessel?.maxPassengers) || 0) + 3;
+    }
     if (existingTrip?.actualLifeJacketsReported !== undefined) {
       return existingTrip.actualLifeJacketsReported;
     }
-    const initVessel = vessels.find((v) => v.id === selectedVesselId) || vessels[0];
-    return (initVessel?.maxPassengers || 0) + (crewMembers.length || initVessel?.minCrew || 0);
+    return (Number(initVessel?.maxPassengers) || 0) + (crewMembers.length || initVessel?.minCrew || 0);
   });
 
   // ==========================================
@@ -1367,11 +1370,17 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
         setDraftForward(selectedVessel.draftForward || 0.6);
         setDraftAft(selectedVessel.draftAft || 0.9);
       }
-      if (!existingTrip) {
+      if (isCaptain) {
+        lifeJacketsManuallyEditedRef.current = false;
+        setActualLifeJackets((Number(selectedVessel.maxPassengers) || 0) + 3);
+      } else if (!existingTrip) {
         lifeJacketsManuallyEditedRef.current = false;
         setActualLifeJackets(
-          (selectedVessel.maxPassengers || 0) + (crewMembers.length || selectedVessel.minCrew || 0)
+          (Number(selectedVessel.maxPassengers) || 0) +
+            (crewMembers.length || selectedVessel.minCrew || 0)
         );
+      }
+      if (!existingTrip) {
         const vesselCaptain = crewCatalog.find(
           (c) => c.position === 'CAPTAIN' && c.assignedVesselId === selectedVessel.id
         );
@@ -1402,15 +1411,22 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
     }
   }, [selectedVesselId]);
 
-  // Mặc định số áo phao có sẵn trên tàu = sức chở người (maxPassengers) + số thuyền viên
+  // Mặc định số áo phao có sẵn trên tàu: tài khoản chủ tàu luôn đồng bộ đúng bằng sức chở (maxPassengers) + 3 thuyền viên; nhóm khác = sức chở + số thuyền viên
   useEffect(() => {
-    if (!existingTrip && selectedVessel && !lifeJacketsManuallyEditedRef.current) {
+    if (!selectedVessel || lifeJacketsManuallyEditedRef.current) return;
+    if (isCaptain) {
+      setActualLifeJackets((Number(selectedVessel.maxPassengers) || 0) + 3);
+      return;
+    }
+    if (!existingTrip) {
       const nextDefault =
-        (selectedVessel.maxPassengers || 0) + (crewMembers.length || selectedVessel.minCrew || 0);
+        (Number(selectedVessel.maxPassengers) || 0) +
+        (crewMembers.length || selectedVessel.minCrew || 0);
       setActualLifeJackets(nextDefault);
     }
   }, [
     existingTrip,
+    isCaptain,
     selectedVessel?.id,
     selectedVessel?.maxPassengers,
     selectedVessel?.minCrew,
@@ -3512,6 +3528,10 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       setCargoTons(prev.cargoTons);
       setCargoDescription(prev.cargoDescription || '');
       setTripSeqOfDay((prev.tripSeqOfDay || 1) + 1);
+      if (isCaptain && selectedVessel) {
+        lifeJacketsManuallyEditedRef.current = false;
+        setActualLifeJackets((Number(selectedVessel.maxPassengers) || 0) + 3);
+      }
 
       const targetTripNumber = getActiveDraftTripNumber();
       let copiedCount = 0;
@@ -6215,9 +6235,18 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                 } font-black border border-emerald-400 rounded-xl bg-white tabular-nums`}
               />
               <p className="text-[10.5px] text-emerald-900 font-semibold leading-snug tabular-nums">
-                Mặc định: {selectedVessel?.maxPassengers || 0} sức chở + {crewMembers.length || selectedVessel?.minCrew || 0} thuyền viên ={' '}
-                <strong>{(selectedVessel?.maxPassengers || 0) + (crewMembers.length || selectedVessel?.minCrew || 0)} cái</strong>
-                {isCaptain && ` • Tối thiểu chuyến này: ${passengers.length + crewMembers.length} cái`}
+                {isCaptain ? (
+                  <>
+                    Mặc định: {Number(selectedVessel?.maxPassengers) || 0} sức chở + 3 thuyền viên ={' '}
+                    <strong>{(Number(selectedVessel?.maxPassengers) || 0) + 3} cái</strong>
+                    {` • Tối thiểu chuyến này: ${passengers.length + crewMembers.length} cái`}
+                  </>
+                ) : (
+                  <>
+                    Mặc định: {Number(selectedVessel?.maxPassengers) || 0} sức chở + {crewMembers.length || selectedVessel?.minCrew || 0} thuyền viên ={' '}
+                    <strong>{(Number(selectedVessel?.maxPassengers) || 0) + (crewMembers.length || selectedVessel?.minCrew || 0)} cái</strong>
+                  </>
+                )}
               </p>
             </div>
           </div>
