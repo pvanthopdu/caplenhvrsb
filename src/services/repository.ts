@@ -1108,6 +1108,14 @@ class Repository {
     const normalizedDeptIncomingPageSize = Number.isFinite(rawDeptIncomingPageSize)
       ? Math.min(100, Math.max(1, Math.floor(rawDeptIncomingPageSize)))
       : 10;
+    const rawBpDailyTripsPageSize = Number(
+      saved.bpDailyTripsPageSize ??
+        DEFAULT_ADMIN_OPERATIONAL_CONFIG.bpDailyTripsPageSize ??
+        5
+    );
+    const normalizedBpDailyTripsPageSize = Number.isFinite(rawBpDailyTripsPageSize)
+      ? Math.min(100, Math.max(1, Math.floor(rawBpDailyTripsPageSize)))
+      : 5;
     const permitSignerName =
       typeof saved.permitSignerName === 'string' && saved.permitSignerName.trim()
         ? saved.permitSignerName.trim()
@@ -1195,6 +1203,7 @@ class Repository {
       captainTripListPageSize: normalizedCaptainTripListPageSize,
       portInspectionPageSize: normalizedPortInspectionPageSize,
       deptIncomingPageSize: normalizedDeptIncomingPageSize,
+      bpDailyTripsPageSize: normalizedBpDailyTripsPageSize,
       bqlChecklistConfig:
         saved.bqlChecklistConfig && saved.bqlChecklistConfig.length > 0
           ? saved.bqlChecklistConfig
@@ -1457,6 +1466,10 @@ class Repository {
     return this.getAdminConfig().deptIncomingPageSize || 10;
   }
 
+  public getBpDailyTripsPageSize(): number {
+    return this.getAdminConfig().bpDailyTripsPageSize || 5;
+  }
+
   public saveAdminConfig(config: AdminOperationalConfig, actor?: UserAccount): void {
     const normalizedPageSize = Math.min(
       200,
@@ -1473,6 +1486,10 @@ class Repository {
     const normalizedDeptIncomingPageSize = Math.min(
       100,
       Math.max(1, Math.floor(Number(config.deptIncomingPageSize) || 10))
+    );
+    const normalizedBpDailyTripsPageSize = Math.min(
+      100,
+      Math.max(1, Math.floor(Number(config.bpDailyTripsPageSize) || 5))
     );
     const permitSignerName = (config.permitSignerName || '').trim() || DEFAULT_ORDER_SIGNER_NAME;
     const permitSignerAuthority =
@@ -1523,6 +1540,7 @@ class Repository {
       captainTripListPageSize: normalizedCaptainTripListPageSize,
       portInspectionPageSize: normalizedPortInspectionPageSize,
       deptIncomingPageSize: normalizedDeptIncomingPageSize,
+      bpDailyTripsPageSize: normalizedBpDailyTripsPageSize,
     };
     this.setItem(STORAGE_KEYS.ADMIN_CONFIG, payload);
     if (actor) {
@@ -1533,7 +1551,7 @@ class Repository {
         userRole: actor.role,
         action: 'CẬP_NHẬT_CẤU_HÌNH_VẬN_HÀNH',
         targetType: 'SYSTEM',
-        details: `Cập nhật cấu hình QR thanh toán, người ký phát hành Giấy phép (${permitSignerName} - ${signerRoleSummary}, địa danh: ${permitSignLocation}), email liên hệ quản trị (${adminContactEmail}), mẫu thông báo/giấy phép, checklist 8 nhóm BQL, định mức (${payload.bqlProcessingSlaMinutes}/${payload.deptProcessingSlaMinutes}/${payload.officeUploadSlaMinutes}p) và phân trang (${normalizedPageSize} bản ghi/trang, Chủ tàu: ${normalizedCaptainTripListPageSize}, BQL Cảng: ${normalizedPortInspectionPageSize}, Hồ sơ đến Sở: ${normalizedDeptIncomingPageSize} hồ sơ/trang).`,
+        details: `Cập nhật cấu hình QR thanh toán, người ký phát hành Giấy phép (${permitSignerName} - ${signerRoleSummary}, địa danh: ${permitSignLocation}), email liên hệ quản trị (${adminContactEmail}), mẫu thông báo/giấy phép, checklist 8 nhóm BQL, định mức (${payload.bqlProcessingSlaMinutes}/${payload.deptProcessingSlaMinutes}/${payload.officeUploadSlaMinutes}p) và phân trang (${normalizedPageSize} bản ghi/trang, Chủ tàu: ${normalizedCaptainTripListPageSize}, BQL Cảng: ${normalizedPortInspectionPageSize}, Hồ sơ đến Sở: ${normalizedDeptIncomingPageSize}, Đồn Biên phòng: ${normalizedBpDailyTripsPageSize} hồ sơ/trang).`,
       });
     }
     this.emitUserMutation();

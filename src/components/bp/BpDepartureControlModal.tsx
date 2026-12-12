@@ -18,7 +18,6 @@ import {
   ShieldCheck,
   Trash2,
   UserPlus,
-  Users,
   X,
   XCircle,
 } from 'lucide-react';
@@ -212,7 +211,9 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const loggedAccessRef = useRef<string | null>(null);
-  const anomalySectionRef = useRef<HTMLDivElement | null>(null);
+  const permitSectionRef = useRef<HTMLElement | null>(null);
+  const peopleSectionRef = useRef<HTMLElement | null>(null);
+  const anomalySectionRef = useRef<HTMLElement | null>(null);
   const checklistRef = useRef<BpPersonCheckItem[]>([]);
 
   useEffect(() => {
@@ -697,15 +698,16 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/75 p-0 sm:p-4 backdrop-blur-xs">
-      <div className="w-full sm:max-w-4xl rounded-t-2xl sm:rounded-2xl bg-white shadow-2xl border border-slate-200 max-h-[95vh] flex flex-col overflow-hidden">
-        {/* Header */}
-        <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 bg-[#07244d] text-white shrink-0">
-          <div className="min-w-0">
-            <p className="text-[11px] uppercase tracking-wider text-sky-300 font-bold">
-              Cán bộ trực Biên phòng · Kiểm soát xuất bến (3 nội dung bắt buộc)
-            </p>
-            <h3 className="text-sm sm:text-base font-extrabold truncate">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/75 p-0 sm:p-3 backdrop-blur-xs">
+      <div className="w-full sm:max-w-5xl rounded-t-2xl sm:rounded-2xl bg-white shadow-2xl border border-slate-200 max-h-[92dvh] sm:max-h-[90vh] flex flex-col overflow-hidden">
+        {/* Header gọn gàng */}
+        <div className="flex items-center justify-between gap-2 px-3.5 sm:px-4 py-2.5 bg-[#07244d] text-white shrink-0">
+          <div className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span className="text-[10px] sm:text-[11px] uppercase tracking-wider text-sky-300 font-bold whitespace-nowrap">
+              Cán bộ trực Biên phòng · Kiểm soát xuất bến
+            </span>
+            <span className="text-sky-400/60 hidden sm:inline" aria-hidden="true">|</span>
+            <h3 className="text-xs sm:text-sm font-extrabold truncate">
               {trip.vesselName} ({trip.vesselRegNumber}) · {trip.departurePortName} → {trip.arrivalPortName}
             </h3>
           </div>
@@ -715,109 +717,127 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
               void stopCamera();
               onClose();
             }}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/10 cursor-pointer shrink-0"
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:bg-white/10 cursor-pointer shrink-0 transition"
             aria-label="Đóng"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4.5 h-4.5" />
           </button>
         </div>
 
-        {/* 3-Content Readiness Bar */}
-        <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50 text-[11px] sm:text-xs shrink-0 divide-x divide-slate-200">
-          <div className="px-3 py-2 flex items-center gap-2">
-            {permitCheckPassed ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            ) : permitCheckFailed ? (
-              <XCircle className="w-4 h-4 text-red-600 shrink-0" />
-            ) : (
-              <QrCode className="w-4 h-4 text-slate-400 shrink-0" />
-            )}
-            <div className="min-w-0">
-              <p className="font-bold text-slate-900 truncate">1. Giấy phép</p>
-              <p
-                className={`truncate font-medium ${
+        {/* Thanh tổng quan 3 bước (1) - (2) - (3) với màu nền phân tách rõ ràng */}
+        <div className="px-3 sm:px-3.5 py-2.5 border-b border-slate-200 bg-slate-100/95 flex flex-wrap items-stretch gap-2.5 text-[11px] sm:text-xs shrink-0">
+          <button
+            type="button"
+            onClick={() => permitSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            className={`flex-1 basis-[175px] min-w-[155px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer transition-all duration-150 hover:-translate-y-0.5 active:translate-y-0 ${
+              permitCheckPassed
+                ? 'bg-gradient-to-r from-emerald-700 to-teal-700 border-emerald-800 text-white shadow-[0_8px_18px_-4px_rgba(4,120,87,0.52),0_3px_8px_-2px_rgba(4,120,87,0.32)] hover:shadow-[0_10px_22px_-4px_rgba(4,120,87,0.62)]'
+                : permitCheckFailed
+                ? 'bg-gradient-to-r from-red-600 to-rose-700 border-red-800 text-white shadow-[0_8px_18px_-4px_rgba(220,38,38,0.52),0_3px_8px_-2px_rgba(220,38,38,0.32)] hover:shadow-[0_10px_22px_-4px_rgba(220,38,38,0.62)]'
+                : 'bg-gradient-to-r from-[#0f3b7a] to-[#1d5bbf] border-[#0b2f63] text-white shadow-[0_8px_18px_-4px_rgba(15,59,122,0.48),0_3px_8px_-2px_rgba(29,91,191,0.32)] hover:shadow-[0_10px_22px_-4px_rgba(15,59,122,0.6)]'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`w-5.5 h-5.5 rounded-full text-[11px] font-black font-mono flex items-center justify-center shrink-0 bg-white shadow-sm ${
                   permitCheckPassed
-                    ? 'text-emerald-700'
+                    ? 'text-emerald-800'
                     : permitCheckFailed
                     ? 'text-red-700'
-                    : 'text-slate-500'
+                    : 'text-[#0f3b7a]'
                 }`}
               >
-                {permitCheckPassed
-                  ? 'Hợp lệ · Còn 24h'
-                  : permitCheckFailed
-                  ? 'Không hợp lệ'
-                  : 'Chưa quét QR'}
-              </p>
+                1
+              </span>
+              <span className="font-extrabold text-white truncate">Giấy phép</span>
             </div>
-          </div>
+            <span className="px-2 py-0.5 rounded-md bg-white/18 border border-white/25 text-white font-bold truncate shrink-0">
+              {permitCheckPassed
+                ? '✓ Hợp lệ'
+                : permitCheckFailed
+                ? '✕ Không hợp lệ'
+                : 'Chưa quét QR'}
+            </span>
+          </button>
 
-          <div className="px-3 py-2 flex items-center gap-2">
-            {hasUnlistedOrCrewSwap ? (
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-            ) : peopleCheckPassed ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            ) : (
-              <Users className="w-4 h-4 text-slate-400 shrink-0" />
-            )}
-            <div className="min-w-0">
-              <p className="font-bold text-slate-900 truncate">2. Người trên tàu</p>
-              <p
-                className={`truncate font-medium font-mono tabular-nums ${
+          <button
+            type="button"
+            onClick={() => peopleSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            className={`flex-1 basis-[175px] min-w-[155px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer transition-all duration-150 hover:-translate-y-0.5 active:translate-y-0 ${
+              hasUnlistedOrCrewSwap
+                ? 'bg-gradient-to-r from-amber-600 to-orange-600 border-amber-700 text-white shadow-[0_8px_18px_-4px_rgba(217,119,6,0.52),0_3px_8px_-2px_rgba(217,119,6,0.32)] hover:shadow-[0_10px_22px_-4px_rgba(217,119,6,0.62)]'
+                : peopleCheckPassed
+                ? 'bg-gradient-to-r from-emerald-700 to-teal-700 border-emerald-800 text-white shadow-[0_8px_18px_-4px_rgba(4,120,87,0.52),0_3px_8px_-2px_rgba(4,120,87,0.32)] hover:shadow-[0_10px_22px_-4px_rgba(4,120,87,0.62)]'
+                : 'bg-gradient-to-r from-indigo-700 to-violet-700 border-indigo-800 text-white shadow-[0_8px_18px_-4px_rgba(67,56,202,0.48),0_3px_8px_-2px_rgba(109,40,217,0.32)] hover:shadow-[0_10px_22px_-4px_rgba(67,56,202,0.6)]'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`w-5.5 h-5.5 rounded-full text-[11px] font-black font-mono flex items-center justify-center shrink-0 bg-white shadow-sm ${
                   hasUnlistedOrCrewSwap
                     ? 'text-amber-700'
                     : peopleCheckPassed
-                    ? 'text-emerald-700'
-                    : 'text-slate-500'
+                    ? 'text-emerald-800'
+                    : 'text-indigo-800'
                 }`}
               >
-                {hasUnlistedOrCrewSwap
-                  ? 'Cần trả Chủ tàu'
-                  : peopleCheckPassed
-                  ? `Thực tế ${totalOnboard}/${totalListed}`
-                  : 'Chưa điểm danh'}
-              </p>
+                2
+              </span>
+              <span className="font-extrabold text-white truncate">Người trên tàu</span>
             </div>
-          </div>
+            <span className="px-2 py-0.5 rounded-md bg-white/18 border border-white/25 text-white font-bold font-mono tabular-nums truncate shrink-0">
+              {hasUnlistedOrCrewSwap
+                ? 'Trả Chủ tàu'
+                : peopleCheckPassed
+                ? `✓ ${totalOnboard}/${totalListed}`
+                : 'Chưa điểm danh'}
+            </span>
+          </button>
 
-          <div className="px-3 py-2 flex items-center gap-2">
-            {hasAnomaly ? (
-              <ShieldAlert className="w-4 h-4 text-red-600 shrink-0" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            )}
-            <div className="min-w-0">
-              <p className="font-bold text-slate-900 truncate">3. Bất thường</p>
-              <p
-                className={`truncate font-medium ${
-                  hasAnomaly ? 'text-red-700' : 'text-emerald-700'
+          <button
+            type="button"
+            onClick={() => anomalySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            className={`flex-1 basis-[175px] min-w-[155px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer transition-all duration-150 hover:-translate-y-0.5 active:translate-y-0 ${
+              hasAnomaly
+                ? 'bg-gradient-to-r from-red-600 to-rose-700 border-red-800 text-white shadow-[0_8px_18px_-4px_rgba(220,38,38,0.52),0_3px_8px_-2px_rgba(220,38,38,0.32)] hover:shadow-[0_10px_22px_-4px_rgba(220,38,38,0.62)]'
+                : 'bg-gradient-to-r from-slate-700 to-slate-800 border-slate-900 text-white shadow-[0_8px_18px_-4px_rgba(30,41,59,0.48),0_3px_8px_-2px_rgba(15,23,42,0.32)] hover:shadow-[0_10px_22px_-4px_rgba(30,41,59,0.6)]'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`w-5.5 h-5.5 rounded-full text-[11px] font-black font-mono flex items-center justify-center shrink-0 bg-white shadow-sm ${
+                  hasAnomaly ? 'text-red-700' : 'text-slate-800'
                 }`}
               >
-                {hasAnomaly ? 'Phát hiện — Tạm giữ' : 'Không phát hiện'}
-              </p>
+                3
+              </span>
+              <span className="font-extrabold text-white truncate">Bất thường</span>
             </div>
-          </div>
+            <span className="px-2 py-0.5 rounded-md bg-white/18 border border-white/25 text-white font-bold truncate shrink-0">
+              {hasAnomaly ? 'Phát hiện' : '✓ Không'}
+            </span>
+          </button>
         </div>
 
-        {/* Scrollable Content */}
-        <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4 text-xs sm:text-sm">
+        {/* Nội dung chính — Có thanh trượt dọc rõ ràng khi vượt quá chiều cao modal */}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bp-modal-scroll bg-slate-50/80 p-2.5 sm:p-3.5 space-y-2.5 text-xs">
           {!shiftValidation.allowed && (
-            <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-900 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-700" />
+            <div className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-900 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-700" />
               <span>{shiftValidation.reason}</span>
             </div>
           )}
 
           {error && (
-            <div className="rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-red-900 flex items-start gap-2">
-              <XCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
+            <div className="rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-900 flex items-center gap-2">
+              <XCircle className="w-4 h-4 shrink-0 text-red-700" />
               <span>{error}</span>
             </div>
           )}
 
-          {/* Shared Camera QR Viewport (only shown when camera is active) */}
+          {/* Camera QR Viewport (chỉ hiển thị khi bật camera) */}
           {activeCameraMode !== 'NONE' && (
-            <div className="rounded-xl border border-sky-300 bg-slate-900 p-3 space-y-2">
+            <div className="rounded-xl border border-sky-300 bg-slate-900 p-2.5 space-y-2">
               <div className="flex items-center justify-between text-white text-xs">
                 <span className="font-bold flex items-center gap-1.5">
                   <Camera className="w-4 h-4 text-sky-400" />
@@ -836,90 +856,191 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
               </div>
               <div
                 id={readerDomId}
-                className="w-full max-w-sm mx-auto rounded-lg overflow-hidden bg-black min-h-[220px]"
+                className="w-full max-w-sm mx-auto rounded-lg overflow-hidden bg-black min-h-[200px]"
               />
             </div>
           )}
 
           {cameraError && (
-            <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-950">
+            <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-950">
               {cameraError}
             </div>
           )}
 
           {/* ============================================================== */}
-          {/* NỘI DUNG 1: GIẤY PHÉP (QUÉT MÃ QR)                             */}
+          {/* MỤC (1): GIẤY PHÉP RỜI CẢNG (QUÉT MÃ QR XÁC THỰC)              */}
           {/* ============================================================== */}
-          <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-bold text-slate-900">
-                <span className="w-5 h-5 rounded bg-[#07244d] text-white text-[11px] font-mono flex items-center justify-center shrink-0">
+          <section
+            ref={permitSectionRef}
+            className={`rounded-xl border shadow-xs overflow-hidden transition-colors ${
+              permitCheckPassed
+                ? 'border-emerald-300 bg-white'
+                : permitCheckFailed
+                ? 'border-red-300 bg-red-50/20'
+                : 'border-blue-200 bg-white'
+            }`}
+          >
+            <div
+              className={`px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 ${
+                permitCheckPassed
+                  ? 'bg-emerald-100/75 border-emerald-200'
+                  : permitCheckFailed
+                  ? 'bg-red-100/80 border-red-200'
+                  : 'bg-blue-100/70 border-blue-200'
+              }`}
+            >
+              <div className="flex items-center gap-2 font-extrabold text-[#07244d] min-w-0">
+                <span
+                  className={`w-5 h-5 rounded-md text-white text-[11px] font-mono flex items-center justify-center shrink-0 ${
+                    permitCheckPassed
+                      ? 'bg-emerald-600'
+                      : permitCheckFailed
+                      ? 'bg-red-600'
+                      : 'bg-blue-700'
+                  }`}
+                >
                   1
                 </span>
-                <span>Giấy phép rời cảng — Quét mã QR xác thực</span>
+                <span className="truncate">Giấy phép rời cảng — Quét mã QR xác thực</span>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => setShowPermitModal(true)}
-                  className="min-h-[34px] px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  className="min-h-[28px] px-2.5 py-0.5 rounded-lg bg-[#0d62e8] hover:bg-[#0950bf] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shadow-xs transition whitespace-nowrap"
                 >
-                  <Eye className="w-3.5 h-3.5" />
+                  <Eye className="w-3.5 h-3.5 shrink-0" />
                   <span>Xem giấy phép</span>
                 </button>
                 {permitQrResult ? (
                   <span
-                    className={`px-2.5 py-1 rounded text-xs font-bold border ${
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold border whitespace-nowrap ${
                       permitQrResult.isFullyValid
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                        : 'bg-red-50 text-red-800 border-red-300'
+                        ? 'bg-emerald-100/80 text-emerald-800 border-emerald-300'
+                        : 'bg-red-100 text-red-800 border-red-300'
                     }`}
                   >
                     {permitQrResult.isFullyValid ? '✓ Hợp lệ' : `✕ ${permitQrResult.label}`}
                   </span>
                 ) : (
-                  <span className="text-xs font-semibold text-slate-500">Chờ quét mã QR</span>
+                  <span className="text-[11px] font-semibold text-slate-500">Chờ quét QR</span>
                 )}
               </div>
             </div>
 
-            <div className="p-3.5 space-y-3">
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  value={permitCodeInput}
-                  onChange={(e) => setPermitCodeInput(e.target.value)}
-                  placeholder="Nhập hoặc quét mã QR Giấy phép (VD: 0123/2026/LS-AB)..."
-                  className="flex-1 min-h-[44px] px-3 rounded-lg border border-slate-300 text-xs sm:text-sm font-mono focus:border-sky-600 focus:outline-none"
-                />
-                <div className="flex flex-wrap sm:flex-nowrap gap-2 shrink-0">
+            <div className="p-2.5 flex flex-col gap-2">
+              <div className="flex flex-wrap lg:flex-nowrap items-center gap-2">
+                {/* Ô nhập mã & nút quét QR */}
+                <div className="flex items-center gap-1.5 flex-1 basis-[280px] min-w-[230px]">
+                  <input
+                    type="text"
+                    value={permitCodeInput}
+                    onChange={(e) => setPermitCodeInput(e.target.value)}
+                    placeholder="Nhập / quét mã QR Giấy phép..."
+                    className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-lg border border-slate-300 text-xs font-mono focus:border-[#0d62e8] focus:ring-2 focus:ring-[#0d62e8]/15 focus:outline-none"
+                  />
                   <button
                     type="button"
                     onClick={() => void startCamera('PERMIT_QR')}
-                    className={`min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer border ${
+                    className={`min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer border whitespace-nowrap shrink-0 transition ${
                       activeCameraMode === 'PERMIT_QR'
                         ? 'bg-slate-900 text-white border-slate-900'
                         : 'bg-sky-50 text-sky-900 border-sky-300 hover:bg-sky-100'
                     }`}
                   >
-                    <Camera className="w-4 h-4" />
-                    <span>{activeCameraMode === 'PERMIT_QR' ? 'Đang quét' : 'Quét QR GP'}</span>
+                    <Camera className="w-3.5 h-3.5 shrink-0" />
+                    <span>{activeCameraMode === 'PERMIT_QR' ? 'Đang quét' : 'Quét QR'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => verifyPermitQrCode(permitCodeInput)}
-                    className="min-h-[44px] px-3.5 py-2 rounded-lg bg-[#07244d] hover:bg-slate-900 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[#07244d] hover:bg-slate-900 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition"
                   >
-                    <QrCode className="w-4 h-4" />
-                    <span>Kiểm tra mã</span>
+                    <QrCode className="w-3.5 h-3.5 shrink-0" />
+                    <span>Kiểm tra</span>
                   </button>
                 </div>
+
+                {/* 3 tiêu chí đối chiếu Giấy phép nằm gọn cùng 1 hàng trên màn hình rộng */}
+                {permitQrResult && (
+                  <div className="flex flex-wrap items-stretch gap-1.5 flex-[1.25_1_360px] min-w-0">
+                    <div
+                      className={`flex-1 basis-[115px] min-w-[110px] rounded-lg border px-2 py-1 flex items-center gap-1.5 ${
+                        permitQrResult.hasPermit
+                          ? 'bg-emerald-50/70 border-emerald-200'
+                          : 'bg-red-50 border-red-300'
+                      }`}
+                    >
+                      {permitQrResult.hasPermit ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      ) : (
+                        <XCircle className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                      )}
+                      <div className="min-w-0 leading-tight">
+                        <p className={`text-[10px] font-extrabold truncate ${permitQrResult.hasPermit ? 'text-emerald-900' : 'text-red-900'}`}>
+                          Có Giấy phép
+                        </p>
+                        <p className="font-mono text-[10px] text-slate-700 truncate" title={permitQrResult.scannedCode}>
+                          {permitQrResult.hasPermit ? permitQrResult.scannedCode : 'Không có / thu hồi'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div
+                      className={`flex-1 basis-[125px] min-w-[115px] rounded-lg border px-2 py-1 flex items-center gap-1.5 ${
+                        permitQrResult.matchesVessel
+                          ? 'bg-emerald-50/70 border-emerald-200'
+                          : 'bg-red-50 border-red-300'
+                      }`}
+                    >
+                      {permitQrResult.matchesVessel ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      ) : (
+                        <XCircle className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                      )}
+                      <div className="min-w-0 leading-tight">
+                        <p className={`text-[10px] font-extrabold truncate ${permitQrResult.matchesVessel ? 'text-emerald-900' : 'text-red-900'}`}>
+                          Đúng tàu ({trip.vesselRegNumber})
+                        </p>
+                        <p className="text-[10px] text-slate-700 truncate">
+                          {permitQrResult.matchesVessel
+                            ? `${trip.vesselName} · Khớp`
+                            : permitQrResult.scannedVesselInfo
+                            ? `QR: ${permitQrResult.scannedVesselInfo}`
+                            : 'Sai phương tiện'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div
+                      className={`flex-1 basis-[105px] min-w-[100px] rounded-lg border px-2 py-1 flex items-center gap-1.5 ${
+                        permitQrResult.within24h
+                          ? 'bg-emerald-50/70 border-emerald-200'
+                          : 'bg-red-50 border-red-300'
+                      }`}
+                    >
+                      {permitQrResult.within24h ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      ) : (
+                        <XCircle className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                      )}
+                      <div className="min-w-0 leading-tight">
+                        <p className={`text-[10px] font-extrabold truncate ${permitQrResult.within24h ? 'text-emerald-900' : 'text-red-900'}`}>
+                          Hiệu lực 24h
+                        </p>
+                        <p className="font-mono tabular-nums text-[10px] text-slate-700 truncate">
+                          {permitQrResult.remainingText}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {trip.orderNumber && !permitQrResult && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-[11px]">
                   <span className="text-slate-600">
-                    Số GP của hồ sơ: <strong className="font-mono text-slate-900">{trip.orderNumber}</strong> · Hạn 24h:{' '}
+                    Số GP: <strong className="font-mono text-slate-900">{trip.orderNumber}</strong> · Hạn 24h:{' '}
                     <strong className="font-mono tabular-nums text-slate-900">
                       {formatDateTime(trip.orderValidUntil)}
                     </strong>
@@ -927,184 +1048,175 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
                   <button
                     type="button"
                     onClick={() => verifyPermitQrCode(trip.orderNumber || trip.tripNumber)}
-                    className="min-h-[34px] px-3 py-1 rounded-md bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer"
+                    className="min-h-[28px] px-2.5 py-0.5 rounded-md bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer"
                   >
-                    Xác thực nhanh GP chuyến này
+                    Xác thực nhanh GP
                   </button>
                 </div>
               )}
 
-              {/* 3-Point Verification Breakdown */}
-              {permitQrResult && (
-                <div className="space-y-2.5">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-                    <div
-                      className={`rounded-lg border p-2.5 ${
-                        permitQrResult.hasPermit
-                          ? 'bg-emerald-50/70 border-emerald-200'
-                          : 'bg-red-50 border-red-300'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 font-bold">
-                        {permitQrResult.hasPermit ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                        ) : (
-                          <XCircle className="w-4 h-4 text-red-700 shrink-0" />
-                        )}
-                        <span className={permitQrResult.hasPermit ? 'text-emerald-900' : 'text-red-900'}>
-                          Có Giấy phép
-                        </span>
-                      </div>
-                      <p className="font-mono text-[11px] text-slate-700 mt-1 truncate">
-                        {permitQrResult.hasPermit ? permitQrResult.scannedCode : 'Không có / đã thu hồi'}
-                      </p>
-                    </div>
-
-                    <div
-                      className={`rounded-lg border p-2.5 ${
-                        permitQrResult.matchesVessel
-                          ? 'bg-emerald-50/70 border-emerald-200'
-                          : 'bg-red-50 border-red-300'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 font-bold">
-                        {permitQrResult.matchesVessel ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                        ) : (
-                          <XCircle className="w-4 h-4 text-red-700 shrink-0" />
-                        )}
-                        <span className={permitQrResult.matchesVessel ? 'text-emerald-900' : 'text-red-900'}>
-                          Đúng tàu ({trip.vesselRegNumber})
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-700 mt-1 truncate">
-                        {permitQrResult.matchesVessel
-                          ? `${trip.vesselName} · Khớp chính xác`
-                          : permitQrResult.scannedVesselInfo
-                          ? `QR thuộc: ${permitQrResult.scannedVesselInfo}`
-                          : 'Không khớp phương tiện'}
-                      </p>
-                    </div>
-
-                    <div
-                      className={`rounded-lg border p-2.5 ${
-                        permitQrResult.within24h
-                          ? 'bg-emerald-50/70 border-emerald-200'
-                          : 'bg-red-50 border-red-300'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 font-bold">
-                        {permitQrResult.within24h ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                        ) : (
-                          <XCircle className="w-4 h-4 text-red-700 shrink-0" />
-                        )}
-                        <span className={permitQrResult.within24h ? 'text-emerald-900' : 'text-red-900'}>
-                          Hiệu lực 24 giờ
-                        </span>
-                      </div>
-                      <p className="font-mono tabular-nums text-[11px] text-slate-700 mt-1">
-                        {permitQrResult.remainingText}
-                      </p>
-                    </div>
+              {permitQrResult && !permitQrResult.isFullyValid && (
+                <div className="rounded-lg border border-red-400 bg-red-50 px-2.5 py-2 text-[11px] text-red-950 flex items-start gap-2">
+                  <XCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                  <div className="leading-snug">
+                    <span className="font-extrabold">GIẤY PHÉP KHÔNG HỢP LỆ — KHÔNG CHO XUẤT BẾN: </span>
+                    <span>{permitQrResult.reasonDetail}</span>{' '}
+                    <span className="font-semibold text-red-800">
+                      (Chủ tàu phải làm lại thủ tục đề nghị cấp Giấy phép rời cảng.)
+                    </span>
                   </div>
-
-                  {!permitQrResult.isFullyValid && (
-                    <div className="rounded-lg border-2 border-red-400 bg-red-50 p-3 text-xs text-red-950 flex items-start gap-2">
-                      <XCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
-                      <div>
-                        <p className="font-extrabold">
-                          GIẤY PHÉP KHÔNG HỢP LỆ — KHÔNG CHO XUẤT BẾN
-                        </p>
-                        <p className="mt-0.5">{permitQrResult.reasonDetail}</p>
-                        <p className="mt-1 font-semibold text-red-800">
-                          Yêu cầu: Chủ tàu phải làm lại thủ tục đề nghị cấp Giấy phép rời cảng.
-                        </p>
-                      </div>
-                    </div>
-                  )}
                 </div>
               )}
             </div>
           </section>
 
           {/* ============================================================== */}
-          {/* NỘI DUNG 2: NGƯỜI TRÊN TÀU (ĐIỂM DANH / QUÉT CCCD)             */}
+          {/* MỤC (2): NGƯỜI TRÊN TÀU (ĐIỂM DANH / QUÉT CCCD)                */}
           {/* ============================================================== */}
-          <section className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-            <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-bold text-slate-900">
-                <span className="w-5 h-5 rounded bg-[#07244d] text-white text-[11px] font-mono flex items-center justify-center shrink-0">
-                  2
-                </span>
-                <span>Người trên tàu — Tích có mặt từng người hoặc quét căn cước</span>
+          <section
+            ref={peopleSectionRef}
+            className={`rounded-xl border shadow-xs overflow-hidden transition-colors ${
+              hasUnlistedOrCrewSwap
+                ? 'border-amber-300 bg-white'
+                : peopleCheckPassed
+                ? 'border-emerald-300 bg-white'
+                : 'border-indigo-200 bg-white'
+            }`}
+          >
+            {/* Header Mục 2 kèm chỉ số quân số trực tiếp & nút thao tác nhanh */}
+            <div
+              className={`px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 ${
+                hasUnlistedOrCrewSwap
+                  ? 'bg-amber-100/80 border-amber-200'
+                  : peopleCheckPassed
+                  ? 'bg-emerald-100/75 border-emerald-200'
+                  : 'bg-indigo-100/70 border-indigo-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+                <div className="flex items-center gap-2 font-extrabold text-[#07244d]">
+                  <span
+                    className={`w-5 h-5 rounded-md text-white text-[11px] font-mono flex items-center justify-center shrink-0 ${
+                      hasUnlistedOrCrewSwap
+                        ? 'bg-amber-600'
+                        : peopleCheckPassed
+                        ? 'bg-emerald-600'
+                        : 'bg-indigo-700'
+                    }`}
+                  >
+                    2
+                  </span>
+                  <span>Người trên tàu</span>
+                </div>
+
+                {/* Bộ đếm quân số gọn gàng ngay trên tiêu đề — Tiết kiệm toàn bộ 1 hàng thẻ KPI */}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums">
+                  <span className="text-slate-600">
+                    TV <strong className="text-slate-900">{onboardCrew}/{crewList.length}</strong>
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span className="text-slate-600">
+                    HK <strong className="text-slate-900">{onboardPax}/{paxList.length}</strong>
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span className="text-slate-600">
+                    Vắng <strong className={effectiveAbsentCount > 0 ? 'text-amber-700' : 'text-slate-900'}>{effectiveAbsentCount}</strong>
+                  </span>
+                  <span className="text-slate-300" aria-hidden="true">·</span>
+                  <span
+                    className={`font-extrabold ${
+                      hasUnlistedOrCrewSwap
+                        ? 'text-rose-700'
+                        : totalOnboard > 0
+                        ? 'text-emerald-700'
+                        : 'text-sky-700'
+                    }`}
+                  >
+                    Thực tế {totalOnboard}/{totalListed}
+                  </span>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
+
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={handleMarkAllOnboard}
-                  className="min-h-[36px] px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-bold cursor-pointer"
+                  className="min-h-[28px] px-2.5 py-0.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-[11px] font-bold cursor-pointer whitespace-nowrap transition"
                 >
                   Đủ tất cả ({totalListed})
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowUnlistedForm((v) => !v)}
-                  className="min-h-[36px] px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                  className="min-h-[28px] px-2.5 py-0.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition"
                 >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  <span>+ Người ngoài DS</span>
+                  <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                  <span>+ Ngoài DS</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setCrewChanged((v) => !v)}
-                  className={`min-h-[36px] px-2.5 py-1 rounded-lg border text-xs font-bold flex items-center gap-1 cursor-pointer ${
+                  className={`min-h-[28px] px-2.5 py-0.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition ${
                     crewChanged
                       ? 'bg-rose-600 text-white border-rose-700'
                       : 'bg-white text-slate-700 border-slate-300 hover:bg-rose-50 hover:text-rose-800'
                   }`}
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw className="w-3 h-3 shrink-0" />
                   <span>{crewChanged ? 'Đã báo đổi TV' : 'Đổi thuyền viên'}</span>
                 </button>
               </div>
             </div>
 
-            <div className="p-3.5 space-y-3">
-              {/* Quét QR CCCD / Nhập số CCCD */}
-              <form onSubmit={handleCccdFormSubmit} className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  value={cccdInput}
-                  onChange={(e) => setCccdInput(e.target.value)}
-                  placeholder="Quét QR căn cước hoặc nhập số CCCD / Họ tên để tích có mặt..."
-                  className="flex-1 min-h-[44px] px-3 rounded-lg border border-slate-300 text-xs sm:text-sm font-mono focus:border-sky-600 focus:outline-none"
-                />
-                <div className="flex gap-2 shrink-0">
+            <div className="p-2.5 flex flex-col gap-2">
+              {/* Hàng công cụ kép: Quét CCCD & Tìm nhanh trong danh sách nằm chung 1 hàng */}
+              <div className="flex flex-wrap items-center gap-2">
+                <form
+                  onSubmit={handleCccdFormSubmit}
+                  className="flex items-center gap-1.5 flex-[1.4_1_280px] min-w-[230px]"
+                >
+                  <input
+                    type="text"
+                    value={cccdInput}
+                    onChange={(e) => setCccdInput(e.target.value)}
+                    placeholder="Quét QR CCCD hoặc nhập số CCCD / Họ tên..."
+                    className="flex-1 min-w-0 min-h-[36px] px-2.5 rounded-lg border border-slate-300 text-xs font-mono focus:border-[#0d62e8] focus:ring-2 focus:ring-[#0d62e8]/15 focus:outline-none"
+                  />
                   <button
                     type="button"
                     onClick={() => void startCamera('CCCD_QR')}
-                    className={`min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer border ${
+                    className={`min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer border whitespace-nowrap shrink-0 transition ${
                       activeCameraMode === 'CCCD_QR'
                         ? 'bg-slate-900 text-white border-slate-900'
                         : 'bg-sky-50 text-sky-900 border-sky-300 hover:bg-sky-100'
                     }`}
                   >
-                    <Camera className="w-4 h-4" />
+                    <Camera className="w-3.5 h-3.5 shrink-0" />
                     <span>Quét CCCD</span>
                   </button>
                   <button
                     type="submit"
-                    className="min-h-[44px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                    className="min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 transition"
                   >
                     Đối chiếu
                   </button>
+                </form>
+
+                <div className="relative flex items-center flex-[1_1_200px] min-w-[180px]">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={paxSearch}
+                    onChange={(e) => setPaxSearch(e.target.value)}
+                    placeholder="Lọc nhanh tên, CCCD, chức danh..."
+                    className="w-full min-h-[36px] pl-8 pr-2.5 rounded-lg border border-slate-300 bg-[#fafdff] focus:bg-white text-xs focus:border-[#0d62e8] focus:ring-2 focus:ring-[#0d62e8]/15 focus:outline-none"
+                  />
                 </div>
-              </form>
+              </div>
 
               {scanFeedback && (
                 <div
-                  className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium leading-snug ${
                     scanFeedback.type === 'ok'
                       ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
                       : 'border-amber-300 bg-amber-50 text-amber-950'
@@ -1116,9 +1228,9 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
 
               {/* Ghi chú Đổi thuyền viên */}
               {crewChanged && (
-                <div className="rounded-lg border border-rose-300 bg-rose-50 p-3 space-y-2 text-xs">
+                <div className="rounded-lg border border-rose-300 bg-rose-50 p-2.5 flex flex-col gap-1.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="font-extrabold text-rose-900">
+                    <p className="font-extrabold text-rose-900 text-[11px]">
                       Ghi nhận ĐỔI THUYỀN VIÊN so với danh sách đã cấp phép
                     </p>
                     <button
@@ -1127,7 +1239,7 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
                         setCrewChanged(false);
                         setCrewChangeNote('');
                       }}
-                      className="text-rose-700 hover:underline font-semibold cursor-pointer"
+                      className="text-rose-700 hover:underline font-semibold cursor-pointer text-[11px]"
                     >
                       Bỏ đánh dấu
                     </button>
@@ -1136,262 +1248,215 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
                     type="text"
                     value={crewChangeNote}
                     onChange={(e) => setCrewChangeNote(e.target.value)}
-                    placeholder="Ghi rõ chức danh / tên thuyền viên thay đổi (VD: Đổi Máy trưởng Nguyễn Văn A bằng Trần Văn B)..."
-                    className="w-full min-h-[40px] px-2.5 rounded-lg border border-rose-300 bg-white text-slate-900"
+                    placeholder="Ghi rõ chức danh / tên thuyền viên thay đổi..."
+                    className="w-full min-h-[36px] px-2.5 rounded-lg border border-rose-300 bg-white text-xs text-slate-900"
                   />
                 </div>
               )}
 
               {/* Form thêm người ngoài danh sách */}
               {showUnlistedForm && (
-                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 space-y-2.5 text-xs">
-                  <p className="font-bold text-amber-950">
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 flex flex-col gap-2 text-xs">
+                  <p className="font-bold text-amber-950 text-[11px]">
                     Ghi nhận người ngoài danh sách đã cấp phép
                   </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="flex flex-wrap gap-1.5">
                     <input
                       type="text"
                       value={newUnlistedName}
                       onChange={(e) => setNewUnlistedName(e.target.value)}
                       placeholder="Họ và tên (*)"
-                      className="min-h-[40px] px-2.5 rounded border border-amber-300 bg-white"
+                      className="flex-1 basis-[170px] min-w-[150px] min-h-[36px] px-2.5 rounded border border-amber-300 bg-white"
                     />
                     <input
                       type="text"
                       value={newUnlistedId}
                       onChange={(e) => setNewUnlistedId(e.target.value)}
                       placeholder="Số CCCD / Hộ chiếu (*)"
-                      className="min-h-[40px] px-2.5 rounded border border-amber-300 bg-white font-mono"
+                      className="flex-1 basis-[160px] min-w-[145px] min-h-[36px] px-2.5 rounded border border-amber-300 bg-white font-mono"
                     />
                     <input
                       type="number"
                       value={newUnlistedYear}
                       onChange={(e) => setNewUnlistedYear(e.target.value)}
                       placeholder="Năm sinh"
-                      className="min-h-[40px] px-2.5 rounded border border-amber-300 bg-white font-mono"
+                      className="flex-[0.5_1_95px] min-w-[90px] min-h-[36px] px-2.5 rounded border border-amber-300 bg-white font-mono"
                     />
                     <select
                       value={newUnlistedType}
                       onChange={(e) => setNewUnlistedType(e.target.value as 'PASSENGER' | 'CREW')}
-                      className="min-h-[40px] px-2.5 rounded border border-amber-300 bg-white"
+                      className="flex-[1.1_1_175px] min-w-[165px] min-h-[36px] px-2.5 rounded border border-amber-300 bg-white"
                     >
                       <option value="PASSENGER">Hành khách ngoài danh sách</option>
                       <option value="CREW">Thuyền viên đổi / ngoài danh sách</option>
                     </select>
                   </div>
-                  <input
-                    type="text"
-                    value={newUnlistedNote}
-                    onChange={(e) => setNewUnlistedNote(e.target.value)}
-                    placeholder="Ghi chú tại bến..."
-                    className="w-full min-h-[40px] px-2.5 rounded border border-amber-300 bg-white"
-                  />
-                  <div className="flex justify-end gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={newUnlistedNote}
+                      onChange={(e) => setNewUnlistedNote(e.target.value)}
+                      placeholder="Ghi chú tại bến..."
+                      className="flex-1 min-w-[180px] min-h-[34px] px-2.5 rounded border border-amber-300 bg-white"
+                    />
                     <button
                       type="button"
                       onClick={() => setShowUnlistedForm(false)}
-                      className="min-h-[36px] px-3 rounded border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                      className="min-h-[34px] px-3 rounded border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
                     >
                       Hủy
                     </button>
                     <button
                       type="button"
                       onClick={handleAddUnlistedPerson}
-                      className="min-h-[36px] px-3 rounded bg-amber-700 hover:bg-amber-800 text-white font-bold cursor-pointer"
+                      className="min-h-[34px] px-3 rounded bg-amber-700 hover:bg-amber-800 text-white font-bold cursor-pointer"
                     >
-                      Thêm người ngoài DS
+                      Thêm
                     </button>
                   </div>
                 </div>
               )}
 
               {unlistedPeople.length > 0 && (
-                <div className="rounded-lg border border-rose-300 bg-rose-50 p-3 space-y-1.5 text-xs">
+                <div className="rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-2 flex flex-col gap-1 text-[11px]">
                   <p className="font-extrabold text-rose-900">
                     Phát hiện {unlistedPeople.length} người ngoài danh sách khai báo:
                   </p>
-                  {unlistedPeople.map((u, idx) => (
-                    <div
-                      key={idx}
-                      className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded border border-rose-200"
-                    >
-                      <span>
-                        <strong>{u.fullName}</strong> (<span className="font-mono">{u.idNumber}</span>) ·{' '}
-                        {u.personType === 'CREW' ? 'Thuyền viên' : 'Hành khách'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setUnlistedPeople((prev) => prev.filter((_, i) => i !== idx))}
-                        className="text-rose-700 hover:underline font-bold cursor-pointer"
+                  <div className="flex flex-wrap gap-1.5">
+                    {unlistedPeople.map((u, idx) => (
+                      <div
+                        key={idx}
+                        className="inline-flex items-center gap-2 bg-white px-2 py-1 rounded border border-rose-200"
                       >
-                        Xóa
-                      </button>
-                    </div>
-                  ))}
+                        <span>
+                          <strong>{u.fullName}</strong> (<span className="font-mono">{u.idNumber}</span>) ·{' '}
+                          {u.personType === 'CREW' ? 'TV' : 'HK'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setUnlistedPeople((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-rose-700 hover:underline font-bold cursor-pointer"
+                        >
+                          Xóa
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 
-              {/* Live Headcount Metrics */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
-                <div className="rounded-lg bg-slate-50 border border-slate-200 p-2">
-                  <p className="text-slate-500">Thuyền viên có mặt</p>
-                  <p className="font-bold font-mono tabular-nums text-slate-900 text-base">
-                    {onboardCrew}/{crewList.length}
-                  </p>
-                </div>
-                <div className="rounded-lg bg-slate-50 border border-slate-200 p-2">
-                  <p className="text-slate-500">Hành khách có mặt</p>
-                  <p className="font-bold font-mono tabular-nums text-slate-900 text-base">
-                    {onboardPax}/{paxList.length}
-                  </p>
-                </div>
-                <div className="rounded-lg bg-slate-50 border border-slate-200 p-2">
-                  <p className="text-slate-500">Vắng mặt</p>
-                  <p className="font-bold font-mono tabular-nums text-amber-800 text-base">
-                    {effectiveAbsentCount}
-                  </p>
-                </div>
-                <div
-                  className={`rounded-lg border p-2 ${
-                    hasUnlistedOrCrewSwap
-                      ? 'bg-rose-50 border-rose-300 text-rose-900'
-                      : totalOnboard > 0
-                      ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                      : 'bg-sky-50 border-sky-200 text-sky-900'
-                  }`}
-                >
-                  <p>Thực tế trên tàu</p>
-                  <p className="font-bold font-mono tabular-nums text-base">
-                    {totalOnboard}/{totalListed}
-                  </p>
-                </div>
-              </div>
-
-              {/* Outcome Guidance Callout for Step 2 */}
+              {/* Thông báo hướng xử lý ngắn gọn khi có phát sinh hoặc vắng mặt */}
               {hasUnlistedOrCrewSwap ? (
-                <div className="rounded-lg border border-amber-400 bg-amber-50 p-3 text-xs text-amber-950 space-y-1">
-                  <p className="font-extrabold flex items-center gap-1.5">
-                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-                    Có người ngoài danh sách hoặc đổi thuyền viên — Không cho xuất bến!
-                  </p>
-                  <p>
-                    Bấm <strong>“Trả Chủ tàu điều chỉnh”</strong> bên dưới. Quy trình xử lý lại:
-                    <strong> Chủ tàu điều chỉnh → Ban Quản lý cảng kiểm tra lại (sức chở, áo phao) → Sở cấp lại Giấy phép → Biên phòng kiểm soát lại.</strong>
-                  </p>
+                <div className="rounded-lg border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-950 leading-snug flex items-start gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Có người ngoài danh sách hoặc đổi thuyền viên — Không cho xuất bến!</strong> Bấm{' '}
+                    <strong>“Trả Chủ tàu điều chỉnh”</strong> (Chủ tàu → BQL Cảng → Sở cấp lại GP → Biên phòng kiểm soát lại).
+                  </span>
                 </div>
               ) : totalOnboard > 0 && effectiveAbsentCount > 0 ? (
-                <div className="rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-xs text-sky-950 flex items-start gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                <div className="rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-[11px] text-sky-950 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-sky-700 shrink-0" />
                   <span>
-                    Chỉ có <strong className="font-mono">{effectiveAbsentCount}</strong> người vắng mặt — Hệ thống ghi nhận số người thực tế{' '}
+                    Có <strong className="font-mono">{effectiveAbsentCount}</strong> người vắng — Ghi nhận thực tế{' '}
                     <strong className="font-mono">{totalOnboard}</strong> người ({onboardCrew} TV, {onboardPax} HK) và{' '}
                     <strong>vẫn cho xuất bến</strong>.
                   </span>
                 </div>
               ) : totalOnboard === 0 && totalListed > 0 ? (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-                  Tích <strong>Có mặt</strong> / <strong>Vắng mặt</strong> từng người, quét mã QR CCCD hoặc bấm{' '}
-                  <strong>Đủ tất cả</strong> để ghi nhận số người thực tế lên tàu (phục vụ tìm kiếm cứu nạn).
-                </div>
-              ) : totalListed > 0 ? (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950 flex items-start gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-                  <span>
-                    Mặc định <strong className="font-mono">{totalListed}/{totalListed}</strong> người trong danh sách đang{' '}
-                    <strong>Có mặt</strong>. Chỉ cần bấm <strong>Vắng mặt</strong> với người không lên tàu hoặc quét CCCD để đối chiếu bổ sung.
-                  </span>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600">
+                  Tích <strong>Có mặt</strong> / <strong>Vắng</strong> từng người, quét CCCD hoặc bấm <strong>Đủ tất cả</strong> để ghi nhận quân số thực tế.
                 </div>
               ) : null}
 
-              {/* Search & Checklist */}
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={paxSearch}
-                  onChange={(e) => setPaxSearch(e.target.value)}
-                  placeholder="Tìm nhanh theo họ tên, CCCD/chứng chỉ, chức danh..."
-                  className="w-full min-h-[40px] pl-9 pr-3 rounded-lg border border-slate-300 text-xs focus:border-sky-600 focus:outline-none"
-                />
-              </div>
-
-              <div className="max-h-64 overflow-y-auto divide-y divide-slate-200 rounded-lg border border-slate-200">
-                {filteredChecklist.map((item, idx) => (
-                  <div
-                    key={item.personId}
-                    className={`p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
-                      item.isOnboard
-                        ? 'bg-emerald-50/60'
-                        : item.absent
-                        ? 'bg-amber-50/60'
-                        : idx % 2 === 0
-                        ? 'bg-white'
-                        : 'bg-slate-50/50'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-mono text-slate-400 tabular-nums">{idx + 1}.</span>
-                        <span className="font-bold text-slate-900">{item.fullName}</span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                            item.personType === 'CREW'
-                              ? 'bg-indigo-100 text-indigo-800'
-                              : 'bg-slate-100 text-slate-700'
-                          }`}
-                        >
-                          {item.personType === 'CREW' ? item.positionTitle || 'Thuyền viên' : 'Hành khách'}
-                        </span>
-                        {item.scanMethod === 'QR_CCCD' && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                            QR CCCD
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] font-mono text-slate-600 mt-0.5">
-                        {item.personType === 'CREW' ? 'Chứng chỉ:' : 'CCCD/HC:'}{' '}
-                        <strong>{item.idNumber || '---'}</strong>
-                        {item.birthYear ? ` · Năm sinh: ${item.birthYear}` : ''}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => setItemState(item.personId, item.isOnboard ? 'RESET' : 'ONBOARD')}
-                        className={`min-h-[36px] px-2.5 py-1 rounded-lg font-bold border cursor-pointer ${
+              {/* Danh sách điểm danh Flexbox linh hoạt — Hiển thị đủ họ tên & CCCD/CC không bị che */}
+              <div className="max-h-[230px] sm:max-h-[260px] lg:max-h-[285px] overflow-y-auto bp-modal-scroll rounded-lg border border-slate-200 bg-slate-50/70 p-1.5">
+                {filteredChecklist.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {filteredChecklist.map((item, idx) => (
+                      <div
+                        key={item.personId}
+                        className={`flex-1 basis-full xl:basis-[calc(50%-0.375rem)] min-w-0 px-2.5 py-2 rounded-lg border flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 text-xs transition-colors ${
                           item.isOnboard
-                            ? 'bg-emerald-700 text-white border-emerald-700'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-emerald-50'
+                            ? 'bg-emerald-50/75 border-emerald-200'
+                            : item.absent
+                            ? 'bg-amber-50/75 border-amber-200'
+                            : 'bg-white border-slate-200'
                         }`}
                       >
-                        {item.isOnboard ? '✓ Có mặt' : 'Có mặt'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setItemState(item.personId, item.absent ? 'RESET' : 'ABSENT')}
-                        className={`min-h-[36px] px-2.5 py-1 rounded-lg font-bold border cursor-pointer ${
-                          item.absent
-                            ? 'bg-amber-600 text-white border-amber-600'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-50'
-                        }`}
-                      >
-                        Vắng mặt
-                      </button>
-                      {item.personType === 'CREW' && (
-                        <button
-                          type="button"
-                          onClick={() => handleFlagCrewSwap(item)}
-                          title="Đánh dấu thuyền viên này bị đổi người -> Trả Chủ tàu điều chỉnh"
-                          className="min-h-[36px] px-2 py-1 rounded-lg font-bold border border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100 cursor-pointer"
-                        >
-                          Đổi TV
-                        </button>
-                      )}
-                    </div>
+                        <div className="flex-1 basis-[210px] min-w-[180px]">
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug">
+                            <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                              {idx + 1}.
+                            </span>
+                            <span className="font-bold text-slate-900 break-words">
+                              {item.fullName}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 leading-none ${
+                                item.personType === 'CREW'
+                                  ? 'bg-indigo-100 text-indigo-800'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {item.personType === 'CREW' ? item.positionTitle || 'TV' : 'HK'}
+                            </span>
+                            {item.scanMethod === 'QR_CCCD' && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0 leading-none">
+                                QR
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-mono text-slate-600 leading-snug">
+                            <span>
+                              {item.personType === 'CREW' ? 'CC:' : 'CCCD:'}{' '}
+                              <strong className="text-slate-900 break-all">{item.idNumber || '---'}</strong>
+                            </span>
+                            {item.birthYear ? (
+                              <span className="text-slate-500">· {item.birthYear}</span>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-1 shrink-0 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => setItemState(item.personId, item.isOnboard ? 'RESET' : 'ONBOARD')}
+                            className={`min-h-[30px] px-2 py-0.5 rounded-md text-[11px] font-bold border cursor-pointer whitespace-nowrap transition ${
+                              item.isOnboard
+                                ? 'bg-emerald-700 text-white border-emerald-700'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-emerald-50'
+                            }`}
+                          >
+                            {item.isOnboard ? '✓ Có mặt' : 'Có mặt'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setItemState(item.personId, item.absent ? 'RESET' : 'ABSENT')}
+                            className={`min-h-[30px] px-2 py-0.5 rounded-md text-[11px] font-bold border cursor-pointer whitespace-nowrap transition ${
+                              item.absent
+                                ? 'bg-amber-600 text-white border-amber-600'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-50'
+                            }`}
+                          >
+                            Vắng
+                          </button>
+                          {item.personType === 'CREW' && (
+                            <button
+                              type="button"
+                              onClick={() => handleFlagCrewSwap(item)}
+                              title="Đánh dấu thuyền viên này bị đổi người -> Trả Chủ tàu điều chỉnh"
+                              className="min-h-[30px] px-1.5 py-0.5 rounded-md text-[11px] font-bold border border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100 cursor-pointer whitespace-nowrap transition"
+                            >
+                              Đổi TV
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                ))}
-                {filteredChecklist.length === 0 && (
-                  <p className="p-4 text-center text-xs text-slate-500">
+                ) : (
+                  <p className="py-4 text-center text-xs text-slate-500">
                     Không có dữ liệu người trong danh sách hoặc không khớp từ khóa.
                   </p>
                 )}
@@ -1400,44 +1465,71 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
           </section>
 
           {/* ============================================================== */}
-          {/* NỘI DUNG 3: BẤT THƯỜNG (TẠM GIỮ -> QR TỰ CHUYỂN TẠM ĐÌNH CHỈ) */}
+          {/* MỤC (3): BẤT THƯỜNG (TẠM GIỮ -> QR TỰ CHUYỂN TẠM ĐÌNH CHỈ)     */}
           {/* ============================================================== */}
           <section
             ref={anomalySectionRef}
-            className={`rounded-xl border overflow-hidden ${
-              hasAnomaly ? 'border-red-400 bg-red-50/40' : 'border-slate-200 bg-white'
+            className={`rounded-xl border shadow-xs overflow-hidden transition-colors ${
+              hasAnomaly ? 'border-red-400 bg-red-50/40' : 'border-teal-200 bg-white'
             }`}
           >
-            <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
-              <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-900">
-                <span className="w-5 h-5 rounded bg-[#07244d] text-white text-[11px] font-mono flex items-center justify-center shrink-0">
-                  3
+            <div
+              className={`px-2.5 sm:px-3 py-2 flex flex-col gap-1 ${
+                hasAnomaly
+                  ? 'bg-red-100/85 border-b border-red-200'
+                  : 'bg-teal-100/70'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <label className="flex items-center gap-2 cursor-pointer font-extrabold text-[#07244d] min-w-0 flex-1">
+                  <span
+                    className={`w-5 h-5 rounded-md text-white text-[11px] font-mono flex items-center justify-center shrink-0 ${
+                      hasAnomaly ? 'bg-red-600' : 'bg-teal-700'
+                    }`}
+                  >
+                    3
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={hasAnomaly}
+                    onChange={(e) => setHasAnomaly(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300 text-red-700 shrink-0 cursor-pointer"
+                  />
+                  <span className="flex items-center gap-1.5 min-w-0 leading-snug">
+                    <ShieldAlert className={`w-4 h-4 shrink-0 ${hasAnomaly ? 'text-red-700' : 'text-teal-700'}`} />
+                    <span className="truncate">Kiểm tra bất thường</span>
+                    <span className="hidden md:inline font-medium text-slate-600 truncate">
+                      (buôn lậu, hàng cấm, đối tượng truy nã, giấy tờ giả, vi phạm ANTT)
+                    </span>
+                  </span>
+                </label>
+
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold border whitespace-nowrap shrink-0 ${
+                    hasAnomaly
+                      ? 'bg-red-100 text-red-800 border-red-300'
+                      : 'bg-emerald-100/80 text-emerald-800 border-emerald-300'
+                  }`}
+                >
+                  {hasAnomaly ? 'Phát hiện' : '✓ Không phát hiện'}
                 </span>
-                <input
-                  type="checkbox"
-                  checked={hasAnomaly}
-                  onChange={(e) => setHasAnomaly(e.target.checked)}
-                  className="w-4 h-4 rounded border-slate-300 text-red-700"
-                />
-                <span className="flex items-center gap-1.5">
-                  <ShieldAlert className={`w-4 h-4 ${hasAnomaly ? 'text-red-700' : 'text-slate-500'}`} />
-                  Bất thường (nghi buôn lậu, hàng cấm, đối tượng truy nã, giấy tờ giả, vi phạm ANTT)
-                </span>
-              </label>
+              </div>
+
+              <p className="md:hidden pl-7 text-[11px] font-medium text-slate-600 leading-snug">
+                Buôn lậu, hàng cấm, đối tượng truy nã, giấy tờ giả, vi phạm ANTT
+              </p>
             </div>
 
-            {hasAnomaly ? (
-              <div className="p-3.5 space-y-3 text-xs">
-                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-950">
-                  Khi bấm <strong>Tạm giữ</strong>, Giấy phép tự động chuyển sang trạng thái{' '}
-                  <strong>“Tạm đình chỉ”</strong> khi quét mã QR để Biên phòng xử lý theo nghiệp vụ. Nếu không gỡ được, Chuyên viên Sở Xây dựng sẽ{' '}
-                  <strong>thu hồi Giấy phép</strong>.
+            {hasAnomaly && (
+              <div className="p-2.5 flex flex-col gap-2.5 text-xs">
+                <div className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-950 leading-snug">
+                  Khi bấm <strong>Tạm giữ</strong>, Giấy phép tự chuyển sang <strong>“Tạm đình chỉ”</strong> khi quét QR. Nếu không gỡ được, Chuyên viên Sở Xây dựng sẽ <strong>thu hồi Giấy phép</strong>.
                 </div>
 
-                {/* 5 loại bất thường chính */}
-                <div>
-                  <p className="font-semibold text-slate-700 mb-1.5">Chọn nhanh loại bất thường:</p>
-                  <div className="flex flex-wrap gap-1.5">
+                {/* 5 loại bất thường chính — Flex-box co giãn linh hoạt trên mobile */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="font-semibold text-slate-700 text-[11px]">Chọn nhanh loại bất thường:</span>
+                  <div className="flex flex-wrap items-stretch gap-1.5">
                     {CORE_ANOMALY_CHIPS.map((chip) => {
                       const active = anomalyCategory === chip.value;
                       return (
@@ -1445,9 +1537,9 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
                           key={chip.value}
                           type="button"
                           onClick={() => setAnomalyCategory(chip.value)}
-                          className={`min-h-[36px] px-3 py-1 rounded-lg border text-xs font-bold cursor-pointer ${
+                          className={`flex-auto sm:flex-none min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-bold text-center cursor-pointer transition ${
                             active
-                              ? 'bg-red-700 text-white border-red-700'
+                              ? 'bg-red-700 text-white border-red-700 shadow-xs'
                               : 'bg-white text-slate-700 border-slate-300 hover:bg-red-50 hover:text-red-800'
                           }`}
                         >
@@ -1458,15 +1550,15 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2">
+                  <div className="flex-1 min-w-0 sm:basis-[210px] flex flex-col gap-1">
+                    <label className="font-semibold text-slate-700 text-[11px]">
                       Nhóm lý do chi tiết
                     </label>
                     <select
                       value={anomalyCategory}
                       onChange={(e) => setAnomalyCategory(e.target.value as BpStopReasonCode)}
-                      className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 bg-white"
+                      className="w-full min-h-[36px] px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
                     >
                       {BP_STOP_REASON_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -1475,8 +1567,8 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
+                  <div className="flex-1 min-w-0 sm:basis-[200px] flex flex-col gap-1">
+                    <label className="font-semibold text-slate-700 text-[11px]">
                       Số biên bản hiện trường (nếu có)
                     </label>
                     <input
@@ -1484,21 +1576,21 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
                       value={soBienBanNgoai}
                       onChange={(e) => setSoBienBanNgoai(e.target.value)}
                       placeholder="VD: BB-BP-042/2026"
-                      className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 bg-white font-mono"
+                      className="w-full min-h-[36px] px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-xs"
                     />
                   </div>
                 </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
+                <div className="flex flex-col gap-1">
+                  <label className="font-semibold text-slate-700 text-[11px]">
                     Mô tả chi tiết bất thường (*)
                   </label>
                   <textarea
-                    rows={3}
+                    rows={2}
                     value={anomalyDescription}
                     onChange={(e) => setAnomalyDescription(e.target.value)}
                     placeholder="Ghi rõ hàng hóa nghi buôn lậu/hàng cấm, đối tượng truy nã, giấy tờ giả hoặc hành vi vi phạm ANTT..."
-                    className="w-full p-2.5 rounded-lg border border-slate-300 bg-white"
+                    className="w-full p-2 rounded-lg border border-slate-300 bg-white text-xs"
                   />
                 </div>
 
@@ -1506,21 +1598,21 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
                   {anomalyPhotos.map((src, idx) => (
                     <div
                       key={idx}
-                      className="relative w-16 h-16 rounded border border-slate-300 overflow-hidden"
+                      className="relative w-14 h-14 rounded border border-slate-300 overflow-hidden shrink-0"
                     >
                       <img src={src} alt={`Ảnh ${idx + 1}`} className="w-full h-full object-cover" />
                       <button
                         type="button"
                         onClick={() => setAnomalyPhotos((prev) => prev.filter((_, i) => i !== idx))}
-                        className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-slate-900/80 text-white flex items-center justify-center cursor-pointer"
+                        className="absolute top-0.5 right-0.5 w-4.5 h-4.5 rounded-full bg-slate-900/80 text-white flex items-center justify-center cursor-pointer"
                       >
                         <Trash2 className="w-3 h-3" />
                       </button>
                     </div>
                   ))}
                   {anomalyPhotos.length < 3 && (
-                    <label className="min-h-[40px] px-3 py-1.5 rounded-lg border border-dashed border-slate-400 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer flex items-center gap-1.5">
-                      <Camera className="w-4 h-4" />
+                    <label className="flex-1 sm:flex-none min-h-[36px] px-3 py-1.5 rounded-lg border border-dashed border-slate-400 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer flex items-center justify-center gap-1.5">
+                      <Camera className="w-3.5 h-3.5 shrink-0" />
                       <span>Đính kèm ảnh hiện trường (tối đa 3)</span>
                       <input
                         type="file"
@@ -1534,42 +1626,39 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
                   )}
                 </div>
               </div>
-            ) : (
-              <div className="px-3.5 py-2.5 text-xs text-slate-600">
-                Không phát hiện dấu hiệu bất thường. Tích vào ô trên nếu phát hiện nghi buôn lậu, hàng cấm, đối tượng truy nã, giấy tờ giả hoặc vi phạm ANTT để lập <strong>Tạm giữ</strong>.
-              </div>
             )}
           </section>
         </div>
 
-        {/* Footer Actions */}
-        <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              void stopCamera();
-              onClose();
-            }}
-            className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs sm:text-sm font-semibold text-slate-700 cursor-pointer"
-          >
-            Đóng
-          </button>
+        {/* Footer Actions — Luôn giữ 3 nút Đóng · Tạm giữ · Cho xuất bến trên cùng 1 dòng */}
+        <div className="px-2.5 sm:px-4 py-2 sm:py-2.5 border-t border-slate-200 bg-slate-50 flex flex-col gap-1.5 shrink-0">
+          {hasUnlistedOrCrewSwap && (
+            <button
+              type="button"
+              disabled={submitting || !shiftValidation.allowed}
+              onClick={() => executeDecision('TRA_CHU_TAU_R12')}
+              className="w-full sm:w-auto sm:self-end min-h-[36px] px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+            >
+              Trả Chủ tàu điều chỉnh
+            </button>
+          )}
 
-          <div className="flex flex-col sm:flex-row gap-2">
-            {hasUnlistedOrCrewSwap && (
-              <button
-                type="button"
-                disabled={submitting || !shiftValidation.allowed}
-                onClick={() => executeDecision('TRA_CHU_TAU_R12')}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold cursor-pointer"
-              >
-                Trả Chủ tàu điều chỉnh
-              </button>
-            )}
+          <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2 w-full">
+            <button
+              type="button"
+              onClick={() => {
+                void stopCamera();
+                onClose();
+              }}
+              className="min-h-[38px] px-2.5 sm:px-4 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Đóng
+            </button>
 
             <button
               type="button"
               disabled={submitting || !shiftValidation.allowed}
+              title="Tạm giữ — QR Giấy phép tự chuyển sang Tạm đình chỉ"
               onClick={() => {
                 if (!hasAnomaly) {
                   setHasAnomaly(true);
@@ -1586,10 +1675,10 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
                 }
                 executeDecision('TAM_GIU_BIEN_PHONG');
               }}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-red-700 hover:bg-red-800 disabled:opacity-50 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              className="sm:ml-auto flex-1 sm:flex-none min-w-0 min-h-[38px] px-2.5 sm:px-4 py-1.5 rounded-xl bg-red-700 hover:bg-red-800 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <ShieldAlert className="w-4 h-4" />
-              <span>Tạm giữ (QR → Tạm đình chỉ)</span>
+              <ShieldAlert className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span className="truncate">Tạm giữ</span>
             </button>
 
             <button
@@ -1601,14 +1690,10 @@ export const BpDepartureControlModal: React.FC<BpDepartureControlModalProps> = (
                   ? 'Cần đạt đủ cả 3 nội dung: 1. Quét QR Giấy phép hợp lệ · 2. Điểm danh người trên tàu (không người ngoài DS/đổi TV) · 3. Không có bất thường'
                   : 'Ghi nhận giờ xuất bến và số người thực tế phục vụ tìm kiếm cứu nạn'
               }
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+              className="flex-[1.35] sm:flex-none min-w-0 min-h-[38px] px-2.5 sm:px-4 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-extrabold flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer shadow-sm whitespace-nowrap"
             >
-              <ShieldCheck className="w-4 h-4" />
-              <span className="font-mono tabular-nums">
-                {submitting
-                  ? 'Đang xử lý...'
-                  : `CHO XUẤT BẾN${totalOnboard > 0 ? ` (${totalOnboard} người)` : ''}`}
-              </span>
+              <ShieldCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span className="truncate">{submitting ? 'Đang xử lý...' : 'Cho xuất bến'}</span>
             </button>
           </div>
         </div>

@@ -36,86 +36,133 @@ import { LoginPage } from './pages/LoginPage';
 import { UnassignedAccessPage } from './pages/UnassignedAccessPage';
 import { WeatherService } from './services/weatherService';
 
-// Tải lười (Code Splitting) cho các trang nghiệp vụ & công cụ nặng để giảm kích thước gói tải ban đầu
-const AiAssistantDrawer = lazy(() =>
+const CHUNK_RELOAD_STORAGE_KEY = 'vrsb_chunk_reload_ts';
+
+function isDynamicImportError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk|ChunkLoadError|error loading dynamically imported module/i.test(
+    msg
+  );
+}
+
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  importer: () => Promise<{ default: T }>
+): React.LazyExoticComponent<T> {
+  return lazy(async () => {
+    const retryDelays = [350, 900];
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      try {
+        return await importer();
+      } catch (err) {
+        lastError = err;
+        if (!isDynamicImportError(err)) {
+          throw err;
+        }
+        if (attempt < retryDelays.length) {
+          await new Promise((resolve) => window.setTimeout(resolve, retryDelays[attempt]));
+        }
+      }
+    }
+
+    // Nếu sau khi thử lại vẫn lỗi (ví dụ vừa cập nhật bản build mới làm đổi hash chunk), tự tải lại 1 lần an toàn
+    try {
+      const lastReloadTs = Number(window.sessionStorage.getItem(CHUNK_RELOAD_STORAGE_KEY) || '0');
+      const now = Date.now();
+      if (!lastReloadTs || now - lastReloadTs > 15_000) {
+        window.sessionStorage.setItem(CHUNK_RELOAD_STORAGE_KEY, String(now));
+        window.location.reload();
+        return new Promise<{ default: T }>(() => {});
+      }
+    } catch {
+      // ignore sessionStorage errors
+    }
+
+    throw lastError;
+  });
+}
+
+// Tải lười (Code Splitting) kèm tự động thử lại khi lỗi tải module động
+const AiAssistantDrawer = lazyWithRetry(() =>
   import('./components/AiAssistantDrawer').then((m) => ({ default: m.AiAssistantDrawer }))
 );
-const DashboardPage = lazy(() =>
+const DashboardPage = lazyWithRetry(() =>
   import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage }))
 );
-const CreateTripPage = lazy(() =>
+const CreateTripPage = lazyWithRetry(() =>
   import('./pages/CreateTripPage').then((m) => ({ default: m.CreateTripPage }))
 );
-const TripListPage = lazy(() =>
+const TripListPage = lazyWithRetry(() =>
   import('./pages/TripListPage').then((m) => ({ default: m.TripListPage }))
 );
-const TripDetailPage = lazy(() =>
+const TripDetailPage = lazyWithRetry(() =>
   import('./pages/TripDetailPage').then((m) => ({ default: m.TripDetailPage }))
 );
-const IncomingDossierPage = lazy(() =>
+const IncomingDossierPage = lazyWithRetry(() =>
   import('./pages/IncomingDossierPage').then((m) => ({ default: m.IncomingDossierPage }))
 );
-const PortInspectionPage = lazy(() =>
+const PortInspectionPage = lazyWithRetry(() =>
   import('./pages/PortInspectionPage').then((m) => ({ default: m.PortInspectionPage }))
 );
-const InternalWorkflowPage = lazy(() =>
+const InternalWorkflowPage = lazyWithRetry(() =>
   import('./pages/InternalWorkflowPage').then((m) => ({ default: m.InternalWorkflowPage }))
 );
-const OrderApprovalPage = lazy(() =>
+const OrderApprovalPage = lazyWithRetry(() =>
   import('./pages/OrderApprovalPage').then((m) => ({ default: m.OrderApprovalPage }))
 );
-const IssuedOrderViewPage = lazy(() =>
+const IssuedOrderViewPage = lazyWithRetry(() =>
   import('./pages/IssuedOrderViewPage').then((m) => ({ default: m.IssuedOrderViewPage }))
 );
-const PublicVerifyPage = lazy(() =>
+const PublicVerifyPage = lazyWithRetry(() =>
   import('./pages/PublicVerifyPage').then((m) => ({ default: m.PublicVerifyPage }))
 );
-const VesselCatalogPage = lazy(() =>
+const VesselCatalogPage = lazyWithRetry(() =>
   import('./pages/VesselCatalogPage').then((m) => ({ default: m.VesselCatalogPage }))
 );
-const CrewCatalogPage = lazy(() =>
+const CrewCatalogPage = lazyWithRetry(() =>
   import('./pages/CrewCatalogPage').then((m) => ({ default: m.CrewCatalogPage }))
 );
-const PortRouteCatalogPage = lazy(() =>
+const PortRouteCatalogPage = lazyWithRetry(() =>
   import('./pages/PortRouteCatalogPage').then((m) => ({ default: m.PortRouteCatalogPage }))
 );
-const DutySchedulePage = lazy(() =>
+const DutySchedulePage = lazyWithRetry(() =>
   import('./pages/DutySchedulePage').then((m) => ({ default: m.DutySchedulePage }))
 );
-const WeatherManagementPage = lazy(() =>
+const WeatherManagementPage = lazyWithRetry(() =>
   import('./pages/WeatherManagementPage').then((m) => ({ default: m.WeatherManagementPage }))
 );
-const ReportStatisticsPage = lazy(() =>
+const ReportStatisticsPage = lazyWithRetry(() =>
   import('./pages/ReportStatisticsPage').then((m) => ({ default: m.ReportStatisticsPage }))
 );
-const KpiReportPage = lazy(() =>
+const KpiReportPage = lazyWithRetry(() =>
   import('./pages/KpiReportPage').then((m) => ({ default: m.KpiReportPage }))
 );
-const SystemAdminPage = lazy(() =>
+const SystemAdminPage = lazyWithRetry(() =>
   import('./pages/SystemAdminPage').then((m) => ({ default: m.SystemAdminPage }))
 );
-const UserManagementPage = lazy(() =>
+const UserManagementPage = lazyWithRetry(() =>
   import('./pages/UserManagementPage').then((m) => ({ default: m.UserManagementPage }))
 );
-const TestScenariosPage = lazy(() =>
+const TestScenariosPage = lazyWithRetry(() =>
   import('./pages/TestScenariosPage').then((m) => ({ default: m.TestScenariosPage }))
 );
-const TechDocsPage = lazy(() =>
+const TechDocsPage = lazyWithRetry(() =>
   import('./pages/TechDocsPage').then((m) => ({ default: m.TechDocsPage }))
 );
-const HelpGuidePage = lazy(() =>
+const HelpGuidePage = lazyWithRetry(() =>
   import('./pages/HelpGuidePage').then((m) => ({ default: m.HelpGuidePage }))
 );
-const BpDailyTripsPage = lazy(() =>
+const BpDailyTripsPage = lazyWithRetry(() =>
   import('./pages/bp/BpDailyTripsPage').then((m) => ({ default: m.BpDailyTripsPage }))
 );
-const BpQrVerifyPage = lazy(() =>
+const BpQrVerifyPage = lazyWithRetry(() =>
   import('./pages/bp/BpQrVerifyPage').then((m) => ({ default: m.BpQrVerifyPage }))
 );
-const BpAtSeaMonitorPage = lazy(() =>
+const BpAtSeaMonitorPage = lazyWithRetry(() =>
   import('./pages/bp/BpAtSeaMonitorPage').then((m) => ({ default: m.BpAtSeaMonitorPage }))
 );
-const BpReportPage = lazy(() =>
+const BpReportPage = lazyWithRetry(() =>
   import('./pages/bp/BpReportPage').then((m) => ({ default: m.BpReportPage }))
 );
 

@@ -8,11 +8,9 @@ import {
   AlertTriangle,
   Anchor,
   Calendar,
-  Check,
   CheckCircle2,
   ChevronDown,
   Clock,
-  Eye,
   Filter,
   Lock,
   RefreshCw,
@@ -30,6 +28,7 @@ import {
   getStatusInfo,
 } from '../../utils/formatters';
 import { getUserAssignedPortId, normalizeStatus } from '../../utils/userPermissions';
+import { isBpVisibleTripStatus } from '../../utils/systemMetrics';
 import { BpHeroBanner } from '../../components/bp/BpHeroBanner';
 import { BpDossierReadOnlyModal } from '../../components/bp/BpDossierReadOnlyModal';
 import { BpLiftStopModal } from '../../components/bp/BpStopActionModals';
@@ -44,6 +43,7 @@ interface BpDailyTripsPageProps {
 type StatusGroupFilter =
   | 'ALL'
   | 'READY_CONTROL'
+  | 'CONTROLLED'
   | 'HELD'
   | 'AT_SEA'
   | 'FINISHED'
@@ -54,23 +54,23 @@ const CardWaveAccent: React.FC<{ color: string }> = ({ color }) => (
     viewBox="0 0 220 56"
     preserveAspectRatio="none"
     aria-hidden="true"
-    className="absolute right-0 bottom-0 w-[72%] h-12 pointer-events-none select-none"
+    className="absolute right-0 bottom-0 w-[64%] h-9 pointer-events-none select-none"
   >
     <path
       d="M0 44 C45 34, 85 52, 130 32 C168 15, 194 24, 220 12 L220 56 L0 56 Z"
       fill={color}
-      fillOpacity="0.22"
+      fillOpacity="0.18"
     />
     <path
       d="M28 56 C78 36, 120 48, 166 28 C190 18, 206 20, 220 14 L220 56 Z"
       fill={color}
-      fillOpacity="0.16"
+      fillOpacity="0.12"
     />
   </svg>
 );
 
 const HeldClockStopIcon: React.FC = () => (
-  <svg viewBox="0 0 36 36" className="w-8 h-8" fill="none" aria-hidden="true">
+  <svg viewBox="0 0 36 36" className="w-6 h-6" fill="none" aria-hidden="true">
     <circle cx="16.5" cy="17.5" r="11" fill="#b91c1c" />
     <path d="M16.5 11.5V17.5L20.5 19.8" stroke="#ffffff" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
     <circle cx="25.5" cy="24.5" r="6" fill="#fef2f2" stroke="#b91c1c" strokeWidth="2" />
@@ -79,7 +79,7 @@ const HeldClockStopIcon: React.FC = () => (
 );
 
 const ShieldStarIcon: React.FC = () => (
-  <svg viewBox="0 0 36 36" className="w-8 h-8" fill="none" aria-hidden="true">
+  <svg viewBox="0 0 36 36" className="w-6 h-6" fill="none" aria-hidden="true">
     <path
       d="M18 4.5L7.5 8.8V17.2C7.5 23.7 11.9 29.4 18 31.5C24.1 29.4 28.5 23.7 28.5 17.2V8.8L18 4.5Z"
       fill="#0b5ed7"
@@ -92,7 +92,7 @@ const ShieldStarIcon: React.FC = () => (
 );
 
 const CheckeredFlagIcon: React.FC = () => (
-  <svg viewBox="0 0 36 36" className="w-8 h-8" fill="none" aria-hidden="true">
+  <svg viewBox="0 0 36 36" className="w-6 h-6" fill="none" aria-hidden="true">
     <path d="M10.5 8V29" stroke="#5b21b6" strokeWidth="2.5" strokeLinecap="round" />
     <path
       d="M11.5 9.5C15.5 7.5 19.5 11.5 24 9.5C25.5 8.8 26.8 8.6 28 9V20.5C26.5 20.1 25.2 20.4 23.8 21C19.5 22.9 15.5 19 11.5 21V9.5Z"
@@ -127,15 +127,12 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
   } | null>(null);
 
   const bpConfig = useMemo(() => repository.getBpConfig(), [lastUpdated]);
+  const bpPageSize = useMemo(() => repository.getBpDailyTripsPageSize(), [lastUpdated]);
   const ports = useMemo(() => repository.getPorts(), []);
   const vessels = useMemo(() => repository.getVessels(), []);
   const weather = useMemo(() => repository.getWeather(), [lastUpdated]);
   const rulesConfig = useMemo(() => repository.getRulesConfig(), [lastUpdated]);
   const userAssignedPort = useMemo(() => getUserAssignedPortId(currentUser), [currentUser]);
-  const shiftCheck = useMemo(
-    () => repository.validateShiftAndPortForAction(currentUser),
-    [currentUser, lastUpdated]
-  );
 
   const reloadData = useCallback(() => {
     repository.sweepExpiredPermits();
@@ -176,20 +173,36 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
     return map;
   }, [bpStops]);
 
+  const isBpAccount = currentUser.role === 'BP_TRUC' || currentUser.role === 'BP_CHIHUY';
+
+  // Nhóm tài khoản cán bộ Biên phòng chỉ hiển thị hồ sơ chờ kiểm soát xuất bến & đã kiểm soát xuất bến
+  const visibleTrips = useMemo(() => {
+    if (!isBpAccount) return trips;
+    return trips.filter((t) => isBpVisibleTripStatus(t.status));
+  }, [trips, isBpAccount]);
+
   const filteredTrips = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return trips
+    return visibleTrips
       .filter((t) => {
         const st = normalizeStatus(t.status);
         if (portFilter !== 'ALL' && t.departurePortId !== portFilter && t.arrivalPortId !== portFilter) {
           return false;
         }
         if (statusFilter === 'READY_CONTROL' && st !== 'DA_CAP_PHEP') return false;
+        if (
+          statusFilter === 'CONTROLLED' &&
+          !['TAM_GIU_BIEN_PHONG', 'DA_XUAT_BEN', 'DA_CAP_BEN'].includes(st)
+        ) {
+          return false;
+        }
         if (statusFilter === 'HELD' && st !== 'TAM_GIU_BIEN_PHONG') return false;
         if (statusFilter === 'AT_SEA' && st !== 'DA_XUAT_BEN') return false;
         if (
           statusFilter === 'FINISHED' &&
-          !['DA_CAP_BEN', 'HET_HIEU_LUC', 'THU_HOI'].includes(st)
+          (isBpAccount
+            ? st !== 'DA_CAP_BEN'
+            : !['DA_CAP_BEN', 'HET_HIEU_LUC', 'THU_HOI'].includes(st))
         ) {
           return false;
         }
@@ -216,20 +229,21 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
         };
         return order(a.status) - order(b.status);
       });
-  }, [trips, portFilter, statusFilter, searchQuery]);
+  }, [visibleTrips, isBpAccount, portFilter, statusFilter, searchQuery]);
 
   const pagination = usePagination(
     filteredTrips,
-    `${portFilter}|${statusFilter}|${searchQuery.trim().toLowerCase()}`
+    `${currentUser.role}|${portFilter}|${statusFilter}|${searchQuery.trim().toLowerCase()}`,
+    bpPageSize
   );
 
   const metrics = useMemo(() => {
-    const readyControl = trips.filter((t) => normalizeStatus(t.status) === 'DA_CAP_PHEP').length;
-    const held = trips.filter((t) => normalizeStatus(t.status) === 'TAM_GIU_BIEN_PHONG').length;
-    const atSea = trips.filter((t) => normalizeStatus(t.status) === 'DA_XUAT_BEN').length;
-    const arrived = trips.filter((t) => normalizeStatus(t.status) === 'DA_CAP_BEN').length;
+    const readyControl = visibleTrips.filter((t) => normalizeStatus(t.status) === 'DA_CAP_PHEP').length;
+    const held = visibleTrips.filter((t) => normalizeStatus(t.status) === 'TAM_GIU_BIEN_PHONG').length;
+    const atSea = visibleTrips.filter((t) => normalizeStatus(t.status) === 'DA_XUAT_BEN').length;
+    const arrived = visibleTrips.filter((t) => normalizeStatus(t.status) === 'DA_CAP_BEN').length;
     return { readyControl, held, atSea, arrived };
-  }, [trips]);
+  }, [visibleTrips]);
 
   const handleConfirmArrival = (trip: TripRecord) => {
     const res = repository.confirmVesselArrival(trip.id, currentUser);
@@ -248,6 +262,15 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
     setStatusFilter((prev) => (prev === target ? 'ALL' : target));
   };
 
+  const hasActiveFilter =
+    searchQuery.trim().length > 0 || portFilter !== 'ALL' || statusFilter !== 'ALL';
+
+  const resetFilters = () => {
+    setSearchQuery('');
+    setPortFilter('ALL');
+    setStatusFilter('ALL');
+  };
+
   const renderTripAlerts = (trip: TripRecord) => {
     const activeStop = activeStopsMap.get(trip.id);
     const control = repository.getLatestKiemSoatForTrip(trip.id);
@@ -263,36 +286,42 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
     );
     const failedRules = evalRes.results.filter((r) => r.status !== 'PASSED');
 
+    if (!activeStop && control?.ketQua !== 'chenh_lech' && failedRules.length === 0) {
+      return null;
+    }
+
     return (
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] leading-snug">
         {activeStop && (
           <span className="inline-flex items-center gap-1 font-bold text-red-700">
-            <ShieldAlert className="w-3.5 h-3.5" />
-            Tạm giữ: {getBpStopReasonLabel(activeStop.maLyDo)}
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+            <span>Tạm giữ: {getBpStopReasonLabel(activeStop.maLyDo)}</span>
           </span>
         )}
         {control?.ketQua === 'chenh_lech' && (
-          <span className="inline-flex items-center gap-1 font-bold text-amber-700">
-            <AlertTriangle className="w-3.5 h-3.5" />
-            Chênh lệch ({control.soNguoiThucTe}/{control.soNguoiTheoDanhSach})
+          <span className="inline-flex items-center gap-1 font-bold text-amber-700 font-mono tabular-nums">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              Chênh lệch ({control.soNguoiThucTe}/{control.soNguoiTheoDanhSach})
+            </span>
           </span>
         )}
         {failedRules.slice(0, 2).map((r) => (
           <span
             key={r.ruleCode}
-            className={`inline-flex items-center gap-1 font-medium ${
+            className={`inline-flex items-center gap-1 font-semibold ${
               r.status === 'FAILED' ? 'text-red-700' : 'text-amber-700'
             }`}
           >
-            <AlertTriangle className="w-3 h-3" />
-            {r.ruleCode}
+            <AlertTriangle className="w-3 h-3 shrink-0" />
+            <span>{r.ruleCode}</span>
           </span>
         ))}
       </div>
     );
   };
 
-  const renderActionButtons = (trip: TripRecord) => {
+  const renderPrimaryAction = (trip: TripRecord, mode: 'mobile' | 'row') => {
     const st = normalizeStatus(trip.status);
     const activeStop = activeStopsMap.get(trip.id);
     const canControlDep =
@@ -303,61 +332,86 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
       (currentUser.role === 'ADMIN' || !userAssignedPort || trip.arrivalPortId === userAssignedPort);
     const canLift =
       st === 'TAM_GIU_BIEN_PHONG' &&
-      (activeStop ? repository.canUserLiftBpStop(currentUser, activeStop) : currentUser.role === 'BP_CHIHUY' || currentUser.role === 'ADMIN');
+      (activeStop
+        ? repository.canUserLiftBpStop(currentUser, activeStop)
+        : currentUser.role === 'BP_CHIHUY' || currentUser.role === 'ADMIN');
 
-    return (
-      <div className="flex flex-wrap gap-2">
+    const btnBase =
+      mode === 'mobile'
+        ? 'min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer shadow-xs transition whitespace-nowrap shrink-0'
+        : 'min-h-[32px] lg:min-h-[34px] px-2.5 lg:px-3 py-1 rounded-lg text-[11px] lg:text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs transition whitespace-nowrap shrink-0';
+
+    if (st === 'DA_CAP_PHEP') {
+      return (
         <button
           type="button"
-          onClick={() => setViewTrip(trip)}
-          className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#cfe0f7] bg-white hover:bg-[#f2f7ff] text-xs font-bold text-[#143a70] flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap"
+          disabled={!canControlDep}
+          onClick={() => setControlTrip(trip)}
+          title={
+            !canControlDep
+              ? 'Chỉ Biên phòng gắn với bến xuất phát mới được kiểm soát xuất bến'
+              : undefined
+          }
+          className={`${btnBase} bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white`}
         >
-          <Eye className="w-4 h-4 text-[#2e67b8]" />
-          <span>Xem hồ sơ</span>
+          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+          <span>Kiểm soát xuất bến</span>
         </button>
+      );
+    }
 
-        {st === 'DA_CAP_PHEP' && (
-          <button
-            type="button"
-            disabled={!canControlDep}
-            onClick={() => setControlTrip(trip)}
-            title={!canControlDep ? 'Chỉ Biên phòng gắn với bến xuất phát mới được kiểm soát xuất bến' : undefined}
-            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition whitespace-nowrap"
-          >
-            <ShieldCheck className="w-4 h-4" />
-            <span>Kiểm soát xuất bến</span>
-          </button>
-        )}
+    if (canConfirmArr) {
+      return (
+        <button
+          type="button"
+          onClick={() => handleConfirmArrival(trip)}
+          className={`${btnBase} bg-[#0d62e8] hover:bg-[#0950bf] text-white`}
+        >
+          <Anchor className="w-3.5 h-3.5 shrink-0" />
+          <span>Xác nhận cập bến</span>
+        </button>
+      );
+    }
 
-        {canConfirmArr && (
-          <button
-            type="button"
-            onClick={() => handleConfirmArrival(trip)}
-            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#0d62e8] hover:bg-[#0950bf] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition whitespace-nowrap"
-          >
-            <Anchor className="w-4 h-4" />
-            <span>Xác nhận cập bến</span>
-          </button>
-        )}
+    if (canLift) {
+      return (
+        <button
+          type="button"
+          onClick={() => setLiftModalState({ stop: activeStop || null, trip })}
+          className={`${btnBase} bg-emerald-700 hover:bg-emerald-800 text-white`}
+        >
+          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+          <span>Gỡ tạm giữ</span>
+        </button>
+      );
+    }
 
-        {canLift && (
-          <button
-            type="button"
-            onClick={() => setLiftModalState({ stop: activeStop || null, trip })}
-            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap"
-          >
-            <ShieldCheck className="w-4 h-4" />
-            <span>Gỡ tạm giữ</span>
-          </button>
-        )}
-      </div>
-    );
+    if (st === 'TAM_GIU_BIEN_PHONG') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-700 whitespace-nowrap">
+          <Lock className="w-3 h-3 shrink-0" />
+          <span>Chờ chỉ huy gỡ</span>
+        </span>
+      );
+    }
+
+    if (mode === 'row' && st === 'DA_CAP_BEN') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#4f6d96] whitespace-nowrap">
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+          <span>Hoàn tất</span>
+        </span>
+      );
+    }
+
+    return null;
   };
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col gap-2.5">
       {/* Banner đầu trang Đồn Biên phòng Lý Sơn */}
       <BpHeroBanner
+        compact
         kicker={bpConfig.unitDisplayName}
         title="Bảng chuyến trong ngày & Kiểm soát xuất bến"
         subtitleNode={
@@ -366,17 +420,17 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
               <Calendar className="w-3.5 h-3.5 text-[#3470c7] shrink-0" />
               <span>Tự động làm mới 30s</span>
             </span>
-            <span className="text-[#9ec0ec] hidden sm:inline" aria-hidden="true">|</span>
+            <span className="text-[#9ec0ec] hidden sm:inline" aria-hidden="true">·</span>
             <span className="inline-flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-[#3470c7] shrink-0" />
               <span>
-                Cập nhật lúc{' '}
+                Cập nhật{' '}
                 <strong className="font-mono tabular-nums text-[#0b2e66]">
                   {lastUpdated.toLocaleTimeString('vi-VN')}
                 </strong>
               </span>
             </span>
-            <span className="text-[#9ec0ec] hidden sm:inline" aria-hidden="true">|</span>
+            <span className="text-[#9ec0ec] hidden sm:inline" aria-hidden="true">·</span>
             <span className="inline-flex items-center gap-1.5">
               <RefreshCw className="w-3.5 h-3.5 text-[#3470c7] shrink-0" />
               <span>
@@ -396,121 +450,66 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
           <button
             type="button"
             onClick={reloadData}
-            className="min-h-[44px] px-5 py-2.5 rounded-xl bg-gradient-to-b from-[#1a7ff5] to-[#0a57c8] hover:from-[#2488ff] hover:to-[#084bb0] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-[0_8px_18px_-6px_rgba(10,87,200,0.6)] border border-white/35 cursor-pointer whitespace-nowrap transition active:scale-[0.98]"
+            className="min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-gradient-to-b from-[#1a7ff5] to-[#0a57c8] hover:from-[#2488ff] hover:to-[#084bb0] text-white text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 shadow-[0_6px_14px_-5px_rgba(10,87,200,0.55)] border border-white/40 cursor-pointer whitespace-nowrap shrink-0 transition active:scale-[0.98]"
           >
-            <RefreshCw className="w-4 h-4" />
+            <RefreshCw className="w-3.5 h-3.5 shrink-0" />
             <span>Làm mới</span>
           </button>
         }
       />
 
-      {/* Thanh trạng thái ca trực Biên phòng */}
-      {shiftCheck.allowed && shiftCheck.shift ? (
-        <div className="rounded-2xl border border-[#b4ecc9] bg-gradient-to-r from-[#e9fcf1] via-[#effdf5] to-[#def8ea] px-4 py-2.5 shadow-[0_4px_14px_-8px_rgba(15,157,72,0.22)] flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-6 h-6 rounded-full bg-[#0f9d48] text-white flex items-center justify-center shrink-0 shadow-xs">
-              <Check className="w-3.5 h-3.5 stroke-[3]" />
-            </span>
-            <span className="text-xs sm:text-sm text-[#0c3f24] truncate">
-              Đang trong ca trực:{' '}
-              <strong className="font-extrabold text-[#06321b]">
-                {shiftCheck.shift.shiftName}
-              </strong>
-              {currentUser.email ? (
-                <span className="text-[#195335]"> ({currentUser.email})</span>
-              ) : null}
-            </span>
-          </div>
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#c5f2d6] text-[#0c6b36] text-xs font-bold font-mono tabular-nums shrink-0">
-            <Clock className="w-3.5 h-3.5 text-[#0f9d48]" />
-            <span>
-              {shiftCheck.shift.startTime}–{shiftCheck.shift.endTime}
-            </span>
-          </span>
-        </div>
-      ) : shiftCheck.allowed ? (
-        <div className="rounded-2xl border border-[#b4ecc9] bg-gradient-to-r from-[#e9fcf1] via-[#effdf5] to-[#def8ea] px-4 py-2.5 shadow-[0_4px_14px_-8px_rgba(15,157,72,0.22)] flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-6 h-6 rounded-full bg-[#0f9d48] text-white flex items-center justify-center shrink-0 shadow-xs">
-              <Check className="w-3.5 h-3.5 stroke-[3]" />
-            </span>
-            <span className="text-xs sm:text-sm text-[#0c3f24] truncate">
-              Đang trong ca trực:{' '}
-              <strong className="font-extrabold text-[#06321b]">
-                Ca trực Biên phòng ({currentUser.fullName})
-              </strong>
-              {currentUser.email ? (
-                <span className="text-[#195335]"> ({currentUser.email})</span>
-              ) : null}
-            </span>
-          </div>
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#c5f2d6] text-[#0c6b36] text-xs font-bold font-mono tabular-nums shrink-0">
-            <Clock className="w-3.5 h-3.5 text-[#0f9d48]" />
-            <span>00:00–23:59</span>
-          </span>
-        </div>
-      ) : (
-        <div className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs sm:text-sm font-semibold text-amber-950 flex items-center gap-2.5">
-          <Lock className="w-4 h-4 text-amber-700 shrink-0" />
-          <span>{shiftCheck.reason}</span>
-        </div>
-      )}
-
       {actionBanner && (
         <div
-          className={`rounded-2xl border px-4 py-3 text-xs sm:text-sm font-semibold flex items-center justify-between gap-2 ${
+          className={`rounded-xl border px-3.5 py-2.5 text-xs sm:text-[13px] font-semibold flex items-center justify-between gap-2 ${
             actionBanner.type === 'ok'
               ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
               : 'border-red-300 bg-red-50 text-red-900'
           }`}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             {actionBanner.type === 'ok' ? (
               <CheckCircle2 className="w-4 h-4 shrink-0" />
             ) : (
               <AlertTriangle className="w-4 h-4 shrink-0" />
             )}
-            <span>{actionBanner.text}</span>
+            <span className="leading-snug">{actionBanner.text}</span>
           </div>
           <button
             type="button"
             onClick={() => setActionBanner(null)}
-            className="font-bold px-2 cursor-pointer"
+            className="font-bold px-2 py-0.5 cursor-pointer shrink-0"
+            aria-label="Đóng thông báo"
           >
             ✕
           </button>
         </div>
       )}
 
-      {/* 4 Thẻ thống kê trạng thái chuyến */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+      {/* 4 Thẻ thống kê trạng thái chuyến — Đều nhau 2x2 (số hồ sơ ở dòng 2) trên điện thoại, 1 dòng 4 cột đều nhau từ tablet trở lên */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 lg:gap-2.5">
         {/* 1. Đã có GP • Chờ kiểm soát */}
         <button
           type="button"
           onClick={() => toggleStatusCard('READY_CONTROL')}
-          className={`group relative overflow-hidden rounded-2xl border text-left p-4 sm:px-5 sm:py-4 transition-all duration-150 cursor-pointer bg-gradient-to-br from-[#effdf5] via-[#e4faee] to-[#cef3dd] shadow-[0_8px_20px_-14px_rgba(16,155,74,0.35)] hover:-translate-y-0.5 ${
+          className={`group relative overflow-hidden w-full h-full min-w-0 rounded-xl border text-left px-2.5 py-2 lg:px-3.5 lg:py-2.5 transition-all duration-150 cursor-pointer bg-gradient-to-br from-[#effdf5] via-[#e4faee] to-[#cef3dd] shadow-[0_6px_14px_-12px_rgba(16,155,74,0.32)] hover:-translate-y-0.5 ${
             statusFilter === 'READY_CONTROL'
               ? 'border-[#16a34a] ring-2 ring-[#16a34a]/25'
               : 'border-[#b3eccb] hover:border-[#16a34a]'
           }`}
         >
-          <span
-            className="absolute left-0 top-0 bottom-0 w-1.5 bg-[#16a34a] rounded-l-2xl"
-            aria-hidden="true"
-          />
           <CardWaveAccent color="#34d399" />
-          <div className="relative z-10 flex items-center gap-4 pl-1.5">
-            <div className="w-14 h-14 rounded-full bg-[#c5f0d6] text-[#117a3b] flex items-center justify-center shrink-0 shadow-inner">
-              <Ship className="w-7 h-7 stroke-[2.2]" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-[13px] font-extrabold text-[#0f6b35] leading-snug truncate">
-                Đã có GP • Chờ kiểm soát
-              </p>
-              <p className="text-3xl font-black font-mono tabular-nums text-[#0b7a38] leading-tight mt-1">
-                {metrics.readyControl}
+          <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-1.5 lg:gap-2 w-full h-full">
+            <div className="flex items-center gap-2 md:gap-1.5 lg:gap-2 min-w-0">
+              <div className="w-8 h-8 lg:w-9 lg:h-9 rounded-full bg-[#c5f0d6] text-[#117a3b] flex items-center justify-center shrink-0 shadow-inner">
+                <Ship className="w-4 h-4 lg:w-4.5 lg:h-4.5 stroke-[2.2]" />
+              </div>
+              <p className="text-xs md:text-[11.5px] lg:text-[13px] font-extrabold text-[#065f2a] leading-tight">
+                Đã có GP · Chờ kiểm soát
               </p>
             </div>
+            <p className="self-end md:self-center min-w-[40px] md:min-w-[34px] lg:min-w-[44px] px-2.5 md:px-2 lg:px-2.5 py-1 rounded-xl bg-white/90 border border-[#86efac] shadow-sm text-center text-xl md:text-lg lg:text-2xl font-black font-mono tabular-nums text-[#065f2a] leading-none shrink-0">
+              {metrics.readyControl}
+            </p>
           </div>
         </button>
 
@@ -518,29 +517,25 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
         <button
           type="button"
           onClick={() => toggleStatusCard('HELD')}
-          className={`group relative overflow-hidden rounded-2xl border text-left p-4 sm:px-5 sm:py-4 transition-all duration-150 cursor-pointer bg-gradient-to-br from-[#fff5f5] via-[#feeaea] to-[#fcd6d6] shadow-[0_8px_20px_-14px_rgba(220,38,38,0.32)] hover:-translate-y-0.5 ${
+          className={`group relative overflow-hidden w-full h-full min-w-0 rounded-xl border text-left px-2.5 py-2 lg:px-3.5 lg:py-2.5 transition-all duration-150 cursor-pointer bg-gradient-to-br from-[#fff5f5] via-[#feeaea] to-[#fcd6d6] shadow-[0_6px_14px_-12px_rgba(220,38,38,0.28)] hover:-translate-y-0.5 ${
             statusFilter === 'HELD'
               ? 'border-[#dc2626] ring-2 ring-[#dc2626]/25'
               : 'border-[#f8c1c1] hover:border-[#dc2626]'
           }`}
         >
-          <span
-            className="absolute left-0 top-0 bottom-0 w-1.5 bg-[#dc2626] rounded-l-2xl"
-            aria-hidden="true"
-          />
           <CardWaveAccent color="#f87171" />
-          <div className="relative z-10 flex items-center gap-4 pl-1.5">
-            <div className="w-14 h-14 rounded-full bg-[#fbd0d0] flex items-center justify-center shrink-0 shadow-inner">
-              <HeldClockStopIcon />
-            </div>
-            <div className="min-w-0">
-              <p className="text-[13px] font-extrabold text-[#b91c1c] leading-snug truncate">
+          <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-1.5 lg:gap-2 w-full h-full">
+            <div className="flex items-center gap-2 md:gap-1.5 lg:gap-2 min-w-0">
+              <div className="w-8 h-8 lg:w-9 lg:h-9 rounded-full bg-[#fbd0d0] flex items-center justify-center shrink-0 shadow-inner">
+                <HeldClockStopIcon />
+              </div>
+              <p className="text-xs md:text-[11.5px] lg:text-[13px] font-extrabold text-[#991b1b] leading-tight">
                 Đang tạm giữ Biên phòng
               </p>
-              <p className="text-3xl font-black font-mono tabular-nums text-[#b91c1c] leading-tight mt-1">
-                {metrics.held}
-              </p>
             </div>
+            <p className="self-end md:self-center min-w-[40px] md:min-w-[34px] lg:min-w-[44px] px-2.5 md:px-2 lg:px-2.5 py-1 rounded-xl bg-white/90 border border-[#fca5a5] shadow-sm text-center text-xl md:text-lg lg:text-2xl font-black font-mono tabular-nums text-[#991b1b] leading-none shrink-0">
+              {metrics.held}
+            </p>
           </div>
         </button>
 
@@ -548,29 +543,25 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
         <button
           type="button"
           onClick={() => toggleStatusCard('AT_SEA')}
-          className={`group relative overflow-hidden rounded-2xl border text-left p-4 sm:px-5 sm:py-4 transition-all duration-150 cursor-pointer bg-gradient-to-br from-[#f1f8ff] via-[#e4f1ff] to-[#cce3ff] shadow-[0_8px_20px_-14px_rgba(13,98,232,0.35)] hover:-translate-y-0.5 ${
+          className={`group relative overflow-hidden w-full h-full min-w-0 rounded-xl border text-left px-2.5 py-2 lg:px-3.5 lg:py-2.5 transition-all duration-150 cursor-pointer bg-gradient-to-br from-[#f1f8ff] via-[#e4f1ff] to-[#cce3ff] shadow-[0_6px_14px_-12px_rgba(13,98,232,0.32)] hover:-translate-y-0.5 ${
             statusFilter === 'AT_SEA'
               ? 'border-[#0d62e8] ring-2 ring-[#0d62e8]/25'
               : 'border-[#b3d4ff] hover:border-[#0d62e8]'
           }`}
         >
-          <span
-            className="absolute left-0 top-0 bottom-0 w-1.5 bg-[#1565df] rounded-l-2xl"
-            aria-hidden="true"
-          />
           <CardWaveAccent color="#60a5fa" />
-          <div className="relative z-10 flex items-center gap-4 pl-1.5">
-            <div className="w-14 h-14 rounded-full bg-[#c4e0ff] flex items-center justify-center shrink-0 shadow-inner">
-              <ShieldStarIcon />
-            </div>
-            <div className="min-w-0">
-              <p className="text-[13px] font-extrabold text-[#0b4eb8] leading-snug truncate">
+          <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-1.5 lg:gap-2 w-full h-full">
+            <div className="flex items-center gap-2 md:gap-1.5 lg:gap-2 min-w-0">
+              <div className="w-8 h-8 lg:w-9 lg:h-9 rounded-full bg-[#c4e0ff] flex items-center justify-center shrink-0 shadow-inner">
+                <ShieldStarIcon />
+              </div>
+              <p className="text-xs md:text-[11.5px] lg:text-[13px] font-extrabold text-[#083e96] leading-tight">
                 Đã xuất bến (Trên biển)
               </p>
-              <p className="text-3xl font-black font-mono tabular-nums text-[#0b50b8] leading-tight mt-1">
-                {metrics.atSea}
-              </p>
             </div>
+            <p className="self-end md:self-center min-w-[40px] md:min-w-[34px] lg:min-w-[44px] px-2.5 md:px-2 lg:px-2.5 py-1 rounded-xl bg-white/90 border border-[#93c5fd] shadow-sm text-center text-xl md:text-lg lg:text-2xl font-black font-mono tabular-nums text-[#083e96] leading-none shrink-0">
+              {metrics.atSea}
+            </p>
           </div>
         </button>
 
@@ -578,53 +569,49 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
         <button
           type="button"
           onClick={() => toggleStatusCard('FINISHED')}
-          className={`group relative overflow-hidden rounded-2xl border text-left p-4 sm:px-5 sm:py-4 transition-all duration-150 cursor-pointer bg-gradient-to-br from-[#f8f3ff] via-[#efe6ff] to-[#dfd0ff] shadow-[0_8px_20px_-14px_rgba(109,40,217,0.32)] hover:-translate-y-0.5 ${
+          className={`group relative overflow-hidden w-full h-full min-w-0 rounded-xl border text-left px-2.5 py-2 lg:px-3.5 lg:py-2.5 transition-all duration-150 cursor-pointer bg-gradient-to-br from-[#f8f3ff] via-[#efe6ff] to-[#dfd0ff] shadow-[0_6px_14px_-12px_rgba(109,40,217,0.28)] hover:-translate-y-0.5 ${
             statusFilter === 'FINISHED'
               ? 'border-[#7c3aed] ring-2 ring-[#7c3aed]/25'
               : 'border-[#d2beff] hover:border-[#7c3aed]'
           }`}
         >
-          <span
-            className="absolute left-0 top-0 bottom-0 w-1.5 bg-[#7c3aed] rounded-l-2xl"
-            aria-hidden="true"
-          />
           <CardWaveAccent color="#a78bfa" />
-          <div className="relative z-10 flex items-center gap-4 pl-1.5">
-            <div className="w-14 h-14 rounded-full bg-[#dccaff] flex items-center justify-center shrink-0 shadow-inner">
-              <CheckeredFlagIcon />
-            </div>
-            <div className="min-w-0">
-              <p className="text-[13px] font-extrabold text-[#5b21b6] leading-snug truncate">
+          <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-1.5 lg:gap-2 w-full h-full">
+            <div className="flex items-center gap-2 md:gap-1.5 lg:gap-2 min-w-0">
+              <div className="w-8 h-8 lg:w-9 lg:h-9 rounded-full bg-[#dccaff] flex items-center justify-center shrink-0 shadow-inner">
+                <CheckeredFlagIcon />
+              </div>
+              <p className="text-xs md:text-[11.5px] lg:text-[13px] font-extrabold text-[#4c1d95] leading-tight">
                 Đã cập bến an toàn
               </p>
-              <p className="text-3xl font-black font-mono tabular-nums text-[#5b21b6] leading-tight mt-1">
-                {metrics.arrived}
-              </p>
             </div>
+            <p className="self-end md:self-center min-w-[40px] md:min-w-[34px] lg:min-w-[44px] px-2.5 md:px-2 lg:px-2.5 py-1 rounded-xl bg-white/90 border border-[#c4b5fd] shadow-sm text-center text-xl md:text-lg lg:text-2xl font-black font-mono tabular-nums text-[#4c1d95] leading-none shrink-0">
+              {metrics.arrived}
+            </p>
           </div>
         </button>
       </div>
 
-      {/* Thanh tìm kiếm & bộ lọc */}
-      <div className="bg-white/95 rounded-2xl border border-[#dce8f8] p-3 shadow-[0_6px_20px_-12px_rgba(11,78,168,0.16)] grid grid-cols-1 md:grid-cols-3 gap-3">
-        <div className="relative flex items-center">
-          <Search className="w-4 h-4 text-[#4a6b9a] absolute left-3.5 pointer-events-none" />
+      {/* Thanh tìm kiếm & bộ lọc — Flexbox tỉ lệ linh hoạt */}
+      <div className="bg-white/95 rounded-xl border border-[#dce8f8] p-2 sm:p-2.5 shadow-[0_6px_18px_-12px_rgba(11,78,168,0.14)] flex flex-wrap items-center gap-2">
+        <div className="relative flex items-center flex-[2_1_240px] min-w-[200px]">
+          <Search className="w-4 h-4 text-[#4a6b9a] absolute left-3 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Tìm tàu, mã hồ sơ, số Giấy phép..."
-            className="w-full min-h-[44px] pl-10 pr-3.5 rounded-xl border border-[#d6e4f5] bg-[#fafdff] focus:bg-white text-sm text-[#0c2b59] placeholder:text-[#6b86ad] focus:border-[#0d62e8] focus:ring-2 focus:ring-[#0d62e8]/15 focus:outline-none transition"
+            className="w-full min-h-[40px] pl-9 pr-3 rounded-xl border border-[#d6e4f5] bg-[#fafdff] focus:bg-white text-xs sm:text-sm text-[#0c2b59] placeholder:text-[#6b86ad] focus:border-[#0d62e8] focus:ring-2 focus:ring-[#0d62e8]/15 focus:outline-none transition"
           />
         </div>
 
-        <div className="relative flex items-center">
-          <Filter className="w-4 h-4 text-[#234d8a] absolute left-3.5 pointer-events-none" />
+        <div className="relative flex items-center flex-[1_1_175px] min-w-[165px] lg:max-w-[250px]">
+          <Filter className="w-4 h-4 text-[#234d8a] absolute left-3 pointer-events-none" />
           <select
             value={portFilter}
             onChange={(e) => setPortFilter(e.target.value)}
             aria-label="Lọc theo bến cảng"
-            className="w-full min-h-[44px] pl-10 pr-9 rounded-xl border border-[#d6e4f5] bg-white text-sm font-semibold text-[#0c2b59] appearance-none focus:border-[#0d62e8] focus:ring-2 focus:ring-[#0d62e8]/15 focus:outline-none cursor-pointer transition"
+            className="w-full min-h-[40px] pl-9 pr-8 rounded-xl border border-[#d6e4f5] bg-white text-xs sm:text-sm font-semibold text-[#0c2b59] appearance-none focus:border-[#0d62e8] focus:ring-2 focus:ring-[#0d62e8]/15 focus:outline-none cursor-pointer transition"
           >
             <option value="ALL">Tất cả bến cảng</option>
             {ports.map((p) => (
@@ -633,110 +620,279 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
               </option>
             ))}
           </select>
-          <ChevronDown className="w-4 h-4 text-[#234d8a] absolute right-3.5 pointer-events-none" />
+          <ChevronDown className="w-4 h-4 text-[#234d8a] absolute right-2.5 pointer-events-none" />
         </div>
 
-        <div className="relative flex items-center">
-          <Ship className="w-4 h-4 text-[#234d8a] absolute left-3.5 pointer-events-none" />
+        <div className="relative flex items-center flex-[1.2_1_205px] min-w-[185px] lg:max-w-[290px]">
+          <Ship className="w-4 h-4 text-[#234d8a] absolute left-3 pointer-events-none" />
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as StatusGroupFilter)}
             aria-label="Lọc theo trạng thái"
-            className="w-full min-h-[44px] pl-10 pr-9 rounded-xl border border-[#d6e4f5] bg-white text-sm font-semibold text-[#0c2b59] appearance-none focus:border-[#0d62e8] focus:ring-2 focus:ring-[#0d62e8]/15 focus:outline-none cursor-pointer transition"
+            className="w-full min-h-[40px] pl-9 pr-8 rounded-xl border border-[#d6e4f5] bg-white text-xs sm:text-sm font-semibold text-[#0c2b59] appearance-none focus:border-[#0d62e8] focus:ring-2 focus:ring-[#0d62e8]/15 focus:outline-none cursor-pointer transition"
           >
-            <option value="ALL">Tất cả trạng thái</option>
+            <option value="ALL">
+              {isBpAccount
+                ? 'Tất cả (Chờ kiểm soát & Đã kiểm soát)'
+                : 'Tất cả trạng thái'}
+            </option>
             <option value="READY_CONTROL">Chờ Biên phòng kiểm soát xuất bến</option>
+            <option value="CONTROLLED">Đã kiểm soát xuất bến (Tất cả)</option>
             <option value="HELD">Đang tạm giữ Biên phòng</option>
             <option value="AT_SEA">Đã xuất bến (Chờ xác nhận cập bến)</option>
-            <option value="FINISHED">Đã cập bến / Hết hạn / Thu hồi</option>
-            <option value="PRE_ISSUANCE">Đang xử lý tại BQL/Sở (Xem trước)</option>
+            <option value="FINISHED">
+              {isBpAccount ? 'Đã cập bến an toàn' : 'Đã cập bến / Hết hạn / Thu hồi'}
+            </option>
+            {!isBpAccount && (
+              <option value="PRE_ISSUANCE">Đang xử lý tại BQL/Sở (Xem trước)</option>
+            )}
           </select>
-          <ChevronDown className="w-4 h-4 text-[#234d8a] absolute right-3.5 pointer-events-none" />
+          <ChevronDown className="w-4 h-4 text-[#234d8a] absolute right-2.5 pointer-events-none" />
         </div>
+
+        {hasActiveFilter && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[#cfe0f7] bg-[#f4f8ff] hover:bg-[#e7f1ff] text-xs font-bold text-[#143a70] cursor-pointer whitespace-nowrap shrink-0 transition"
+          >
+            Xóa lọc
+          </button>
+        )}
       </div>
 
-      {/* Mobile Cards (< lg) */}
-      <div className="lg:hidden space-y-3">
-        {pagination.pageItems.map((trip) => {
-          const st = getStatusInfo(trip.status);
-          const vessel = vessels.find((v) => v.id === trip.vesselId);
-          const pax = trip.passengers?.length > 0 ? trip.passengers.length : trip.passengerCount;
-          const crewCount = trip.crewMembers?.length || 0;
-          const activeStop = activeStopsMap.get(trip.id);
+      {/* Danh sách hồ sơ Flexbox khoa học, gọn gàng, tiết kiệm chiều cao — Mỗi hồ sơ cách nhau 5px */}
+      <div className="bg-transparent flex flex-col">
+        {/* Thanh tiêu đề tóm tắt trên Điện thoại (< md) */}
+        <div className="flex md:hidden items-center justify-between gap-2 px-3 py-1.5 mb-[5px] rounded-xl bg-[#edf4fe] border border-[#dce8f7] text-xs font-extrabold text-[#07244d]">
+          <span>Danh sách hồ sơ kiểm soát</span>
+          <span className="font-mono tabular-nums text-[#0b4ea8]">
+            {filteredTrips.length}/{visibleTrips.length} hồ sơ
+          </span>
+        </div>
 
-          return (
-            <div
-              key={trip.id}
-              className={`rounded-2xl border bg-white p-4 space-y-3 shadow-xs ${
-                activeStop
-                  ? 'border-red-300 bg-red-50/25'
-                  : normalizeStatus(trip.status) === 'DA_CAP_PHEP'
-                  ? 'border-emerald-300 bg-emerald-50/20'
-                  : 'border-[#dce8f8]'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <Ship className="w-4 h-4 text-[#0d62e8] shrink-0" />
-                    <h2 className="font-bold text-[#072456] truncate">
-                      {trip.vesselName} ({trip.vesselRegNumber})
-                    </h2>
-                  </div>
-                  <p className="text-xs text-[#4b6891] mt-0.5">
-                    <span className="font-mono font-semibold text-[#0b4ea8]">{trip.tripNumber}</span>
-                    {trip.orderNumber ? ` · GP ${trip.orderNumber}` : ''}
-                  </p>
-                </div>
-                <span
-                  className={`px-2.5 py-0.5 rounded-lg border text-[11px] font-bold shrink-0 ${st.badgeBg} ${st.badgeText} ${st.badgeBorder}`}
-                >
-                  {st.label}
-                </span>
-              </div>
+        {/* Thanh tiêu đề lưới Flexbox 1 hàng cho Tablet / Laptop / Desktop (>= md) */}
+        <div className="hidden md:flex items-center gap-2.5 lg:gap-3 px-3 lg:px-3.5 py-1.5 mb-[5px] rounded-xl bg-[#edf4fe] border border-[#dce8f7] text-[#07244d] uppercase text-[10px] font-black tracking-wider">
+          <div className="basis-[24%] min-w-0">Phương tiện &amp; Hồ sơ</div>
+          <div className="basis-[24%] min-w-0">Hành trình &amp; Thời gian</div>
+          <div className="basis-[17%] min-w-0">Quân số / Sức chở</div>
+          <div className="basis-[19%] min-w-0">Trạng thái &amp; Cảnh báo</div>
+          <div className="basis-[16%] min-w-[144px] shrink-0 text-right">Kiểm soát cuối cùng</div>
+        </div>
 
-              <div className="text-xs text-slate-700 space-y-1">
-                <p>
-                  {trip.departurePortName} → {trip.arrivalPortName} · Giờ DK:{' '}
-                  <strong className="font-mono tabular-nums">{formatTime(trip.scheduledDepartureTime)}</strong>
-                  {trip.actualDepartureTime && (
-                    <>
-                      {' '}· XB thực tế:{' '}
-                      <strong className="font-mono tabular-nums text-[#0b50b8]">
-                        {formatTime(trip.actualDepartureTime)}
-                      </strong>
-                    </>
-                  )}
-                </p>
-                <p className="font-mono tabular-nums">
-                  {crewCount} TV · {pax}/{vessel?.maxPassengers || '--'} HK
-                  {typeof trip.bpDepartureControl?.actualTotalPeople === 'number' &&
-                    ['DA_XUAT_BEN', 'DA_CAP_BEN'].includes(normalizeStatus(trip.status)) && (
-                      <span className="text-emerald-800 font-bold">
-                        {' '}· Thực tế: {trip.bpDepartureControl.actualTotalPeople} người
+        {/* Danh sách các thẻ hồ sơ cách nhau chính xác 5px */}
+        <div className="flex flex-col">
+          {pagination.pageItems.map((trip, rowIdx) => {
+            const st = getStatusInfo(trip.status);
+            const vessel = vessels.find((v) => v.id === trip.vesselId);
+            const pax = trip.passengers?.length > 0 ? trip.passengers.length : trip.passengerCount;
+            const crewCount = trip.crewMembers?.length || 0;
+            const activeStop = activeStopsMap.get(trip.id);
+            const alertsNode = renderTripAlerts(trip);
+            const normalizedSt = normalizeStatus(trip.status);
+            const isEvenRow = rowIdx % 2 === 1;
+            const mobileActionNode = renderPrimaryAction(trip, 'mobile');
+            const rowActionNode = renderPrimaryAction(trip, 'row');
+
+            const cardToneClass = activeStop
+              ? 'bg-red-50/55 border-red-300 border-b-red-400 md:border-b-red-300 hover:bg-red-50/80'
+              : normalizedSt === 'DA_CAP_PHEP'
+              ? 'bg-[#f1fcf6] border-emerald-300 border-b-emerald-500 md:border-b-emerald-300 hover:bg-emerald-50/75'
+              : isEvenRow
+              ? 'bg-[#f8fbff] border-[#dce8f7] border-b-[#9bbce8] md:border-b-[#dce8f7] hover:bg-[#eef5ff]'
+              : 'bg-white border-[#dce8f7] border-b-[#9bbce8] md:border-b-[#dce8f7] hover:bg-[#f5f9ff]';
+
+            const mobileHeaderToneClass = activeStop
+              ? 'bg-red-100/70 border-red-200'
+              : normalizedSt === 'DA_CAP_PHEP'
+              ? 'bg-[#e3f8ec] border-emerald-200'
+              : 'bg-[#eff6ff] border-[#dce8f7]';
+
+            return (
+              <article
+                key={trip.id}
+                className={`w-full mb-[5px] last:mb-0 rounded-xl border border-b-2 md:border-b overflow-hidden transition-colors shadow-[0_5px_12px_-6px_rgba(7,36,77,0.16),0_1px_3px_rgba(7,36,77,0.06)] md:shadow-[0_2px_8px_-6px_rgba(10,60,130,0.1)] tabular-nums ${cardToneClass}`}
+              >
+                {/* Bố cục Điện thoại (< md): 2 dải gọn nhẹ, tiết kiệm chiều cao tối đa */}
+                <div className="md:hidden flex flex-col">
+                  <header
+                    className={`px-2.5 py-1.5 border-b flex items-center justify-between gap-2 ${mobileHeaderToneClass}`}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-black text-xs text-[#07244d] leading-tight truncate">
+                        {trip.vesselName}
                       </span>
+                      <span className="font-mono text-[10px] font-bold text-[#27518c] bg-white px-1.5 rounded border border-[#d6e4f7] shrink-0">
+                        {trip.vesselRegNumber}
+                      </span>
+                    </div>
+                    <span
+                      className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-black leading-tight whitespace-nowrap shrink-0 ${st.badgeBg} ${st.badgeText} ${st.badgeBorder}`}
+                    >
+                      {st.label}
+                    </span>
+                  </header>
+
+                  <div className="px-2.5 py-1.5 flex flex-col gap-1 text-[11px]">
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <span
+                        className="font-mono font-bold text-[#0b4ea8] truncate"
+                        title={`${trip.tripNumber}${trip.orderNumber ? ` · GP ${trip.orderNumber}` : ''}`}
+                      >
+                        {trip.tripNumber}
+                        {trip.orderNumber ? ` · GP ${trip.orderNumber}` : ''}
+                      </span>
+                      <span className="font-mono text-[#526c93] whitespace-nowrap shrink-0">
+                        DK <strong className="text-[#0c2b59]">{formatTime(trip.scheduledDepartureTime)}</strong>
+                        {trip.actualDepartureTime && (
+                          <strong className="text-[#0b50b8]"> · XB {formatTime(trip.actualDepartureTime)}</strong>
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <div className="min-w-0 flex flex-col gap-0.5">
+                        <span className="font-bold text-[#0c2b59] leading-tight truncate">
+                          {trip.departurePortName} → {trip.arrivalPortName}
+                        </span>
+                        <span className="font-mono text-[#526c93] leading-tight truncate">
+                          <strong className="text-[#0c2b59]">{crewCount}</strong> TV ·{' '}
+                          <strong className="text-[#0c2b59]">{pax}</strong>/{vessel?.maxPassengers || '--'} HK
+                          {typeof trip.bpDepartureControl?.actualTotalPeople === 'number' &&
+                            ['DA_XUAT_BEN', 'DA_CAP_BEN'].includes(normalizedSt) && (
+                              <strong className="text-emerald-800">
+                                {' '}· Thực tế: {trip.bpDepartureControl.actualTotalPeople}N
+                              </strong>
+                            )}
+                        </span>
+                      </div>
+                      {mobileActionNode && <div className="shrink-0">{mobileActionNode}</div>}
+                    </div>
+
+                    {alertsNode}
+
+                    {activeStop && (
+                      <p className="text-[11px] text-red-800 bg-red-50/90 border border-red-200 rounded-lg px-2 py-1 leading-snug">
+                        <strong>{getBpStopReasonLabel(activeStop.maLyDo)}:</strong> {activeStop.moTa}
+                      </p>
                     )}
-                </p>
-              </div>
+                  </div>
+                </div>
 
-              {renderTripAlerts(trip)}
+                {/* Bố cục Tablet / Laptop / Desktop (>= md): Lưới Flexbox 1 dòng khoa học, cao ~52px */}
+                <div className="hidden md:flex md:flex-col px-3 lg:px-3.5 py-2">
+                  <div className="flex items-center gap-2.5 lg:gap-3">
+                    {/* Cột 1: Phương tiện & Mã hồ sơ / GP */}
+                    <div className="basis-[24%] min-w-0 flex flex-col gap-0.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          title={trip.vesselName}
+                          className="font-extrabold text-xs lg:text-[13px] text-[#072456] leading-tight truncate"
+                        >
+                          {trip.vesselName}
+                        </span>
+                        <span className="font-mono text-[10px] font-bold text-[#27518c] bg-[#f4f8ff] px-1.5 rounded border border-[#d6e4f7] shrink-0">
+                          {trip.vesselRegNumber}
+                        </span>
+                      </div>
+                      <p
+                        className="text-[11px] font-mono text-[#0b4ea8] font-semibold leading-tight truncate"
+                        title={`${trip.tripNumber}${trip.orderNumber ? ` · GP ${trip.orderNumber}` : ''}`}
+                      >
+                        {trip.tripNumber}
+                        {trip.orderNumber ? ` · GP ${trip.orderNumber}` : ''}
+                      </p>
+                    </div>
 
-              {activeStop && (
-                <p className="text-xs text-red-800 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
-                  <strong>{getBpStopReasonLabel(activeStop.maLyDo)}:</strong> {activeStop.moTa}
-                </p>
+                    {/* Cột 2: Hành trình & Giờ dự kiến / thực tế */}
+                    <div className="basis-[24%] min-w-0 flex flex-col gap-0.5">
+                      <p
+                        className="text-xs font-bold text-[#0c2b59] leading-tight truncate"
+                        title={`${trip.departurePortName} → ${trip.arrivalPortName}`}
+                      >
+                        {trip.departurePortName} → {trip.arrivalPortName}
+                      </p>
+                      <p className="text-[11px] font-mono text-[#526c93] leading-tight truncate">
+                        DK:{' '}
+                        <strong className="text-[#0c2b59]">
+                          {formatTime(trip.scheduledDepartureTime)}
+                        </strong>
+                        {trip.actualDepartureTime && (
+                          <span className="text-[#0b50b8] font-bold">
+                            {' '}· XB: {formatTime(trip.actualDepartureTime)}
+                          </span>
+                        )}
+                      </p>
+                    </div>
+
+                    {/* Cột 3: Quân số / Sức chở & Thuyền trưởng / Thực tế TKCN */}
+                    <div className="basis-[17%] min-w-0 flex flex-col gap-0.5">
+                      <p className="text-xs font-mono text-[#0c2b59] leading-tight truncate">
+                        <strong className="font-bold">{crewCount}</strong> TV{' '}
+                        <span className="text-[#94a8c4]" aria-hidden="true">·</span>{' '}
+                        <strong className="font-bold">{pax}</strong>/{vessel?.maxPassengers || '--'} HK
+                      </p>
+                      {typeof trip.bpDepartureControl?.actualTotalPeople === 'number' &&
+                      ['DA_XUAT_BEN', 'DA_CAP_BEN'].includes(normalizedSt) ? (
+                        <p className="text-[11px] font-mono text-emerald-800 font-bold leading-tight truncate">
+                          Thực tế: {trip.bpDepartureControl.actualTotalPeople} người
+                        </p>
+                      ) : (
+                        <p
+                          className="text-[11px] text-[#526c93] leading-tight truncate"
+                          title={trip.captainName || undefined}
+                        >
+                          TT: {trip.captainName || '--'}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Cột 4: Trạng thái & Cảnh báo */}
+                    <div className="basis-[19%] min-w-0 flex flex-col items-start gap-0.5">
+                      <span
+                        title={st.label}
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] lg:text-[11px] font-extrabold leading-tight max-w-full truncate ${st.badgeBg} ${st.badgeText} ${st.badgeBorder}`}
+                      >
+                        {st.label}
+                      </span>
+                      {alertsNode}
+                    </div>
+
+                    {/* Cột 5: Nút kiểm soát cuối cùng */}
+                    <div className="basis-[16%] min-w-[144px] shrink-0 flex items-center justify-end">
+                      {rowActionNode}
+                    </div>
+                  </div>
+
+                  {activeStop && (
+                    <p className="mt-1.5 text-[11px] text-red-800 bg-red-50/90 border border-red-200 rounded-lg px-2.5 py-1 leading-snug">
+                      <strong>{getBpStopReasonLabel(activeStop.maLyDo)}:</strong> {activeStop.moTa}
+                    </p>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+
+          {filteredTrips.length === 0 && (
+            <div className="w-full rounded-xl border border-[#dce8f7] bg-white/95 px-4 py-8 text-center flex flex-col items-center gap-2">
+              <p className="text-sm font-medium text-[#526c93]">
+                Không tìm thấy hồ sơ nào phù hợp bộ lọc hiện tại.
+              </p>
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="min-h-[36px] px-3.5 py-1.5 rounded-xl border border-[#cfe0f7] bg-[#f4f8ff] hover:bg-[#e7f1ff] text-xs font-bold text-[#143a70] cursor-pointer transition"
+                >
+                  Hiển thị tất cả hồ sơ
+                </button>
               )}
-
-              {renderActionButtons(trip)}
             </div>
-          );
-        })}
-        {filteredTrips.length === 0 && (
-          <div className="rounded-2xl border border-[#dce8f8] bg-white p-8 text-center text-sm text-[#526c93]">
-            Không tìm thấy chuyến tàu phù hợp bộ lọc.
-          </div>
-        )}
-        <div className="rounded-2xl overflow-hidden border border-[#dce8f8] bg-white empty:hidden">
+          )}
+        </div>
+
+        <div className="mt-[5px] rounded-xl overflow-hidden border border-[#dce8f7] bg-white/95 shadow-[0_2px_8px_-6px_rgba(10,60,130,0.08)] empty:hidden">
           <PaginationBar
             currentPage={pagination.currentPage}
             totalPages={pagination.totalPages}
@@ -745,115 +901,10 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
             startIndex={pagination.startIndex}
             endIndex={pagination.endIndex}
             onPageChange={pagination.setCurrentPage}
-            itemLabel="chuyến tàu"
+            itemLabel="hồ sơ"
             className="border-t-0"
           />
         </div>
-      </div>
-
-      {/* Desktop Table (>= lg) */}
-      <div className="hidden lg:block bg-white/95 rounded-2xl border border-[#dce8f8] overflow-hidden shadow-[0_10px_28px_-14px_rgba(11,78,168,0.16)]">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-[#eef5fe] border-b border-[#dce8f8] text-xs uppercase tracking-wide text-[#1f4882]">
-              <tr>
-                <th className="px-4 py-3.5 font-extrabold">Tàu / Mã hồ sơ</th>
-                <th className="px-4 py-3.5 font-extrabold">Chiều đi & Giờ DK</th>
-                <th className="px-4 py-3.5 font-extrabold">Quân số / Sức chở</th>
-                <th className="px-4 py-3.5 font-extrabold">Trạng thái & Cảnh báo</th>
-                <th className="px-4 py-3.5 font-extrabold text-right">Kiểm soát cuối cùng</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#e8f0fb]">
-              {pagination.pageItems.map((trip) => {
-                const st = getStatusInfo(trip.status);
-                const vessel = vessels.find((v) => v.id === trip.vesselId);
-                const pax = trip.passengers?.length > 0 ? trip.passengers.length : trip.passengerCount;
-                const crewCount = trip.crewMembers?.length || 0;
-                const activeStop = activeStopsMap.get(trip.id);
-
-                return (
-                  <tr
-                    key={trip.id}
-                    className={
-                      activeStop
-                        ? 'bg-red-50/40 hover:bg-red-50/60 transition'
-                        : normalizeStatus(trip.status) === 'DA_CAP_PHEP'
-                        ? 'bg-emerald-50/25 hover:bg-emerald-50/50 transition'
-                        : 'hover:bg-[#f5f9ff] transition'
-                    }
-                  >
-                    <td className="px-4 py-3.5 align-top">
-                      <p className="font-extrabold text-[#072456]">
-                        {trip.vesselName}{' '}
-                        <span className="text-xs font-semibold text-[#526c93]">
-                          ({trip.vesselRegNumber})
-                        </span>
-                      </p>
-                      <p className="text-xs font-mono text-[#0b4ea8] font-semibold mt-0.5">
-                        {trip.tripNumber}
-                        {trip.orderNumber ? ` · GP ${trip.orderNumber}` : ''}
-                      </p>
-                    </td>
-                    <td className="px-4 py-3.5 align-top text-xs text-slate-700">
-                      <p className="font-bold text-[#0c2b59]">
-                        {trip.departurePortName} → {trip.arrivalPortName}
-                      </p>
-                      <p className="font-mono tabular-nums text-[#526c93] mt-0.5">
-                        Giờ DK: {formatTime(trip.scheduledDepartureTime)}
-                      </p>
-                      {trip.actualDepartureTime && (
-                        <p className="font-mono tabular-nums text-[#0b50b8] font-bold mt-0.5">
-                          XB thực tế: {formatTime(trip.actualDepartureTime)}
-                        </p>
-                      )}
-                    </td>
-                    <td className="px-4 py-3.5 align-top font-mono tabular-nums text-xs text-[#0c2b59]">
-                      <p className="font-semibold">{crewCount} thuyền viên</p>
-                      <p className="text-[#526c93] mt-0.5">
-                        {pax} / {vessel?.maxPassengers || '--'} hành khách
-                      </p>
-                      {typeof trip.bpDepartureControl?.actualTotalPeople === 'number' &&
-                        ['DA_XUAT_BEN', 'DA_CAP_BEN'].includes(normalizeStatus(trip.status)) && (
-                          <p className="text-emerald-800 font-bold mt-0.5">
-                            Thực tế (TKCN): {trip.bpDepartureControl.actualTotalPeople} người
-                          </p>
-                        )}
-                    </td>
-                    <td className="px-4 py-3.5 align-top space-y-1.5">
-                      <span
-                        className={`inline-block px-2.5 py-0.5 rounded-lg border text-xs font-bold ${st.badgeBg} ${st.badgeText} ${st.badgeBorder}`}
-                      >
-                        {st.label}
-                      </span>
-                      {renderTripAlerts(trip)}
-                    </td>
-                    <td className="px-4 py-3.5 align-top">
-                      <div className="flex justify-end">{renderActionButtons(trip)}</div>
-                    </td>
-                  </tr>
-                );
-              })}
-              {filteredTrips.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-[#526c93]">
-                    Không có chuyến nào phù hợp bộ lọc hiện tại.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-        <PaginationBar
-          currentPage={pagination.currentPage}
-          totalPages={pagination.totalPages}
-          totalItems={pagination.totalItems}
-          pageSize={pagination.pageSize}
-          startIndex={pagination.startIndex}
-          endIndex={pagination.endIndex}
-          onPageChange={pagination.setCurrentPage}
-          itemLabel="chuyến tàu"
-        />
       </div>
 
       {/* Modals */}

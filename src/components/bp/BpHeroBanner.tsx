@@ -12,6 +12,7 @@ interface BpHeroBannerProps {
   title: string;
   subtitleNode?: React.ReactNode;
   rightAction?: React.ReactNode;
+  compact?: boolean;
 }
 
 export const BpHeroBanner: React.FC<BpHeroBannerProps> = ({
@@ -19,9 +20,16 @@ export const BpHeroBanner: React.FC<BpHeroBannerProps> = ({
   title,
   subtitleNode,
   rightAction,
+  compact = false,
 }) => {
   return (
-    <section className="relative overflow-hidden rounded-[20px] border border-[#c8dffb] bg-[linear-gradient(90deg,#edf6ff_0%,#f1f8ff_44%,#d8ecff_64%,#89cbf9_84%,#60b7f5_100%)] shadow-[0_10px_28px_-14px_rgba(12,86,192,0.28)] px-4 py-4 sm:px-6 sm:py-5">
+    <section
+      className={`relative overflow-hidden border border-[#c8dffb] bg-[linear-gradient(90deg,#edf6ff_0%,#f1f8ff_44%,#d8ecff_64%,#89cbf9_84%,#60b7f5_100%)] shadow-[0_10px_28px_-14px_rgba(12,86,192,0.28)] ${
+        compact
+          ? 'rounded-2xl px-3.5 py-2.5 sm:px-5 sm:py-3'
+          : 'rounded-[20px] px-4 py-4 sm:px-6 sm:py-5'
+      }`}
+    >
       {/* Minh họa tàu tuần tra Biên phòng & đảo Lý Sơn ở nửa phải */}
       <div
         className="hidden md:block absolute inset-y-0 right-0 w-[56%] lg:w-[54%] pointer-events-none select-none overflow-hidden"
@@ -43,34 +51,72 @@ export const BpHeroBanner: React.FC<BpHeroBannerProps> = ({
         aria-hidden="true"
       />
 
-      <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5 sm:gap-4 min-w-0 max-w-2xl">
-          {/* Biểu trưng Bộ đội Biên phòng */}
-          <div className="w-14 h-14 sm:w-[70px] sm:h-[70px] rounded-full bg-white p-0.5 shadow-[0_4px_14px_rgba(7,36,86,0.18)] ring-2 ring-white/90 shrink-0 overflow-hidden flex items-center justify-center">
-            <img
-              src={bpEmblemImg}
-              alt="Biểu trưng Đồn Biên phòng Lý Sơn"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover rounded-full"
-            />
+      <div className={`relative z-10 flex flex-col ${compact ? 'gap-1.5' : 'gap-2.5'}`}>
+        <div
+          className={`flex flex-nowrap items-center justify-between ${
+            compact ? 'gap-2 sm:gap-3' : 'gap-3 sm:gap-4'
+          }`}
+        >
+          <div
+            className={`flex items-center min-w-0 flex-1 max-w-3xl ${
+              compact ? 'gap-2.5 sm:gap-3' : 'gap-3 sm:gap-4'
+            }`}
+          >
+            {/* Biểu trưng Bộ đội Biên phòng */}
+            <div
+              className={`rounded-full bg-white p-0.5 shadow-[0_4px_14px_rgba(7,36,86,0.18)] ring-2 ring-white/90 shrink-0 overflow-hidden flex items-center justify-center ${
+                compact ? 'w-10 h-10 sm:w-12 sm:h-12' : 'w-12 h-12 sm:w-[70px] sm:h-[70px]'
+              }`}
+            >
+              <img
+                src={bpEmblemImg}
+                alt="Biểu trưng Đồn Biên phòng Lý Sơn"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover rounded-full"
+              />
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <p
+                className={`font-extrabold uppercase tracking-wide text-[#0b5ed7] leading-snug truncate ${
+                  compact ? 'text-[10px] sm:text-[11px]' : 'text-[11px] sm:text-xs'
+                }`}
+              >
+                {kicker}
+              </p>
+              <h1
+                className={`font-extrabold text-[#072456] tracking-tight leading-tight mt-0.5 text-balance ${
+                  compact
+                    ? 'text-[15px] sm:text-xl lg:text-[22px]'
+                    : 'text-base sm:text-2xl lg:text-[26px]'
+                }`}
+              >
+                {title}
+              </h1>
+              {subtitleNode && (
+                <div
+                  className={`hidden sm:flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-semibold text-[#294978] ${
+                    compact ? 'mt-1 text-xs' : 'mt-1.5 text-xs'
+                  }`}
+                >
+                  {subtitleNode}
+                </div>
+              )}
+            </div>
           </div>
 
-          <div className="min-w-0">
-            <p className="text-[11px] sm:text-xs font-extrabold uppercase tracking-wide text-[#0b5ed7] leading-snug">
-              {kicker}
-            </p>
-            <h1 className="text-lg sm:text-2xl lg:text-[26px] font-extrabold text-[#072456] tracking-tight leading-tight mt-0.5 text-balance">
-              {title}
-            </h1>
-            {subtitleNode && (
-              <div className="mt-1.5 text-xs font-semibold text-[#294978] flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                {subtitleNode}
-              </div>
-            )}
-          </div>
+          {rightAction && (
+            <div className="shrink-0 flex items-center justify-end ml-auto self-start sm:self-center">
+              {rightAction}
+            </div>
+          )}
         </div>
 
-        {rightAction && <div className="shrink-0 flex items-center">{rightAction}</div>}
+        {subtitleNode && (
+          <div className="flex sm:hidden flex-wrap items-center gap-x-2 gap-y-0.5 pt-1.5 border-t border-[#c8dffb]/80 text-[11px] font-semibold text-[#294978]">
+            {subtitleNode}
+          </div>
+        )}
       </div>
     </section>
   );

@@ -390,6 +390,10 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
       100,
       Math.max(1, Math.floor(Number(adminConfig.deptIncomingPageSize) || 10))
     );
+    const normalizedBpDailyTripsPageSize = Math.min(
+      100,
+      Math.max(1, Math.floor(Number(adminConfig.bpDailyTripsPageSize) || 5))
+    );
     const permitSignerName =
       (adminConfig.permitSignerName || '').trim() || DEFAULT_ORDER_SIGNER_NAME;
     const permitSignerAuthority =
@@ -468,6 +472,7 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
       captainTripListPageSize: normalizedCaptainTripListPageSize,
       portInspectionPageSize: normalizedPortInspectionPageSize,
       deptIncomingPageSize: normalizedDeptIncomingPageSize,
+      bpDailyTripsPageSize: normalizedBpDailyTripsPageSize,
     };
     repository.saveAdminConfig(normalized, currentUser);
     setAdminConfig(normalized);
@@ -1658,6 +1663,27 @@ export const SystemAdminPage: React.FC<SystemAdminPageProps> = ({ currentUser, o
                     />
                     <p className="text-[10px] text-slate-500 mt-1">
                       Mặc định 10. Áp dụng cho Sổ tiếp nhận hồ sơ đến từ BQL Cảng và Danh sách xử lý hồ sơ Sở.
+                    </p>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-blue-900 mb-1">
+                      Phân trang hồ sơ Đồn Biên phòng (hồ sơ/trang)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={adminConfig.bpDailyTripsPageSize ?? 5}
+                      onChange={(e) =>
+                        setAdminConfig({
+                          ...adminConfig,
+                          bpDailyTripsPageSize: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3 py-2 border border-blue-300 bg-blue-50/40 rounded-xl font-mono font-bold text-blue-950"
+                    />
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      Mặc định 5. Áp dụng cho Danh sách hồ sơ xử lý của nhóm tài khoản Đồn Biên phòng.
                     </p>
                   </div>
                 </div>

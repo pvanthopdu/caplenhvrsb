@@ -47,6 +47,18 @@ export const BP_WAIT_CONTROL_STATUSES: readonly TripStatus[] = [
   'TAM_GIU_BIEN_PHONG',
 ];
 
+/**
+ * Các trạng thái hồ sơ được phép hiển thị cho nhóm tài khoản cán bộ Biên phòng:
+ * - Chờ kiểm soát xuất bến: DA_CAP_PHEP
+ * - Đã kiểm soát xuất bến: TAM_GIU_BIEN_PHONG, DA_XUAT_BEN, DA_CAP_BEN
+ */
+export const BP_VISIBLE_TRIP_STATUSES: readonly TripStatus[] = [
+  'DA_CAP_PHEP',
+  'TAM_GIU_BIEN_PHONG',
+  'DA_XUAT_BEN',
+  'DA_CAP_BEN',
+];
+
 export const UNDERWAY_STATUSES: readonly TripStatus[] = ['DA_XUAT_BEN'];
 
 export const COMPLETED_STATUSES: readonly TripStatus[] = ['DA_CAP_BEN'];
@@ -67,6 +79,10 @@ export function isBpWaitControlStatus(rawStatus?: string): boolean {
   return BP_WAIT_CONTROL_STATUSES.includes(normalizeStatus(rawStatus));
 }
 
+export function isBpVisibleTripStatus(rawStatus?: string): boolean {
+  return BP_VISIBLE_TRIP_STATUSES.includes(normalizeStatus(rawStatus));
+}
+
 /**
  * Phạm vi hồ sơ mà tài khoản đang đăng nhập được phép nhìn thấy/thống kê
  * Đồng nhất giữa Sidebar, Dashboard và Danh sách hồ sơ.
@@ -82,7 +98,16 @@ export function getScopedTripsForUser(
     return allTrips.filter((t) => isTripAccessibleToUser(user, t, accessibleVesselIds));
   }
   const assignedPort = getUserAssignedPortId(user);
-  if (['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(user.role) && assignedPort) {
+  if (user.role === 'BP_TRUC' || user.role === 'BP_CHIHUY') {
+    const bpTrips = allTrips.filter((t) => isBpVisibleTripStatus(t.status));
+    if (assignedPort) {
+      return bpTrips.filter(
+        (t) => t.departurePortId === assignedPort || t.arrivalPortId === assignedPort
+      );
+    }
+    return bpTrips;
+  }
+  if (user.role === 'PORT_STAFF' && assignedPort) {
     return allTrips.filter(
       (t) => t.departurePortId === assignedPort || t.arrivalPortId === assignedPort
     );

@@ -202,11 +202,34 @@ export class EmailNotificationService {
     const pass = (process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || '')
       .replace(/\s+/g, '')
       .trim();
-    const from =
-      (process.env.SMTP_FROM || '').trim() ||
-      `"Hệ thống Cấp lệnh VR-SB Quảng Ngãi" <${user}>`;
+
+    const defaultDisplayName = 'Sở Xây dựng Quảng Ngãi - Cấp phép VR-SB';
+    const rawFrom = sanitizeSingleLine(process.env.SMTP_FROM || '', 200);
+    const isGmailTransport =
+      host.toLowerCase().includes('gmail.com') || user.toLowerCase().endsWith('@gmail.com');
+
+    let from = `"${defaultDisplayName}" <${user}>`;
+    if (rawFrom) {
+      const angleMatch = rawFrom.match(/^(.*?)<([^<>]+)>$/);
+      if (angleMatch) {
+        const displayName = angleMatch[1].replace(/^["'\s]+|["'\s]+$/g, '') || defaultDisplayName;
+        const configuredAddr = angleMatch[2].trim().toLowerCase();
+        // Khi gửi qua Gmail SMTP, ép địa chỉ From trùng đúng SMTP_USER để tránh lệch SPF/DKIM/DMARC
+        const effectiveAddr =
+          isGmailTransport || !STRICT_EMAIL_REGEX.test(configuredAddr) ? user : configuredAddr;
+        from = `"${displayName}" <${effectiveAddr}>`;
+      } else if (STRICT_EMAIL_REGEX.test(rawFrom.toLowerCase())) {
+        from = isGmailTransport ? `"${defaultDisplayName}" <${user}>` : rawFrom;
+      } else {
+        const cleanName = rawFrom.replace(/["<>]/g, '').trim() || defaultDisplayName;
+        from = `"${cleanName}" <${user}>`;
+      }
+    }
+
+    const rawReplyTo = sanitizeSingleLine(process.env.SMTP_REPLY_TO || '', 160).toLowerCase();
+    const replyTo = STRICT_EMAIL_REGEX.test(rawReplyTo) ? rawReplyTo : user;
     const configured = Boolean(host && user && pass);
-    return { configured, host, port, secure, user, pass, from };
+    return { configured, host, port, secure, user, pass, from, replyTo };
   }
 
   public readConfig(): ServerEmailNotificationConfig {
@@ -455,6 +478,7 @@ export class EmailNotificationService {
     subject: string;
     text: string;
     html: string;
+    replyTo?: string;
   }): Promise<{
     status: EmailDispatchLogEntry['status'];
     messageId?: string;
@@ -468,31 +492,90 @@ export class EmailNotificationService {
       };
     }
 
-    try {
-      const transporter = nodemailer.createTransport({
-        host: smtp.host,
-        port: smtp.port,
-        secure: smtp.secure,
-        auth: {
-          user: smtp.user,
-          pass: smtp.pass,
-        },
-        connectionTimeout: 10_000,
-        greetingTimeout: 10_000,
-        socketTimeout: 15_000,
-      });
+    const uniqueRecipients = parseValidEmailList(params.recipients);
+    if (uniqueRecipients.length === 0) {
+      return {
+        status: 'NO_RECIPIENTS',
+        error: 'Không có địa chỉ email người nhận hợp lệ.',
+      };
+    }
 
-      const info = await transporter.sendMail({
-        from: smtp.from,
-        to: params.recipients.join(', '),
-        subject: params.subject,
-        text: params.text,
-        html: params.html,
-      });
+    const effectiveReplyTo =
+      params.replyTo && STRICT_EMAIL_REGEX.test(params.replyTo.trim().toLowerCase())
+        ? params.replyTo.trim().toLowerCase()
+        : smtp.replyTo;
+
+    const transporter = nodemailer.createTransport({
+      host: smtp.host,
+      port: smtp.port,
+      secure: smtp.secure,
+      pool: true,
+      maxConnections: 1,
+      maxMessages: Math.max(20, uniqueRecipients.length + 5),
+      auth: {
+        user: smtp.user,
+        pass: smtp.pass,
+      },
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 15_000,
+    });
+
+    const sentMessageIds: string[] = [];
+    const failedList: string[] = [];
+
+    try {
+      // Gửi tách riêng từng người nhận (1 địa chỉ/trường To) trên cùng 1 kết nối SMTP pool
+      // giúp giảm mạnh nguy cơ bị bộ lọc Gmail/Spam đánh dấu là thư gửi hàng loạt và bảo mật danh sách người nhận.
+      for (const recipient of uniqueRecipients) {
+        try {
+          const info = await transporter.sendMail({
+            from: smtp.from,
+            to: recipient,
+            replyTo: effectiveReplyTo,
+            subject: params.subject,
+            text: params.text,
+            html: params.html,
+            headers: {
+              'Content-Language': 'vi',
+              'X-Auto-Response-Suppress': 'OOF, AutoReply',
+            },
+          });
+          if (info.messageId) {
+            sentMessageIds.push(info.messageId);
+          }
+        } catch (singleErr: any) {
+          console.error(
+            `[EmailNotification] SMTP send failed for ${recipient}:`,
+            singleErr?.message || singleErr
+          );
+          failedList.push(
+            `${recipient} (${sanitizeSingleLine(singleErr?.message || 'Lỗi SMTP', 80)})`
+          );
+        }
+      }
+
+      if (sentMessageIds.length > 0) {
+        return {
+          status: 'SENT',
+          messageId: sentMessageIds[0],
+          ...(failedList.length > 0
+            ? {
+                error: sanitizeSingleLine(
+                  `Đã gửi ${sentMessageIds.length}/${uniqueRecipients.length} người nhận. Lỗi: ${failedList.join('; ')}`,
+                  260
+                ),
+              }
+            : {}),
+        };
+      }
 
       return {
-        status: 'SENT',
-        messageId: info.messageId,
+        status: 'FAILED',
+        error: sanitizeSingleLine(
+          failedList[0] || 'Lỗi kết nối máy chủ gửi mail SMTP.',
+          260
+        ),
       };
     } catch (err: any) {
       console.error('[EmailNotification] SMTP send failed:', err?.message || err);
@@ -500,6 +583,12 @@ export class EmailNotificationService {
         status: 'FAILED',
         error: sanitizeSingleLine(err?.message || 'Lỗi kết nối máy chủ gửi mail SMTP.', 260),
       };
+    } finally {
+      try {
+        transporter.close();
+      } catch {
+        // ignore transport close error
+      }
     }
   }
 
@@ -581,12 +670,12 @@ export class EmailNotificationService {
 
     const subject =
       payload.stage === 'PORT_RETURNED_TO_CAPTAIN'
-        ? `[VR-SB Lý Sơn] Trả lại hồ sơ ${tripNumber} — Tàu ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''} cần khắc phục`
+        ? `Thông báo trả lại hồ sơ ${tripNumber} — Tàu ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''} cần khắc phục`
         : payload.stage === 'PORT_REJECTED_TO_CAPTAIN'
-        ? `[VR-SB Lý Sơn] Không chấp thuận hồ sơ ${tripNumber} — Tàu ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''}`
+        ? `Thông báo không chấp thuận hồ sơ ${tripNumber} — Tàu ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''}`
         : payload.stage === 'PORT_APPROVED_TO_DEPT'
-        ? `[VR-SB Lý Sơn] Chuyển Sở xử lý hồ sơ ${tripNumber} — Tàu ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''}`
-        : `[VR-SB Lý Sơn] Hồ sơ mới ${tripNumber} — Tàu ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''} chờ xử lý`;
+        ? `Chuyển Sở Xây dựng xử lý hồ sơ ${tripNumber} — Tàu ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''}`
+        : `Thông báo hồ sơ VR-SB ${tripNumber} — Tàu ${vesselName}${vesselRegNumber ? ` (${vesselRegNumber})` : ''} chờ xử lý`;
 
     const roleMatchedRecipients = this.resolveRoleRecipientsForStage(
       payload.stage,
@@ -691,56 +780,77 @@ export class EmailNotificationService {
       ? 'Mở hệ thống để chỉnh sửa & nộp lại hồ sơ'
       : 'Mở hệ thống kiểm tra & xử lý hồ sơ';
 
-    const html = `
-      <div style="font-family: Arial, Helvetica, sans-serif; color: #0f172a; max-width: 640px; margin: 0 auto; border: 1px solid #cbd5e1; border-radius: 12px; overflow: hidden;">
-        <div style="background: ${headerBg}; color: #ffffff; padding: 16px 20px;">
-          <div style="font-size: 11px; letter-spacing: 0.6px; text-transform: uppercase; opacity: 0.9;">Sở Xây dựng tỉnh Quảng Ngãi • Hệ thống cấp phép VR-SB</div>
-          <div style="font-size: 17px; font-weight: 700; margin-top: 4px;">${headerTitle}</div>
-        </div>
-        <div style="padding: 20px; background: #ffffff; font-size: 13px; line-height: 1.6;">
-          <p style="${bannerStyle}">
-            ${escapeHtml(stageLabel)}
-          </p>
+    const smtpPreview = this.getSmtpSettings();
+    const contactEmail = smtpPreview.replyTo || smtpPreview.user;
+    const html = `<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin: 0; padding: 16px; background-color: #f1f5f9; font-family: Arial, Helvetica, sans-serif; color: #0f172a;">
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width: 640px; margin: 0 auto; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 12px; overflow: hidden;">
+    <tr>
+      <td style="background-color: ${headerBg}; color: #ffffff; padding: 16px 20px;">
+        <div style="font-size: 11px; letter-spacing: 0.5px; text-transform: uppercase; opacity: 0.92;">Sở Xây dựng tỉnh Quảng Ngãi • Hệ thống cấp phép rời cảng VR-SB</div>
+        <div style="font-size: 17px; font-weight: 700; margin-top: 4px;">${headerTitle}</div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 20px; background-color: #ffffff; font-size: 13px; line-height: 1.6;">
+        <p style="${bannerStyle}">
+          ${escapeHtml(stageLabel)}
+        </p>
+        ${
+          isReturnToCaptain && returnReason
+            ? `<div style="margin: 0 0 14px; padding: 12px; background-color: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; color: #991b1b;">
+                <div style="font-weight: 700; margin-bottom: 4px;">Nội dung không đạt &amp; Yêu cầu khắc phục:</div>
+                <div>${escapeHtml(returnReason)}</div>
+                ${returnScopeLabel ? `<div style="margin-top: 6px; font-size: 12px; color: #7f1d1d;"><strong>Phạm vi:</strong> ${escapeHtml(returnScopeLabel)}</div>` : ''}
+              </div>`
+            : ''
+        }
+        <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse: collapse; font-size: 13px;">
+          <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0; width: 38%;">Mã hồ sơ</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(tripNumber)}</td></tr>
+          ${noticeNumber ? `<tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Số TB chấp thuận BQL</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(noticeNumber)}</td></tr>` : ''}
+          ${isReturnToCaptain && inspectorName ? `<tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Nhân viên BQL Cảng KT</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(inspectorName)}</td></tr>` : ''}
+          <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Phương tiện</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(vesselName)}${vesselRegNumber ? ` (${escapeHtml(vesselRegNumber)})` : ''}</td></tr>
+          <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Tuyến / Bến cảng</td><td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0;">${escapeHtml(departurePortName)} &rarr; ${escapeHtml(arrivalPortName)}</td></tr>
+          <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Dự kiến xuất bến</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(scheduledDepartureTime)}</td></tr>
+          <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Thuyền trưởng / Người nộp</td><td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0;">${escapeHtml(captainName || '—')} / ${escapeHtml(declarantName || '—')}</td></tr>
+          <tr><td style="padding: 6px 8px; color: #475569;">Hành khách / Hàng hóa</td><td style="padding: 6px 8px;">${passengerCount} hành khách &middot; ${cargoTons} tấn hàng</td></tr>
+        </table>
+        ${
+          safeHref
+            ? `<div style="margin-top: 16px;">
+                <a href="${escapeHtml(safeHref)}" style="display: inline-block; padding: 10px 18px; background-color: ${isReturnToCaptain ? '#d97706' : '#0d62e8'}; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: 700;">${buttonText}</a>
+                <p style="margin: 8px 0 0; font-size: 11px; color: #475569; word-break: break-all;">Đường dẫn truy cập trực tiếp: <a href="${escapeHtml(safeHref)}" style="color: #0d62e8;">${escapeHtml(safeHref)}</a></p>
+              </div>`
+            : ''
+        }
+        <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 18px 0 12px;" />
+        <p style="margin: 0; font-size: 11px; color: #475569; line-height: 1.55;">
+          <strong>Phòng An toàn giao thông — Sở Xây dựng tỉnh Quảng Ngãi</strong><br />
           ${
-            isReturnToCaptain && returnReason
-              ? `<div style="margin: 0 0 14px; padding: 12px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; color: #991b1b;">
-                  <div style="font-weight: 700; margin-bottom: 4px;">Nội dung không đạt &amp; Yêu cầu khắc phục:</div>
-                  <div>${escapeHtml(returnReason)}</div>
-                  ${returnScopeLabel ? `<div style="margin-top: 6px; font-size: 12px; color: #7f1d1d;"><strong>Phạm vi:</strong> ${escapeHtml(returnScopeLabel)}</div>` : ''}
-                </div>`
-              : ''
-          }
-          <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
-            <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0; width: 38%;">Mã hồ sơ</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(tripNumber)}</td></tr>
-            ${noticeNumber ? `<tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Số TB chấp thuận BQL</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(noticeNumber)}</td></tr>` : ''}
-            ${isReturnToCaptain && inspectorName ? `<tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Nhân viên BQL Cảng KT</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(inspectorName)}</td></tr>` : ''}
-            <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Phương tiện</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(vesselName)}${vesselRegNumber ? ` (${escapeHtml(vesselRegNumber)})` : ''}</td></tr>
-            <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Tuyến / Bến cảng</td><td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0;">${escapeHtml(departurePortName)} &rarr; ${escapeHtml(arrivalPortName)}</td></tr>
-            <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Dự kiến xuất bến</td><td style="padding: 6px 8px; font-weight: 700; border-bottom: 1px solid #e2e8f0;">${escapeHtml(scheduledDepartureTime)}</td></tr>
-            <tr><td style="padding: 6px 8px; color: #475569; border-bottom: 1px solid #e2e8f0;">Thuyền trưởng / Người nộp</td><td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0;">${escapeHtml(captainName || '—')} / ${escapeHtml(declarantName || '—')}</td></tr>
-            <tr><td style="padding: 6px 8px; color: #475569;">Hành khách / Hàng hóa</td><td style="padding: 6px 8px;">${passengerCount} hành khách &middot; ${cargoTons} tấn hàng</td></tr>
-          </table>
-          ${
-            safeHref
-              ? `<div style="margin-top: 16px;"><a href="${escapeHtml(safeHref)}" style="display: inline-block; padding: 10px 18px; background: ${isReturnToCaptain ? '#d97706' : '#0d62e8'}; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: 700;">${buttonText}</a></div>`
-              : ''
-          }
-          <p style="margin: 16px 0 0; font-size: 11px; color: #64748b;">
-            ${
-              isReturnToCaptain
-                ? 'Email tự động từ Ban Quản lý cảng thông báo kết quả kiểm tra thực tế tại bến đến Chủ tàu/Thuyền trưởng.'
-                : 'Email tự động gửi đến Giám đốc Ban Quản lý cảng, Trưởng phòng An toàn giao thông và nhóm cán bộ xử lý bước tiếp theo.'
-            }
-          </p>
-        </div>
-      </div>
-    `;
+            isReturnToCaptain
+              ? 'Thư thông báo kết quả kiểm tra thực tế tại bến từ Ban Quản lý cảng gửi Chủ tàu/Thuyền trưởng.'
+              : 'Thư thông báo nghiệp vụ cấp phép rời cảng, bến thủy nội địa VR-SB gửi cán bộ phụ trách xử lý hồ sơ.'
+          }<br />
+          Hỗ trợ &amp; phản hồi: <a href="mailto:${escapeHtml(contactEmail)}" style="color: #0d62e8; text-decoration: none;">${escapeHtml(contactEmail)}</a>
+        </p>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
 
     const dispatchResult = await this.dispatchViaSmtp({
       recipients,
       subject,
       text: textLines.join('\n'),
       html,
+      replyTo: contactEmail,
     });
 
     const entry: EmailDispatchLogEntry = {
@@ -769,7 +879,7 @@ export class EmailNotificationService {
           ]
     );
 
-    const subject = '[VR-SB Lý Sơn] Email kiểm tra cấu hình thông báo hồ sơ mới';
+    const subject = 'Kiểm tra kết nối gửi Email thông báo hồ sơ VR-SB Quảng Ngãi';
     const baseLog: Omit<EmailDispatchLogEntry, 'status'> = {
       id: `MAIL-TEST-${Date.now()}`,
       timestamp: new Date().toISOString(),
@@ -790,15 +900,44 @@ export class EmailNotificationService {
       return entry;
     }
 
+    const smtpPreview = this.getSmtpSettings();
+    const contactEmail = smtpPreview.replyTo || smtpPreview.user;
+    const sentTimeLabel = new Date().toLocaleString('vi-VN');
     const result = await this.dispatchViaSmtp({
       recipients,
       subject,
-      text: `Đây là email kiểm tra từ Hệ thống Quản lý Cấp lệnh VR-SB tỉnh Quảng Ngãi (gửi bởi ${actorEmail} lúc ${new Date().toLocaleString('vi-VN')}).`,
-      html: `<div style="font-family: Arial, sans-serif; padding: 16px; border: 1px solid #cbd5e1; border-radius: 10px;">
-        <h3 style="margin: 0 0 8px; color: #072b61;">Kiểm tra gửi Email tự động thành công</h3>
-        <p style="margin: 0; font-size: 13px; color: #334155;">Hệ thống Cấp phép rời cảng VR-SB Quảng Ngãi đã kết nối thành công với máy chủ gửi mail SMTP.</p>
-        <p style="margin: 8px 0 0; font-size: 12px; color: #64748b;">Thực hiện bởi: ${escapeHtml(actorEmail)} &middot; Thời gian: ${escapeHtml(new Date().toLocaleString('vi-VN'))}</p>
-      </div>`,
+      text: [
+        'Sở Xây dựng tỉnh Quảng Ngãi — Hệ thống Quản lý Cấp lệnh VR-SB',
+        `Đây là email kiểm tra kết nối máy chủ gửi thông báo (thực hiện bởi ${actorEmail} lúc ${sentTimeLabel}).`,
+        `Liên hệ phản hồi: ${contactEmail}`,
+      ].join('\n'),
+      html: `<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin: 0; padding: 16px; background-color: #f1f5f9; font-family: Arial, Helvetica, sans-serif; color: #0f172a;">
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width: 600px; margin: 0 auto; background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 12px; overflow: hidden;">
+    <tr>
+      <td style="background-color: #072b61; color: #ffffff; padding: 14px 18px;">
+        <div style="font-size: 11px; text-transform: uppercase; opacity: 0.9;">Sở Xây dựng tỉnh Quảng Ngãi • Hệ thống VR-SB</div>
+        <div style="font-size: 16px; font-weight: 700; margin-top: 4px;">Kiểm tra gửi Email thông báo thành công</div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 18px; font-size: 13px; line-height: 1.6; color: #334155;">
+        <p style="margin: 0 0 10px;">Hệ thống Cấp phép rời cảng VR-SB Quảng Ngãi đã kết nối thành công với máy chủ gửi mail SMTP và gửi riêng từng người nhận.</p>
+        <p style="margin: 0; font-size: 12px; color: #64748b;">Thực hiện bởi: <strong>${escapeHtml(actorEmail)}</strong> &middot; Thời gian: ${escapeHtml(sentTimeLabel)}</p>
+        <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 14px 0 10px;" />
+        <p style="margin: 0; font-size: 11px; color: #64748b;">Phòng An toàn giao thông — Sở Xây dựng tỉnh Quảng Ngãi &middot; Hỗ trợ: ${escapeHtml(contactEmail)}</p>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`,
+      replyTo: contactEmail,
     });
 
     const entry: EmailDispatchLogEntry = {

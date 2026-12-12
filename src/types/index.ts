@@ -1032,6 +1032,7 @@ export interface AdminOperationalConfig {
   captainTripListPageSize?: number;   // Mặc định 5 hồ sơ / trang tại Danh sách hồ sơ cấp lệnh của Chủ tàu
   portInspectionPageSize?: number;    // Mặc định 10 hồ sơ / trang tại Danh sách kiểm tra thực tế tại bến (BQL Cảng)
   deptIncomingPageSize?: number;      // Mặc định 10 hồ sơ / trang tại Danh sách hồ sơ đến Sở
+  bpDailyTripsPageSize?: number;      // Mặc định 5 hồ sơ / trang tại Danh sách hồ sơ xử lý của Đồn Biên phòng
   bqlChecklistConfig: BqlChecklistItemConfig[];
 }
 

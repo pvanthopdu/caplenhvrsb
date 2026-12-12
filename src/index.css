@@ -49,6 +49,32 @@
   font-variant-numeric: tabular-nums;
 }
 
+.bp-modal-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #64748b #e2e8f0;
+  scrollbar-gutter: stable;
+}
+
+.bp-modal-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.bp-modal-scroll::-webkit-scrollbar-track {
+  background: #e2e8f0;
+  border-radius: 9999px;
+}
+
+.bp-modal-scroll::-webkit-scrollbar-thumb {
+  background: #64748b;
+  border-radius: 9999px;
+  border: 1.5px solid #e2e8f0;
+}
+
+.bp-modal-scroll::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
 /* ============================================================================
    THỐNG NHẤT CỠ CHỮ CÙNG CẤP TRONG CÁC FORM TOÀN HỆ THỐNG (CHỈ ÁP DỤNG MÀN HÌNH)
    - Cấp 1 (Tiêu đề form / bước - h2): 16px (1rem)

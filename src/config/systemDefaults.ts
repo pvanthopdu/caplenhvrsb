@@ -1008,6 +1008,7 @@ export const DEFAULT_ADMIN_OPERATIONAL_CONFIG: AdminOperationalConfig = {
   captainTripListPageSize: 5,
   portInspectionPageSize: 10,
   deptIncomingPageSize: 10,
+  bpDailyTripsPageSize: 5,
   bqlChecklistConfig: DEFAULT_BQL_CHECKLIST_CONFIG,
 };
 

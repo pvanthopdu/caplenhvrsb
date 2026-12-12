@@ -112,6 +112,7 @@ export const BpAtSeaMonitorPage: React.FC<BpAtSeaMonitorPageProps> = ({ currentU
   const audioCtxRef = useRef<AudioContext | null>(null);
 
   const bpConfig = useMemo(() => repository.getBpConfig(), [nowMs]);
+  const bpPageSize = useMemo(() => repository.getBpDailyTripsPageSize(), [nowMs]);
   const trips = useMemo(() => repository.getTrips(), [nowMs]);
   const userPort = useMemo(() => getUserAssignedPortId(currentUser), [currentUser]);
 
@@ -157,7 +158,7 @@ export const BpAtSeaMonitorPage: React.FC<BpAtSeaMonitorPageProps> = ({ currentU
       .sort((a, b) => Number(b.isOverdue) - Number(a.isOverdue) || b.elapsedMinutes - a.elapsedMinutes);
   }, [trips, nowMs, bpConfig]);
 
-  const pagination = usePagination(underwayList, currentUser.id);
+  const pagination = usePagination(underwayList, currentUser.id, bpPageSize);
 
   const unacknowledgedOverdue = useMemo(
     () => underwayList.filter((item) => item.isOverdue && !acknowledgedIds.includes(item.trip.id)),

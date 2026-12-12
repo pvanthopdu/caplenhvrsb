@@ -25,13 +25,22 @@ export class ErrorBoundary extends React.Component<
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     let readable = error.message || 'Đã xảy ra lỗi hệ thống không mong muốn.';
-    try {
-      const parsed = JSON.parse(error.message);
-      if (parsed && parsed.error) {
-        readable = `Lỗi kết nối dữ liệu (${parsed.operationType || 'read'}): ${parsed.error}`;
+    if (
+      /Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk|ChunkLoadError|error loading dynamically imported module/i.test(
+        readable
+      )
+    ) {
+      readable =
+        'Ứng dụng vừa được cập nhật phiên bản mới hoặc kết nối tạm gián đoạn khi tải trang. Vui lòng bấm "Tải lại ứng dụng" để tiếp tục.';
+    } else {
+      try {
+        const parsed = JSON.parse(error.message);
+        if (parsed && parsed.error) {
+          readable = `Lỗi kết nối dữ liệu (${parsed.operationType || 'read'}): ${parsed.error}`;
+        }
+      } catch {
+        // ignore non-JSON errors
       }
-    } catch {
-      // ignore non-JSON errors
     }
     return {
       hasError: true,

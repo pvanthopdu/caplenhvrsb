@@ -294,8 +294,10 @@ p {
   text-transform: uppercase;
   text-align: center;
 }
-.signature-blank {
-  height: 85px;
+.signature-spacer {
+  font-size: 12pt;
+  line-height: 1.25;
+  margin: 0;
 }
 .signer-name {
   font-size: 12pt;
@@ -424,7 +426,11 @@ p {
         <p class="signer-date">${escapeHtml(signerCfg.location)}, ngày ${signDay} tháng ${signMonth} năm ${signYear}</p>
         <p class="signer-date">Date.....mm.....yy</p>
         ${signerAuthorityHtml}
-        <div class="signature-blank"></div>
+        <p class="signature-spacer">&nbsp;</p>
+        <p class="signature-spacer">&nbsp;</p>
+        <p class="signature-spacer">&nbsp;</p>
+        <p class="signature-spacer">&nbsp;</p>
+        <p class="signature-spacer">&nbsp;</p>
         <p class="signer-name">${escapeHtml(signerName)}</p>
       </td>
     </tr>
