@@ -25,6 +25,7 @@ import {
   downloadOrderWord,
   downloadOrderPdf,
   formatDeparturePortAsCang,
+  stripIslandInfoFromPermitPort,
 } from '../utils/exportUtils';
 
 interface DigitalOrderA4Props {
@@ -53,6 +54,10 @@ interface DigitalOrderA4Props {
    * Khi true (hoặc giấy phép đã duyệt/phát hành), chỉ hiển thị duy nhất nút Tải file PDF.
    */
   pdfOnlyActions?: boolean;
+  /**
+   * Bỏ thông tin "Đảo Lớn", "Đảo Bé" trên bản dự thảo, Word và PDF (mặc định bật cho bản dự thảo Phòng ATGT).
+   */
+  omitIslandInfo?: boolean;
 }
 
 export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
@@ -65,9 +70,11 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
   canEditOrderNumber = false,
   onSaveOrderNumber,
   pdfOnlyActions = false,
+  omitIslandInfo,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
+  const [isExportingWord, setIsExportingWord] = useState<boolean>(false);
   const [signerCfg, setSignerCfg] = useState(() => repository.getPermitSignerConfig());
   const [, setConfigVersion] = useState<number>(0);
   const [inlineEditingPermitNo, setInlineEditingPermitNo] = useState<boolean>(false);
@@ -138,7 +145,13 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
       ? '00 tấn'
       : `${Number.isInteger(cargoVal) ? String(cargoVal).padStart(2, '0') : cargoVal} tấn`;
 
-  const departurePortAsCang = formatDeparturePortAsCang(trip.departurePortName);
+  const shouldOmitIslandInfo = omitIslandInfo ?? isDraftForSignature;
+  const departurePortAsCang = shouldOmitIslandInfo
+    ? stripIslandInfoFromPermitPort(trip.departurePortName, { asCang: true })
+    : formatDeparturePortAsCang(trip.departurePortName);
+  const arrivalPortDisplay = shouldOmitIslandInfo
+    ? stripIslandInfoFromPermitPort(trip.arrivalPortName, { asCang: false })
+    : (trip.arrivalPortName || '').trim();
   const grossTonnageStr = trip.grossTonnage
     ? `${trip.grossTonnage}`
     : vesselObj?.grossTonnage
@@ -177,8 +190,13 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
     }
   };
 
-  const handleDownloadWord = () => {
-    downloadOrderWord(trip, vesselObj, permitNo);
+  const handleDownloadWord = async () => {
+    setIsExportingWord(true);
+    try {
+      await downloadOrderWord(trip, vesselObj, permitNo, { omitIslandInfo: shouldOmitIslandInfo });
+    } finally {
+      setIsExportingWord(false);
+    }
   };
 
   return (
@@ -206,11 +224,16 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={handleDownloadWord}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#0b4ea8] bg-[#eaf2ff] hover:bg-[#d8e8ff] border border-[#b8d4ff] rounded-xl transition cursor-pointer"
+                    disabled={isExportingWord}
+                    onClick={() => void handleDownloadWord()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#0b4ea8] bg-[#eaf2ff] hover:bg-[#d8e8ff] disabled:opacity-60 border border-[#b8d4ff] rounded-xl transition cursor-pointer"
                   >
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>Tải Word (.doc)</span>
+                    {isExportingWord ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <FileText className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isExportingWord ? 'Đang xuất Word...' : 'Tải Word (.docx)'}</span>
                   </button>
                 </>
               )}
@@ -390,7 +413,7 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
               {/* Dòng 8: Cảng đến */}
               <div>
                 <p>
-                  Cảng đến: <strong>{trip.arrivalPortName}</strong>
+                  Cảng đến: <strong>{arrivalPortDisplay}</strong>
                 </p>
                 <p className="text-[11pt] sm:text-[11.5pt]">Next port of call</p>
               </div>

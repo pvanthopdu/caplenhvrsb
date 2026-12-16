@@ -100,14 +100,14 @@ export function getScopedTripsForUser(
   const assignedPort = getUserAssignedPortId(user);
   if (user.role === 'BP_TRUC' || user.role === 'BP_CHIHUY') {
     const bpTrips = allTrips.filter((t) => isBpVisibleTripStatus(t.status));
-    if (assignedPort) {
+    if (assignedPort && assignedPort !== 'ALL') {
       return bpTrips.filter(
         (t) => t.departurePortId === assignedPort || t.arrivalPortId === assignedPort
       );
     }
     return bpTrips;
   }
-  if (user.role === 'PORT_STAFF' && assignedPort) {
+  if (user.role === 'PORT_STAFF' && assignedPort && assignedPort !== 'ALL') {
     return allTrips.filter(
       (t) => t.departurePortId === assignedPort || t.arrivalPortId === assignedPort
     );

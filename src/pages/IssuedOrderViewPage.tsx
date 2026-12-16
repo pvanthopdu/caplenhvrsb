@@ -278,6 +278,11 @@ export const IssuedOrderViewPage: React.FC<IssuedOrderViewPageProps> = ({
           showActions={true}
           pdfOnlyActions={!isDraftForSignature}
           isDraftForSignature={isDraftForSignature}
+          omitIslandInfo={
+            isDraftForSignature ||
+            currentUser.role === 'OFFICER' ||
+            currentUser.role === 'DEPT_HEAD'
+          }
         />
       )}
     </div>

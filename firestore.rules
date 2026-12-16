@@ -131,7 +131,7 @@ service cloud.firestore {
         && (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 500))
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
         && (!('department' in data) || (data.department is string && data.department.size() <= 200))
-        && (!('assignedPortId' in data) || (data.assignedPortId is string && data.assignedPortId in ['', 'PORT-01', 'PORT-02']))
+        && (!('assignedPortId' in data) || (data.assignedPortId is string && (data.assignedPortId in ['', 'PORT-01', 'PORT-02'] || (data.assignedPortId == 'ALL' && data.role in ['BP_TRUC', 'BP_CHIHUY']))))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
         && (!('assignedByEmail' in data) || (data.assignedByEmail is string && data.assignedByEmail.size() <= 200))
         && (!('assignedAt' in data) || (data.assignedAt is string && data.assignedAt.size() <= 64))
@@ -171,7 +171,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
         && (!('department' in data) || (data.department is string && data.department.size() <= 200))
-        && (!('assignedPortId' in data) || (data.assignedPortId is string && data.assignedPortId in ['', 'PORT-01', 'PORT-02']))
+        && (!('assignedPortId' in data) || (data.assignedPortId is string && (data.assignedPortId in ['', 'PORT-01', 'PORT-02'] || (data.assignedPortId == 'ALL' && data.role in ['BP_TRUC', 'BP_CHIHUY']))))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
         && (!('assignedAt' in data) || (data.assignedAt is string && data.assignedAt.size() <= 64))
         && (!('assignedVesselIds' in data) || (

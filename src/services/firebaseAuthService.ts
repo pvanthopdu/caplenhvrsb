@@ -163,7 +163,10 @@ export function mapFirestoreDocToUserAccount(
         ? data.assignedVesselIds.filter((v): v is string => typeof v === 'string').slice(0, 30)
         : undefined,
     assignedPortId:
-      !isSuperAdmin && (data.assignedPortId === 'PORT-01' || data.assignedPortId === 'PORT-02')
+      !isSuperAdmin &&
+      (data.assignedPortId === 'PORT-01' ||
+        data.assignedPortId === 'PORT-02' ||
+        (data.assignedPortId === 'ALL' && (rawRole === 'BP_TRUC' || rawRole === 'BP_CHIHUY')))
         ? data.assignedPortId
         : undefined,
     notes: sanitizeString(data.notes, 500) || undefined,
@@ -249,7 +252,11 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
         ? inv.assignedVesselIds.filter((v): v is string => typeof v === 'string').slice(0, 30)
         : [];
       const invitePortId =
-        inv.assignedPortId === 'PORT-01' || inv.assignedPortId === 'PORT-02' ? inv.assignedPortId : '';
+        inv.assignedPortId === 'PORT-01' ||
+        inv.assignedPortId === 'PORT-02' ||
+        (inv.assignedPortId === 'ALL' && (inviteRole === 'BP_TRUC' || inviteRole === 'BP_CHIHUY'))
+          ? inv.assignedPortId
+          : '';
       const inviteFullName = sanitizeString(inv.fullName, 150);
       const resolvedFullName =
         inviteFullName && inviteFullName.toLowerCase() !== emailPrefix.toLowerCase()
@@ -384,7 +391,11 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
         ? inv.assignedVesselIds.filter((v): v is string => typeof v === 'string').slice(0, 30)
         : [];
       const invitePortId =
-        inv.assignedPortId === 'PORT-01' || inv.assignedPortId === 'PORT-02' ? inv.assignedPortId : '';
+        inv.assignedPortId === 'PORT-01' ||
+        inv.assignedPortId === 'PORT-02' ||
+        (inv.assignedPortId === 'ALL' && (inviteRole === 'BP_TRUC' || inviteRole === 'BP_CHIHUY'))
+          ? inv.assignedPortId
+          : '';
       const inviteFullName = sanitizeString(inv.fullName, 150);
 
       updatePayload.role = inviteRole;
@@ -567,7 +578,7 @@ export async function assignUserPermissions(
     department: string;
     phone: string;
     assignedVesselIds?: string[];
-    assignedPortId?: 'PORT-01' | 'PORT-02' | '';
+    assignedPortId?: 'PORT-01' | 'PORT-02' | 'ALL' | '';
     notes?: string;
     status?: 'ACTIVE' | 'LOCKED';
   },
@@ -584,7 +595,9 @@ export async function assignUserPermissions(
       : [];
   const assignedPortId =
     PORT_BOUND_ROLES.includes(validRole) &&
-    (updates.assignedPortId === 'PORT-01' || updates.assignedPortId === 'PORT-02')
+    (updates.assignedPortId === 'PORT-01' ||
+      updates.assignedPortId === 'PORT-02' ||
+      (updates.assignedPortId === 'ALL' && (validRole === 'BP_TRUC' || validRole === 'BP_CHIHUY')))
       ? updates.assignedPortId
       : '';
 
@@ -617,7 +630,7 @@ export async function upsertGmailInvite(
     department?: string;
     phone?: string;
     assignedVesselIds?: string[];
-    assignedPortId?: 'PORT-01' | 'PORT-02' | '';
+    assignedPortId?: 'PORT-01' | 'PORT-02' | 'ALL' | '';
     notes?: string;
     status?: 'ACTIVE' | 'LOCKED';
   },
@@ -639,7 +652,9 @@ export async function upsertGmailInvite(
       : [];
   const assignedPortId =
     PORT_BOUND_ROLES.includes(validRole) &&
-    (input.assignedPortId === 'PORT-01' || input.assignedPortId === 'PORT-02')
+    (input.assignedPortId === 'PORT-01' ||
+      input.assignedPortId === 'PORT-02' ||
+      (input.assignedPortId === 'ALL' && (validRole === 'BP_TRUC' || validRole === 'BP_CHIHUY')))
       ? input.assignedPortId
       : '';
   const defaultName = normalizedEmail.split('@')[0];

@@ -68,11 +68,12 @@
         },
         "assignedPortId": {
           "type": "string",
-          "description": "Mã bến phụ trách (PORT-01 Đảo Lớn, PORT-02 Đảo Bé hoặc rỗng)",
+          "description": "Mã bến/khu vực phụ trách (PORT-01 Đảo Lớn, PORT-02 Đảo Bé, ALL Cả 2 đảo cho Biên phòng, hoặc rỗng)",
           "enum": [
             "",
             "PORT-01",
-            "PORT-02"
+            "PORT-02",
+            "ALL"
           ]
         },
         "notes": {
@@ -179,11 +180,12 @@
         },
         "assignedPortId": {
           "type": "string",
-          "description": "Mã bến phụ trách (PORT-01 Đảo Lớn, PORT-02 Đảo Bé hoặc rỗng)",
+          "description": "Mã bến/khu vực phụ trách (PORT-01 Đảo Lớn, PORT-02 Đảo Bé, ALL Cả 2 đảo cho Biên phòng, hoặc rỗng)",
           "enum": [
             "",
             "PORT-01",
-            "PORT-02"
+            "PORT-02",
+            "ALL"
           ]
         },
         "notes": {

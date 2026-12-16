@@ -372,7 +372,10 @@ export const BpAtSeaMonitorPage: React.FC<BpAtSeaMonitorPageProps> = ({ currentU
           const paxCount = sar.paxCount;
           const crewCount = sar.crewCount;
           const canConfirmArrivalHere =
-            currentUser.role === 'ADMIN' || !userPort || trip.arrivalPortId === userPort;
+            currentUser.role === 'ADMIN' ||
+            !userPort ||
+            userPort === 'ALL' ||
+            trip.arrivalPortId === userPort;
 
           return (
             <div

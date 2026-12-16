@@ -326,10 +326,16 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
     const activeStop = activeStopsMap.get(trip.id);
     const canControlDep =
       st === 'DA_CAP_PHEP' &&
-      (currentUser.role === 'ADMIN' || !userAssignedPort || trip.departurePortId === userAssignedPort);
+      (currentUser.role === 'ADMIN' ||
+        !userAssignedPort ||
+        userAssignedPort === 'ALL' ||
+        trip.departurePortId === userAssignedPort);
     const canConfirmArr =
       st === 'DA_XUAT_BEN' &&
-      (currentUser.role === 'ADMIN' || !userAssignedPort || trip.arrivalPortId === userAssignedPort);
+      (currentUser.role === 'ADMIN' ||
+        !userAssignedPort ||
+        userAssignedPort === 'ALL' ||
+        trip.arrivalPortId === userAssignedPort);
     const canLift =
       st === 'TAM_GIU_BIEN_PHONG' &&
       (activeStop
@@ -436,11 +442,11 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
               <span>
                 Bến phụ trách:{' '}
                 <strong className="text-[#0b2e66]">
-                  {userAssignedPort
+                  {userAssignedPort && userAssignedPort !== 'ALL'
                     ? userAssignedPort === 'PORT-01'
                       ? 'Đảo Lớn'
                       : 'Đảo Bé'
-                    : 'Đảo Lớn & Đảo Bé'}
+                    : 'Cả 2 đảo (Đảo Lớn & Đảo Bé)'}
                 </strong>
               </span>
             </span>

@@ -827,7 +827,7 @@ class Repository {
     email?: string;
     password?: string;
     assignedVesselIds?: string[];
-    assignedPortId?: 'PORT-01' | 'PORT-02';
+    assignedPortId?: 'PORT-01' | 'PORT-02' | 'ALL';
     notes?: string;
   }): { success: boolean; user?: UserAccount; error?: string } {
     const users = this.getAllUsers();
@@ -1699,7 +1699,7 @@ class Repository {
               (s.handoverNote || '').toLowerCase().includes(normalizedEmail)))
       );
       if (!matchedIdentity) return false;
-      if (s.portId && userPort && s.portId !== userPort) return false;
+      if (s.portId && userPort && userPort !== 'ALL' && s.portId !== userPort) return false;
       return true;
     });
 
@@ -1739,7 +1739,7 @@ class Repository {
       shiftType,
       shiftName: `Ca trực Biên phòng (Đăng nhập lúc ${loginTimeStr})`,
       roleGroup: 'BIEN_PHONG',
-      portId: userPort,
+      portId: userPort && userPort !== 'ALL' ? userPort : undefined,
       startTime: loginTimeStr,
       endTime: '23:59',
       startAt: dayStart.toISOString(),
@@ -1767,7 +1767,11 @@ class Repository {
       targetId: shiftId,
       shiftName: newShift.shiftName,
       details: `Cán bộ Biên phòng ${user.fullName} (${user.email || user.username}) đăng nhập thành công và tự động kích hoạt ca trực${
-        userPort ? ` tại ${userPort === 'PORT-01' ? 'Bến Đảo Lớn' : 'Bến Đảo Bé'}` : ''
+        userPort === 'ALL'
+          ? ' tại cả 2 đảo (Đảo Lớn & Đảo Bé)'
+          : userPort
+          ? ` tại ${userPort === 'PORT-01' ? 'Bến Đảo Lớn' : 'Bến Đảo Bé'}`
+          : ''
       }.`,
     });
 
@@ -1822,7 +1826,7 @@ class Repository {
       if (!inAssignees) return false;
       if (expectedGroup === 'BQL_CANG' || expectedGroup === 'BIEN_PHONG') {
         const userPort = getUserAssignedPortId(user);
-        if (s.portId && userPort && s.portId !== userPort) return false;
+        if (s.portId && userPort && userPort !== 'ALL' && s.portId !== userPort) return false;
       }
       return true;
     });
@@ -1860,7 +1864,7 @@ class Repository {
 
     if ((expectedGroup === 'BQL_CANG' || expectedGroup === 'BIEN_PHONG') && requiredPortId) {
       const userPort = getUserAssignedPortId(user);
-      if (userPort && userPort !== requiredPortId) {
+      if (userPort && userPort !== 'ALL' && userPort !== requiredPortId) {
         const portLabel = userPort === 'PORT-01' ? 'Đảo Lớn (Bến Lý Sơn)' : 'Đảo Bé (Bến An Bình)';
         return {
           allowed: false,
@@ -2025,11 +2029,11 @@ class Repository {
       const active = findActiveShiftAssignees('BIEN_PHONG', trip.departurePortId);
       const bpController = trip.bpDepartureControl?.controllerName || trip.bpDepartureControl?.checkedByName;
       const fallbackBp = allUsers
-        .filter(
-          (u) =>
-            (u.role === 'BP_TRUC' || u.role === 'BP_CHIHUY') &&
-            getUserAssignedPortId(u) === trip.departurePortId
-        )
+        .filter((u) => {
+          if (u.role !== 'BP_TRUC' && u.role !== 'BP_CHIHUY') return false;
+          const assigned = getUserAssignedPortId(u);
+          return assigned === 'ALL' || assigned === trip.departurePortId;
+        })
         .map((u) => u.fullName);
 
       const handlerName =
@@ -2055,11 +2059,11 @@ class Repository {
       const activeBp = findActiveShiftAssignees('BIEN_PHONG', trip.arrivalPortId);
       const activeBql = findActiveShiftAssignees('BQL_CANG', trip.arrivalPortId);
       const fallbackArrival = allUsers
-        .filter(
-          (u) =>
-            (u.role === 'BP_TRUC' || u.role === 'BP_CHIHUY') &&
-            getUserAssignedPortId(u) === trip.arrivalPortId
-        )
+        .filter((u) => {
+          if (u.role !== 'BP_TRUC' && u.role !== 'BP_CHIHUY') return false;
+          const assigned = getUserAssignedPortId(u);
+          return assigned === 'ALL' || assigned === trip.arrivalPortId;
+        })
         .map((u) => u.fullName);
 
       const handlerName =
@@ -4868,7 +4872,8 @@ class Repository {
       } else if (u.role !== role) {
         return false;
       }
-      if (portId && getUserAssignedPortId(u) && getUserAssignedPortId(u) !== portId) {
+      const assignedPort = getUserAssignedPortId(u);
+      if (portId && assignedPort && assignedPort !== 'ALL' && assignedPort !== portId) {
         return false;
       }
       return true;

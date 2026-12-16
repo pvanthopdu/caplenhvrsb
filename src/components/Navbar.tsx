@@ -80,7 +80,13 @@ export const Navbar: React.FC<NavbarProps> = ({
   const activeShift = isShiftRole ? repository.getActiveShiftForUser(currentUser) : undefined;
   const assignedPortId = getUserAssignedPortId(currentUser);
   const assignedPortLabel =
-    assignedPortId === 'PORT-01' ? 'Bến Đảo Lớn' : assignedPortId === 'PORT-02' ? 'Bến Đảo Bé' : undefined;
+    assignedPortId === 'ALL'
+      ? 'Cả 2 đảo (Đảo Lớn & Đảo Bé)'
+      : assignedPortId === 'PORT-01'
+      ? 'Bến Đảo Lớn'
+      : assignedPortId === 'PORT-02'
+      ? 'Bến Đảo Bé'
+      : undefined;
   const canEditOwnProfile = currentUser.role !== 'UNASSIGNED' && currentUser.status !== 'LOCKED';
   const ownedVessels =
     currentUser.role === 'CAPTAIN'

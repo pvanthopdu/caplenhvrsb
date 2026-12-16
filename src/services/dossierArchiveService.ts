@@ -673,21 +673,21 @@ export const dossierArchiveService = {
       let permitPdfServerPath = trip.issuedPdfServerPath;
       let permitPdfBlob: Blob | undefined = options.uploadedPermitFile || undefined;
 
-      // 1. Lưu bản Word (.doc) chính thức của dự thảo / giấy phép vào thư mục lenh-cap-phep/
-      const wordDoc = buildOrderWordDocument(trip, options.vessel);
+      // 1. Lưu bản Word (.docx) chính thức của dự thảo / giấy phép vào thư mục lenh-cap-phep/
+      const wordDoc = await buildOrderWordDocument(trip, options.vessel);
       const wordFileName =
         options.stage === 'PERMIT_ISSUED' && trip.orderNumber
-          ? `Giay_Phep_Roi_Cang_${trip.orderNumber.replace(/[\/\\\s]+/g, '_')}.doc`
-          : `Du_Thao_Giay_Phep_${cleanCode}.doc`;
+          ? `Giay_Phep_Roi_Cang_${trip.orderNumber.replace(/[\/\\\s]+/g, '_')}.docx`
+          : `Du_Thao_Giay_Phep_${cleanCode}.docx`;
 
       await this.uploadBlobToDossier(cleanCode, 'lenh-cap-phep', wordDoc.blob, {
         fileName: wordFileName,
-        mimeType: 'application/msword',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         category: options.stage === 'PERMIT_ISSUED' ? 'ISSUED_ORDER_DOC' : 'DRAFT_ORDER_DOC',
         categoryName:
           options.stage === 'PERMIT_ISSUED'
-            ? 'Giấy phép rời cảng (Word lưu trữ)'
-            : 'Dự thảo Giấy phép đã duyệt (Word)',
+            ? 'Giấy phép rời cảng (Word .docx lưu trữ)'
+            : 'Dự thảo Giấy phép đã duyệt (Word .docx)',
         note:
           options.stage === 'PERMIT_ISSUED'
             ? `Tự động lưu trữ khi phát hành Giấy phép số ${trip.orderNumber || cleanCode}`

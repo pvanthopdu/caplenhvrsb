@@ -1619,14 +1619,19 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
     setActionSuccessMsg(`Đã THU HỒI Giấy phép số ${trip.orderNumber}. Biên phòng và Chủ tàu đã nhận cảnh báo.`);
   };
 
-  const handleDownloadWordOrder = () => {
+  const handleDownloadWordOrder = async () => {
     if (isPermitLocked) return;
-    downloadOrderWord(trip, vessel, permitOrderNumber);
-    setActionSuccessMsg(
-      `Đã xuất tệp Word (.doc) dự thảo Giấy phép số ${
-        permitOrderNumber.trim() || trip.orderNumber || repository.getSuggestedNextPermitNumber(trip.departurePortId)
-      } (chưa đóng dấu đỏ) để Chuyên viên trình ký trên phần mềm Office.`
-    );
+    setActionErrorMsg(null);
+    try {
+      await downloadOrderWord(trip, vessel, permitOrderNumber, { omitIslandInfo: true });
+      setActionSuccessMsg(
+        `Đã xuất tệp Word (.docx) dự thảo Giấy phép số ${
+          permitOrderNumber.trim() || trip.orderNumber || repository.getSuggestedNextPermitNumber(trip.departurePortId)
+        } (chưa đóng dấu đỏ) để Chuyên viên trình ký trên phần mềm Office.`
+      );
+    } catch {
+      setActionErrorMsg('Không thể xuất tệp Word (.docx). Vui lòng thử lại.');
+    }
   };
 
   const handleDownloadPdfOrder = async () => {
@@ -2555,11 +2560,11 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={handleDownloadWordOrder}
+                      onClick={() => void handleDownloadWordOrder()}
                       className="flex-1 min-w-[92px] py-1.5 px-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl font-bold flex items-center justify-center gap-1 cursor-pointer text-[11px]"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      Xuất Word
+                      Xuất Word (.docx)
                     </button>
                     <button
                       type="button"
@@ -3554,6 +3559,7 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
                   trip={trip}
                   vessel={vessel}
                   isDraftForSignature={true}
+                  omitIslandInfo={true}
                   orderNumberOverride={isPermitLocked ? trip.orderNumber : permitOrderNumber}
                   canEditOrderNumber={canEditPermitDraft}
                   onSaveOrderNumber={(nextNum) => handleSaveDraftOrderNumber(nextNum, true)}
@@ -3584,6 +3590,7 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
               vessel={vessel}
               showActions={false}
               isDraftForSignature={true}
+              omitIslandInfo={true}
               orderNumberOverride={permitOrderNumber}
             />
           </div>,

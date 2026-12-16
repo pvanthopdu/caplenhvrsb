@@ -18,7 +18,7 @@ export type UserRole =
   | 'BP_TRUC'         // Cán bộ trực Biên phòng (BIEN_PHONG - kiểm soát cuối cùng tại bến)
   | 'BP_CHIHUY';      // Chỉ huy Đồn Biên phòng (BIEN_PHONG)
 
-export type PortId = 'PORT-01' | 'PORT-02' | string;
+export type PortId = 'PORT-01' | 'PORT-02' | 'ALL' | string;
 
 export interface UserAccount {
   id: string;
@@ -34,7 +34,7 @@ export interface UserAccount {
   signatureImage?: string;
   sealImage?: string;
   assignedVesselIds?: string[]; // Dành cho Thuyền trưởng / Chủ tàu (1 tàu duy nhất)
-  assignedPortId?: PortId;      // Dành cho BQL_CANG và BIEN_PHONG (PORT-01 Đảo Lớn | PORT-02 Đảo Bé)
+  assignedPortId?: PortId;      // Dành cho BQL_CANG (PORT-01 | PORT-02) và BIEN_PHONG (PORT-01 Đảo Lớn | PORT-02 Đảo Bé | ALL Cả 2 đảo)
   status?: 'ACTIVE' | 'LOCKED';
   isActive?: boolean;
   assignedByEmail?: string;

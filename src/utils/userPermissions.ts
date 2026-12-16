@@ -114,11 +114,24 @@ export function getCaptainAssignedVesselId(
   return getUserAccessibleVesselIds(user, allVessels, allCrew)[0];
 }
 
+export const ALL_ISLANDS_PORT_ID = 'ALL' as const;
+
+export function isAllIslandsPortId(portId?: string | null): boolean {
+  return portId === ALL_ISLANDS_PORT_ID;
+}
+
 /**
  * Lấy ID bến được phân công cho BQL_CANG hoặc BIEN_PHONG.
+ * Riêng Biên phòng (BP_TRUC, BP_CHIHUY) có thể được gán 'PORT-01' (Đảo Lớn), 'PORT-02' (Đảo Bé), hoặc 'ALL' (Cả 2 đảo).
  */
 export function getUserAssignedPortId(user?: UserAccount | null): PortId | undefined {
   if (!user) return undefined;
+  if (user.assignedPortId === ALL_ISLANDS_PORT_ID) {
+    if (user.role === 'BP_TRUC' || user.role === 'BP_CHIHUY') {
+      return ALL_ISLANDS_PORT_ID;
+    }
+    return 'PORT-01';
+  }
   if (user.assignedPortId) return user.assignedPortId;
   if (!['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(user.role)) return undefined;
   const dept = (user.department || '').toLowerCase();
@@ -135,14 +148,14 @@ export function getUserAssignedPortId(user?: UserAccount | null): PortId | undef
 export function isTripAtAssignedDeparturePort(user: UserAccount, trip: TripRecord): boolean {
   if (!['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(user.role)) return true;
   const assignedPort = getUserAssignedPortId(user);
-  if (!assignedPort) return true;
+  if (!assignedPort || assignedPort === ALL_ISLANDS_PORT_ID) return true;
   return trip.departurePortId === assignedPort;
 }
 
 export function isTripAtAssignedArrivalPort(user: UserAccount, trip: TripRecord): boolean {
   if (!['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(user.role)) return true;
   const assignedPort = getUserAssignedPortId(user);
-  if (!assignedPort) return true;
+  if (!assignedPort || assignedPort === ALL_ISLANDS_PORT_ID) return true;
   return trip.arrivalPortId === assignedPort;
 }
 

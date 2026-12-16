@@ -132,6 +132,7 @@ const SHIFT_PRESETS: {
 const PORT_LABEL: Record<PortId, string> = {
   'PORT-01': 'Bến Đảo Lớn (Lý Sơn)',
   'PORT-02': 'Bến Đảo Bé (An Bình)',
+  ALL: 'Cả 2 đảo (Đảo Lớn & Đảo Bé)',
 };
 
 export function computeShiftHours(shift: DutyShift): number {
@@ -365,7 +366,9 @@ export const DutySchedulePage: React.FC<{ currentUser: UserAccount }> = ({ curre
       date: dateFilter || new Date().toISOString().slice(0, 10),
       roleGroup: initialGroup,
       portId: ROLE_GROUP_META[initialGroup].requiresPort
-        ? (currentUser.assignedPortId as PortId) || 'PORT-01'
+        ? currentUser.assignedPortId === 'PORT-01' || currentUser.assignedPortId === 'PORT-02'
+          ? (currentUser.assignedPortId as PortId)
+          : 'PORT-01'
         : '',
       shiftType: 'MORNING',
       shiftName: 'Ca sáng (05:30 - 12:30)',
