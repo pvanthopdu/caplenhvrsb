@@ -85,6 +85,7 @@ import {
   triggerPrintOrder,
   downloadOrderWord,
   downloadOrderPdf,
+  resolvePermitArrivalPort,
 } from '../utils/exportUtils';
 import { dossierArchiveService } from '../services/dossierArchiveService';
 import { fileStorageService } from '../services/fileStorageService';
@@ -1723,7 +1724,8 @@ export const InternalWorkflowPage: React.FC<InternalWorkflowPageProps> = ({
             <p className="text-[11.5px] text-blue-100 flex flex-wrap items-center gap-1.5 leading-snug">
               <MapPin className="w-3.5 h-3.5 text-[#fde68a] shrink-0" />
               <span>
-                Tuyến {trip.routeName} • Rời {trip.departurePortName} • Dự kiến:{' '}
+                Tuyến {trip.routeName} • Rời {repository.getPortById(trip.departurePortId)?.name || trip.departurePortName} → Đến{' '}
+                <strong className="text-white">{resolvePermitArrivalPort(trip, { omitIslandInfo: true })}</strong> • Dự kiến:{' '}
                 <strong className="text-white tabular-nums">{formatDateTime(trip.scheduledDepartureTime)}</strong>
               </span>
             </p>

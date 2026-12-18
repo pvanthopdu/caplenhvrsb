@@ -24,8 +24,8 @@ import {
   exportPassengersToExcel,
   downloadOrderWord,
   downloadOrderPdf,
-  formatDeparturePortAsCang,
-  stripIslandInfoFromPermitPort,
+  resolvePermitDeparturePort,
+  resolvePermitArrivalPort,
 } from '../utils/exportUtils';
 
 interface DigitalOrderA4Props {
@@ -146,12 +146,12 @@ export const DigitalOrderA4: React.FC<DigitalOrderA4Props> = ({
       : `${Number.isInteger(cargoVal) ? String(cargoVal).padStart(2, '0') : cargoVal} tấn`;
 
   const shouldOmitIslandInfo = omitIslandInfo ?? isDraftForSignature;
-  const departurePortAsCang = shouldOmitIslandInfo
-    ? stripIslandInfoFromPermitPort(trip.departurePortName, { asCang: true })
-    : formatDeparturePortAsCang(trip.departurePortName);
-  const arrivalPortDisplay = shouldOmitIslandInfo
-    ? stripIslandInfoFromPermitPort(trip.arrivalPortName, { asCang: false })
-    : (trip.arrivalPortName || '').trim();
+  const departurePortAsCang = resolvePermitDeparturePort(trip, {
+    omitIslandInfo: shouldOmitIslandInfo,
+  });
+  const arrivalPortDisplay = resolvePermitArrivalPort(trip, {
+    omitIslandInfo: shouldOmitIslandInfo,
+  });
   const grossTonnageStr = trip.grossTonnage
     ? `${trip.grossTonnage}`
     : vesselObj?.grossTonnage

@@ -62,8 +62,8 @@ export function stripIslandInfoFromPermitPort(
     .replace(/^[\s,–—-]+|[\s,–—-]+$/g, '')
     .trim();
 
-  // Nếu sau khi bỏ "Đảo Lớn"/"Đảo Bé" chỉ còn tiền tố "Bến"/"Cảng" hoặc rỗng thì bù địa danh chuẩn
-  if (!cleaned || /^(?:bến\s+cảng|bến|cảng)$/iu.test(cleaned)) {
+  // Nếu sau khi bỏ "Đảo Lớn"/"Đảo Bé" chỉ còn tiền tố "Bến"/"Cảng"/"Cầu cập" hoặc rỗng thì bù địa danh chuẩn
+  if (!cleaned || /^(?:bến\s+cảng|bến|cảng|cầu\s+cập)$/iu.test(cleaned)) {
     const prefix = cleaned ? `${cleaned} ` : '';
     if (hadDaoBe) {
       cleaned = `${prefix}An Bình`.trim();
@@ -73,6 +73,50 @@ export function stripIslandInfoFromPermitPort(
   }
 
   return options?.asCang ? formatDeparturePortAsCang(cleaned) : cleaned;
+}
+
+const LEGACY_AN_BINH_PORT_REGEX =
+  /^bến\s+(?:đảo\s+bé\s*\(\s*an\s+bình\s*\)|an\s+bình(?:\s*\(\s*đảo\s+bé\s*\))?|cập\s+tàu\s+an\s+bình(?:\s*\(\s*đảo\s+bé\s*\))?)$/iu;
+
+/**
+ * Lấy tên Cảng rời (Thời gian rời cảng) ưu tiên theo danh mục bến cảng hiện hành của hệ thống.
+ */
+export function resolvePermitDeparturePort(
+  trip: Pick<TripRecord, 'departurePortId' | 'departurePortName'>,
+  options?: { omitIslandInfo?: boolean }
+): string {
+  const systemPort = trip.departurePortId
+    ? repository.getPortById(trip.departurePortId)
+    : undefined;
+  const rawName = (systemPort?.name || trip.departurePortName || '').trim();
+  if (!rawName) return '';
+  const shouldOmitIslandInfo = options?.omitIslandInfo ?? true;
+  return shouldOmitIslandInfo
+    ? stripIslandInfoFromPermitPort(rawName, { asCang: true })
+    : formatDeparturePortAsCang(rawName);
+}
+
+/**
+ * Lấy tên Cảng đến theo đúng thông tin bến cảng của hệ thống.
+ * - Đối với nhóm Chuyên viên Phòng An toàn giao thông: ưu tiên tên cảng đang cấu hình trong hệ thống
+ *   (giữ nguyên nguyên văn tên cảng hệ thống, không cắt mất chữ "Đảo Bé"), đồng thời chuẩn hóa
+ *   tên cũ "Bến An Bình" / "Bến Đảo Bé (An Bình)" thành "Cầu cập Đảo Bé".
+ */
+export function resolvePermitArrivalPort(
+  trip: Pick<TripRecord, 'arrivalPortId' | 'arrivalPortName'>,
+  options?: { omitIslandInfo?: boolean }
+): string {
+  const systemPort = trip.arrivalPortId
+    ? repository.getPortById(trip.arrivalPortId)
+    : undefined;
+  const rawName = (systemPort?.name || trip.arrivalPortName || '').trim();
+  if (!rawName) return '';
+
+  const shouldUseOfficerRule = options?.omitIslandInfo ?? true;
+  if (shouldUseOfficerRule && LEGACY_AN_BINH_PORT_REGEX.test(rawName)) {
+    return 'Cầu cập Đảo Bé';
+  }
+  return rawName;
 }
 
 /**
@@ -295,12 +339,12 @@ export async function buildOrderWordDocument(
   const transitCargoValue =
     trip.hasTransitCargo && trip.cargoDescription ? trip.cargoDescription.trim() : '';
   const shouldOmitIslandInfo = options?.omitIslandInfo ?? true;
-  const departurePortAsCang = shouldOmitIslandInfo
-    ? stripIslandInfoFromPermitPort(trip.departurePortName, { asCang: true })
-    : formatDeparturePortAsCang(trip.departurePortName);
-  const arrivalPortDisplay = shouldOmitIslandInfo
-    ? stripIslandInfoFromPermitPort(trip.arrivalPortName, { asCang: false })
-    : (trip.arrivalPortName || '').trim();
+  const departurePortAsCang = resolvePermitDeparturePort(trip, {
+    omitIslandInfo: shouldOmitIslandInfo,
+  });
+  const arrivalPortDisplay = resolvePermitArrivalPort(trip, {
+    omitIslandInfo: shouldOmitIslandInfo,
+  });
   const grossTonnageStr = trip.grossTonnage
     ? `${trip.grossTonnage}`
     : vessel?.grossTonnage
@@ -1108,14 +1152,14 @@ export function buildPermitArchivePdfBlob(
   options?: { omitIslandInfo?: boolean }
 ): { fileName: string; blob: Blob } {
   const shouldOmitIslandInfo = options?.omitIslandInfo ?? true;
-  const departurePortText = shouldOmitIslandInfo
-    ? stripIslandInfoFromPermitPort(trip.departurePortName, { asCang: true })
-    : formatDeparturePortAsCang(trip.departurePortName);
-  const arrivalPortText = shouldOmitIslandInfo
-    ? stripIslandInfoFromPermitPort(trip.arrivalPortName, { asCang: false })
-    : (trip.arrivalPortName || '').trim();
+  const departurePortText = resolvePermitDeparturePort(trip, {
+    omitIslandInfo: shouldOmitIslandInfo,
+  });
+  const arrivalPortText = resolvePermitArrivalPort(trip, {
+    omitIslandInfo: shouldOmitIslandInfo,
+  });
   const routeText = shouldOmitIslandInfo
-    ? formatPermitRouteWithoutIsland(trip.routeName, trip.departurePortName, trip.arrivalPortName)
+    ? `${departurePortText} → ${arrivalPortText}`
     : trip.routeName || `${departurePortText} → ${arrivalPortText}`;
   const signerCfg = repository.getPermitSignerConfig();
   const signerName =
