@@ -78,8 +78,10 @@ import {
   getRequiredPortIdForTripAction,
   getUserAccessibleVesselIds,
   getUserAssignedPortId,
+  getUserAssignedPortIds,
   isTripAccessibleToUser,
   isTripMyActionTask,
+  isUserAssignedToPort,
   normalizeStatus,
 } from '../utils/userPermissions';
 import { dossierArchiveService } from './dossierArchiveService';
@@ -647,10 +649,15 @@ class Repository {
       if (sanitizedDept !== u.department) {
         needsSave = true;
       }
+      const normalizedPortIds =
+        Array.isArray(u.assignedPortIds) && u.assignedPortIds.length > 0
+          ? u.assignedPortIds
+          : undefined;
       return {
         ...u,
         department: sanitizedDept,
         assignedPortId: u.assignedPortId || getUserAssignedPortId(u),
+        assignedPortIds: normalizedPortIds,
         status: u.status || 'ACTIVE',
         isActive: u.isActive !== undefined ? u.isActive : u.status !== 'LOCKED',
         createdAt: u.createdAt || '2026-10-01T08:00:00+07:00',
@@ -677,6 +684,10 @@ class Repository {
         ...raw,
         department: raw.department ? this.sanitizeDepartmentName(raw.department) : raw.department,
         assignedPortId: raw.assignedPortId || getUserAssignedPortId(raw),
+        assignedPortIds:
+          Array.isArray(raw.assignedPortIds) && raw.assignedPortIds.length > 0
+            ? raw.assignedPortIds
+            : undefined,
       };
     }
     return {
@@ -684,6 +695,12 @@ class Repository {
       ...latest,
       department: this.sanitizeDepartmentName(latest.department || raw.department),
       assignedPortId: latest.assignedPortId || raw.assignedPortId || getUserAssignedPortId(latest),
+      assignedPortIds:
+        Array.isArray(latest.assignedPortIds) && latest.assignedPortIds.length > 0
+          ? latest.assignedPortIds
+          : Array.isArray(raw.assignedPortIds) && raw.assignedPortIds.length > 0
+          ? raw.assignedPortIds
+          : undefined,
     };
   }
 
@@ -827,7 +844,8 @@ class Repository {
     email?: string;
     password?: string;
     assignedVesselIds?: string[];
-    assignedPortId?: 'PORT-01' | 'PORT-02' | 'ALL';
+    assignedPortId?: PortId;
+    assignedPortIds?: PortId[];
     notes?: string;
   }): { success: boolean; user?: UserAccount; error?: string } {
     const users = this.getAllUsers();
@@ -841,6 +859,13 @@ class Repository {
       return { success: false, error: `Email "${userData.email}" đã được đăng ký.` };
     }
 
+    const cleanedPortIds =
+      Array.isArray(userData.assignedPortIds) && userData.assignedPortIds.length > 0
+        ? Array.from(new Set(userData.assignedPortIds.filter(Boolean)))
+        : userData.assignedPortId && userData.assignedPortId !== 'ALL'
+        ? [userData.assignedPortId]
+        : undefined;
+
     const newUser: UserAccount = {
       id: `USR-${Date.now().toString().slice(-5)}`,
       username: userData.username.trim(),
@@ -852,7 +877,8 @@ class Repository {
       email: cleanEmail,
       avatar: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(userData.fullName)}`,
       assignedVesselIds: userData.assignedVesselIds,
-      assignedPortId: userData.assignedPortId,
+      assignedPortId: userData.assignedPortId || cleanedPortIds?.[0],
+      assignedPortIds: cleanedPortIds,
       status: 'ACTIVE',
       isActive: true,
       createdAt: new Date().toISOString(),
@@ -1342,7 +1368,12 @@ class Repository {
     const pattern =
       (override?.pattern ?? cfg.pattern).trim() || DEFAULT_PERMIT_NUMBER_PATTERN;
     const year = override?.year ?? new Date().getFullYear();
-    const route = departurePortId === 'PORT-02' ? 'AB-LS' : 'LS-AB';
+    const matchedRoute = departurePortId
+      ? this.getRoutes().find((r) => r.fromPortId === departurePortId)
+      : undefined;
+    const route =
+      matchedRoute?.code?.trim().toUpperCase() ||
+      (departurePortId === 'PORT-02' ? 'AB-LS' : 'LS-AB');
     const seqStr = String(safeSeq).padStart(pad, '0');
 
     if (pattern.includes('{seq}')) {
@@ -1684,7 +1715,7 @@ class Repository {
     if (user.role !== 'BP_TRUC' && user.role !== 'BP_CHIHUY') return undefined;
     if (user.status === 'LOCKED' || user.isActive === false) return undefined;
 
-    const userPort = getUserAssignedPortId(user);
+    const userPorts = getUserAssignedPortIds(user);
     const normalizedEmail = (user.email || '').trim().toLowerCase();
     const shifts = this.getDutyShifts();
 
@@ -1699,7 +1730,7 @@ class Repository {
               (s.handoverNote || '').toLowerCase().includes(normalizedEmail)))
       );
       if (!matchedIdentity) return false;
-      if (s.portId && userPort && userPort !== 'ALL' && s.portId !== userPort) return false;
+      if (s.portId && !isUserAssignedToPort(user, s.portId)) return false;
       return true;
     });
 
@@ -1732,6 +1763,10 @@ class Repository {
     const safeUid = (user.id || normalizedEmail || 'bp').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16);
     const shiftId = `SHIFT-BP-LOGIN-${localDateStr}-${safeUid}`;
 
+    const singlePortId =
+      userPorts.length === 1 && userPorts[0] !== 'ALL' ? userPorts[0] : undefined;
+    const assignedPortsLabel = this.getUserAssignedPortsLabel(user);
+
     const newShift: DutyShift = {
       id: shiftId,
       date: localDateStr,
@@ -1739,7 +1774,7 @@ class Repository {
       shiftType,
       shiftName: `Ca trực Biên phòng (Đăng nhập lúc ${loginTimeStr})`,
       roleGroup: 'BIEN_PHONG',
-      portId: userPort && userPort !== 'ALL' ? userPort : undefined,
+      portId: singlePortId,
       startTime: loginTimeStr,
       endTime: '23:59',
       startAt: dayStart.toISOString(),
@@ -1767,11 +1802,7 @@ class Repository {
       targetId: shiftId,
       shiftName: newShift.shiftName,
       details: `Cán bộ Biên phòng ${user.fullName} (${user.email || user.username}) đăng nhập thành công và tự động kích hoạt ca trực${
-        userPort === 'ALL'
-          ? ' tại cả 2 đảo (Đảo Lớn & Đảo Bé)'
-          : userPort
-          ? ` tại ${userPort === 'PORT-01' ? 'Bến Đảo Lớn' : 'Bến Đảo Bé'}`
-          : ''
+        assignedPortsLabel ? ` tại ${assignedPortsLabel}` : ''
       }.`,
     });
 
@@ -1825,8 +1856,7 @@ class Repository {
       );
       if (!inAssignees) return false;
       if (expectedGroup === 'BQL_CANG' || expectedGroup === 'BIEN_PHONG') {
-        const userPort = getUserAssignedPortId(user);
-        if (s.portId && userPort && userPort !== 'ALL' && s.portId !== userPort) return false;
+        if (s.portId && !isUserAssignedToPort(user, s.portId)) return false;
       }
       return true;
     });
@@ -1863,9 +1893,8 @@ class Repository {
     const activeShift = this.getActiveShiftForUser(user, now);
 
     if ((expectedGroup === 'BQL_CANG' || expectedGroup === 'BIEN_PHONG') && requiredPortId) {
-      const userPort = getUserAssignedPortId(user);
-      if (userPort && userPort !== 'ALL' && userPort !== requiredPortId) {
-        const portLabel = userPort === 'PORT-01' ? 'Đảo Lớn (Bến Lý Sơn)' : 'Đảo Bé (Bến An Bình)';
+      if (!isUserAssignedToPort(user, requiredPortId)) {
+        const portLabel = this.getUserAssignedPortsLabel(user) || 'bến được phân công';
         return {
           allowed: false,
           shift: activeShift,
@@ -1963,7 +1992,7 @@ class Repository {
     if (st === 'CHO_KIEM_TRA' || st === 'TRA_BQL_CANG') {
       const active = findActiveShiftAssignees('BQL_CANG', trip.departurePortId);
       const fallbackUsers = allUsers
-        .filter((u) => u.role === 'PORT_STAFF' && getUserAssignedPortId(u) === trip.departurePortId)
+        .filter((u) => u.role === 'PORT_STAFF' && isUserAssignedToPort(u, trip.departurePortId))
         .map((u) => u.fullName);
       let handlerName = '';
       if (active.names.length > 0) {
@@ -2029,11 +2058,11 @@ class Repository {
       const active = findActiveShiftAssignees('BIEN_PHONG', trip.departurePortId);
       const bpController = trip.bpDepartureControl?.controllerName || trip.bpDepartureControl?.checkedByName;
       const fallbackBp = allUsers
-        .filter((u) => {
-          if (u.role !== 'BP_TRUC' && u.role !== 'BP_CHIHUY') return false;
-          const assigned = getUserAssignedPortId(u);
-          return assigned === 'ALL' || assigned === trip.departurePortId;
-        })
+        .filter(
+          (u) =>
+            (u.role === 'BP_TRUC' || u.role === 'BP_CHIHUY') &&
+            isUserAssignedToPort(u, trip.departurePortId)
+        )
         .map((u) => u.fullName);
 
       const handlerName =
@@ -2059,11 +2088,11 @@ class Repository {
       const activeBp = findActiveShiftAssignees('BIEN_PHONG', trip.arrivalPortId);
       const activeBql = findActiveShiftAssignees('BQL_CANG', trip.arrivalPortId);
       const fallbackArrival = allUsers
-        .filter((u) => {
-          if (u.role !== 'BP_TRUC' && u.role !== 'BP_CHIHUY') return false;
-          const assigned = getUserAssignedPortId(u);
-          return assigned === 'ALL' || assigned === trip.arrivalPortId;
-        })
+        .filter(
+          (u) =>
+            (u.role === 'BP_TRUC' || u.role === 'BP_CHIHUY') &&
+            isUserAssignedToPort(u, trip.arrivalPortId)
+        )
         .map((u) => u.fullName);
 
       const handlerName =
@@ -4872,8 +4901,7 @@ class Repository {
       } else if (u.role !== role) {
         return false;
       }
-      const assignedPort = getUserAssignedPortId(u);
-      if (portId && assignedPort && assignedPort !== 'ALL' && assignedPort !== portId) {
+      if (portId && !isUserAssignedToPort(u, portId)) {
         return false;
       }
       return true;
@@ -5004,6 +5032,181 @@ class Repository {
   public getPorts(): PortLocation[] {
     return this.getItem<PortLocation[]>(STORAGE_KEYS.PORTS, DEFAULT_PORTS);
   }
+
+  public getPortById(portId?: string): PortLocation | undefined {
+    if (!portId) return undefined;
+    return this.getPorts().find((p) => p.id === portId);
+  }
+
+  public getPortDisplayName(portId?: string): string {
+    if (!portId) return '---';
+    if (portId === 'ALL') return 'Cả 2 đảo (Đảo Lớn & Đảo Bé)';
+    const matched = this.getPortById(portId);
+    if (matched) return matched.name;
+    if (portId === 'PORT-01') return 'Bến cảng Lý Sơn (Đảo Lớn)';
+    if (portId === 'PORT-02') return 'Bến Đảo Bé (An Bình)';
+    return portId;
+  }
+
+  public getUserAssignedPortsLabel(user?: UserAccount | null): string {
+    if (!user) return '';
+    const portIds = getUserAssignedPortIds(user);
+    if (portIds.length === 0) return '';
+    if (portIds.includes('ALL')) {
+      return 'Cả 2 đảo (Đảo Lớn & Đảo Bé)';
+    }
+    return portIds.map((id) => this.getPortDisplayName(id)).join(', ');
+  }
+
+  public generateNextPortId(): string {
+    const existingIds = new Set(this.getPorts().map((p) => p.id));
+    for (let i = 1; i <= 999; i++) {
+      const candidate = `PORT-${String(i).padStart(2, '0')}`;
+      if (!existingIds.has(candidate)) return candidate;
+    }
+    return `PORT-${Date.now().toString().slice(-6)}`;
+  }
+
+  public buildRouteIdentityFromPorts(
+    fromPort: PortLocation,
+    toPort: PortLocation
+  ): { code: string; name: string } {
+    const cleanFromCode = (fromPort.code || fromPort.id)
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+    const cleanToCode = (toPort.code || toPort.id)
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+    const code = `${cleanFromCode || 'B1'}-${cleanToCode || 'B2'}`;
+    const name = `Tuyến ${fromPort.name.trim()} → ${toPort.name.trim()}`;
+    return { code, name };
+  }
+
+  public savePort(
+    port: PortLocation,
+    options?: { syncLinkedRoutes?: boolean; syncRouteCodes?: boolean }
+  ): { port: PortLocation; syncedRoutesCount: number } {
+    const list = this.getPorts();
+    const normalized: PortLocation = {
+      id: (port.id || '').trim() || this.generateNextPortId(),
+      code: port.code.trim().toUpperCase(),
+      name: port.name.trim(),
+      island: port.island.trim(),
+      description: port.description.trim(),
+      isOperating: port.isOperating !== false,
+    };
+    const idx = list.findIndex((p) => p.id === normalized.id);
+    if (idx >= 0) list[idx] = normalized;
+    else list.push(normalized);
+    this.setItem(STORAGE_KEYS.PORTS, list);
+
+    let syncedRoutesCount = 0;
+    if (options?.syncLinkedRoutes) {
+      const routes = this.getRoutes();
+      const updatedRoutes = routes.map((route) => {
+        if (route.fromPortId !== normalized.id && route.toPortId !== normalized.id) {
+          return route;
+        }
+        const fromPort = list.find((p) => p.id === route.fromPortId);
+        const toPort = list.find((p) => p.id === route.toPortId);
+        if (!fromPort || !toPort) return route;
+        const identity = this.buildRouteIdentityFromPorts(fromPort, toPort);
+        const nextCode =
+          options.syncRouteCodes &&
+          !routes.some(
+            (other) =>
+              other.id !== route.id &&
+              other.code.trim().toUpperCase() === identity.code.toUpperCase()
+          )
+            ? identity.code
+            : route.code;
+        if (route.name !== identity.name || route.code !== nextCode) {
+          syncedRoutesCount += 1;
+          return {
+            ...route,
+            name: identity.name,
+            code: nextCode,
+          };
+        }
+        return route;
+      });
+      if (syncedRoutesCount > 0) {
+        this.setItem(STORAGE_KEYS.ROUTES, updatedRoutes);
+      }
+    }
+
+    this.emitUserMutation();
+    return { port: normalized, syncedRoutesCount };
+  }
+
+  public deletePort(portId: string): {
+    ok: boolean;
+    error?: string;
+    linkedRoutes?: MaritimeRoute[];
+  } {
+    const ports = this.getPorts();
+    const routes = this.getRoutes();
+    const linkedRoutes = routes.filter(
+      (r) => r.fromPortId === portId || r.toPortId === portId
+    );
+    if (linkedRoutes.length > 0) {
+      return {
+        ok: false,
+        linkedRoutes,
+        error: `Không thể xóa bến cảng này vì đang được sử dụng bởi ${linkedRoutes.length} tuyến vận tải hành khách. Vui lòng chỉnh sửa hoặc xóa các tuyến liên kết trước.`,
+      };
+    }
+    if (ports.length <= 2) {
+      return {
+        ok: false,
+        error: 'Hệ thống cần tối thiểu 2 bến cảng để thiết lập tuyến vận tải hành khách.',
+      };
+    }
+    this.setItem(
+      STORAGE_KEYS.PORTS,
+      ports.filter((p) => p.id !== portId)
+    );
+    this.emitUserMutation();
+    return { ok: true };
+  }
+
+  public syncAllRoutesFromPorts(options?: { syncCodes?: boolean }): number {
+    const ports = this.getPorts();
+    const routes = this.getRoutes();
+    let updatedCount = 0;
+    const usedCodes = new Set<string>();
+    const nextRoutes = routes.map((route) => {
+      const fromPort = ports.find((p) => p.id === route.fromPortId);
+      const toPort = ports.find((p) => p.id === route.toPortId);
+      if (!fromPort || !toPort) {
+        usedCodes.add(route.code.trim().toUpperCase());
+        return route;
+      }
+      const identity = this.buildRouteIdentityFromPorts(fromPort, toPort);
+      let nextCode = route.code;
+      if (options?.syncCodes && !usedCodes.has(identity.code.toUpperCase())) {
+        nextCode = identity.code;
+      }
+      usedCodes.add(nextCode.trim().toUpperCase());
+      if (route.name !== identity.name || route.code !== nextCode) {
+        updatedCount += 1;
+        return {
+          ...route,
+          name: identity.name,
+          code: nextCode,
+        };
+      }
+      return route;
+    });
+    if (updatedCount > 0) {
+      this.setItem(STORAGE_KEYS.ROUTES, nextRoutes);
+      this.emitUserMutation();
+    }
+    return updatedCount;
+  }
+
   public getRoutes(): MaritimeRoute[] {
     return this.getItem<MaritimeRoute[]>(STORAGE_KEYS.ROUTES, DEFAULT_ROUTES);
   }

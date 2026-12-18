@@ -33,8 +33,9 @@ export interface UserAccount {
   avatar?: string;
   signatureImage?: string;
   sealImage?: string;
-  assignedVesselIds?: string[]; // Dành cho Thuyền trưởng / Chủ tàu (1 tàu duy nhất)
-  assignedPortId?: PortId;      // Dành cho BQL_CANG (PORT-01 | PORT-02) và BIEN_PHONG (PORT-01 Đảo Lớn | PORT-02 Đảo Bé | ALL Cả 2 đảo)
+  assignedVesselIds?: string[]; // Dành cho Thuyền trưởng / Chủ tàu (1 hoặc nhiều tàu)
+  assignedPortId?: PortId;      // Bến phụ trách chính (tương thích ngược) hoặc 'ALL' (Biên phòng cả 2 đảo)
+  assignedPortIds?: PortId[];   // Danh sách 1 hoặc nhiều bến phụ trách (BQL Cảng & Biên phòng)
   status?: 'ACTIVE' | 'LOCKED';
   isActive?: boolean;
   assignedByEmail?: string;
@@ -995,7 +996,8 @@ export interface BqlChecklistItemConfig {
 export interface EmailRecipientDirectoryEntry {
   email: string;
   role: 'PORT_STAFF' | 'OFFICER' | 'DEPT_HEAD' | 'PORT_DIRECTOR';
-  assignedPortId?: '' | 'PORT-01' | 'PORT-02';
+  assignedPortId?: PortId | '';
+  assignedPortIds?: PortId[];
   isPortDirector?: boolean;
 }
 

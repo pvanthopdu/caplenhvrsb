@@ -68,13 +68,13 @@
         },
         "assignedPortId": {
           "type": "string",
-          "description": "Mã bến/khu vực phụ trách (PORT-01 Đảo Lớn, PORT-02 Đảo Bé, ALL Cả 2 đảo cho Biên phòng, hoặc rỗng)",
-          "enum": [
-            "",
-            "PORT-01",
-            "PORT-02",
-            "ALL"
-          ]
+          "description": "Mã định danh bến cảng phụ trách chính (PORT-01, PORT-02, hoặc bến do Quản trị tạo mới; ALL cho Biên phòng quản lý cả 2 đảo; hoặc rỗng)",
+          "maxLength": 64,
+          "pattern": "^(|ALL|PORT-[a-zA-Z0-9_\\-]+)$"
+        },
+        "assignedPortIds": {
+          "type": "array",
+          "description": "Danh sách một hoặc nhiều mã định danh bến cảng phụ trách (tối đa 20 mã PORT-*, dành cho BQL Cảng và Biên phòng)"
         },
         "notes": {
           "type": "string",
@@ -180,13 +180,13 @@
         },
         "assignedPortId": {
           "type": "string",
-          "description": "Mã bến/khu vực phụ trách (PORT-01 Đảo Lớn, PORT-02 Đảo Bé, ALL Cả 2 đảo cho Biên phòng, hoặc rỗng)",
-          "enum": [
-            "",
-            "PORT-01",
-            "PORT-02",
-            "ALL"
-          ]
+          "description": "Mã định danh bến cảng phụ trách chính (PORT-01, PORT-02, hoặc bến do Quản trị tạo mới; ALL cho Biên phòng quản lý cả 2 đảo; hoặc rỗng)",
+          "maxLength": 64,
+          "pattern": "^(|ALL|PORT-[a-zA-Z0-9_\\-]+)$"
+        },
+        "assignedPortIds": {
+          "type": "array",
+          "description": "Danh sách một hoặc nhiều mã định danh bến cảng phụ trách (tối đa 20 mã PORT-*, dành cho BQL Cảng và Biên phòng)"
         },
         "notes": {
           "type": "string",

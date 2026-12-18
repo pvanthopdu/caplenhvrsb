@@ -113,7 +113,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   const [crewCatalog, setCrewCatalog] = useState<CrewMember[]>(() => repository.getCrew());
   const [existingTrips, setExistingTrips] = useState<TripRecord[]>(() => repository.getTrips());
   const [routes, setRoutes] = useState(() => repository.getRoutes());
-  const ports = repository.getPorts();
+  const [ports, setPorts] = useState(() => repository.getPorts());
   const weather = repository.getWeather();
   const rulesConfig = repository.getRulesConfig();
   const adminConfig = repository.getAdminConfig();
@@ -125,6 +125,7 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
       setCrewCatalog(repository.getCrew());
       setExistingTrips(repository.getTrips());
       setRoutes(repository.getRoutes());
+      setPorts(repository.getPorts());
     });
     return unsubscribe;
   }, []);
@@ -220,15 +221,31 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
   const [imoNumber, setImoNumber] = useState<string>(existingTrip?.imoNumber || '');
   const [showImoInput, setShowImoInput] = useState<boolean>(!!existingTrip?.imoNumber);
   const [tripSeqOfDay, setTripSeqOfDay] = useState<number>(existingTrip?.tripSeqOfDay || 1);
+  const initialRoute =
+    routes.find((r) => r.id === existingTrip?.routeId) || routes[0];
   const [selectedRouteId, setSelectedRouteId] = useState<string>(
-    existingTrip?.routeId || routes[0]?.id || 'ROUTE-01'
+    existingTrip?.routeId || initialRoute?.id || 'ROUTE-01'
   );
   const [departurePortId, setDeparturePortId] = useState<string>(
-    existingTrip?.departurePortId || ports[0]?.id || 'PORT-01'
+    existingTrip?.departurePortId || initialRoute?.fromPortId || ports[0]?.id || 'PORT-01'
   );
   const [arrivalPortId, setArrivalPortId] = useState<string>(
-    existingTrip?.arrivalPortId || ports[1]?.id || 'PORT-02'
+    existingTrip?.arrivalPortId || initialRoute?.toPortId || ports[1]?.id || 'PORT-02'
   );
+
+  useEffect(() => {
+    if (routes.length === 0) return;
+    const matched = routes.find((r) => r.id === selectedRouteId);
+    if (!matched) {
+      const fallback = routes[0];
+      setSelectedRouteId(fallback.id);
+      setDeparturePortId(fallback.fromPortId);
+      setArrivalPortId(fallback.toPortId);
+    } else if (!existingTrip) {
+      if (departurePortId !== matched.fromPortId) setDeparturePortId(matched.fromPortId);
+      if (arrivalPortId !== matched.toPortId) setArrivalPortId(matched.toPortId);
+    }
+  }, [routes, selectedRouteId, existingTrip, departurePortId, arrivalPortId]);
 
   // Ngày & Giờ phút rời bến (Bộ chọn chuẩn, không nhập tự do)
   // Ràng buộc: Không được nhỏ hơn thời gian hiện tại + 30 phút (Mặc định chọn Hiện tại + 45 phút)
@@ -4376,9 +4393,9 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                       </div>
                     </div>
                     <p className="text-[11px] text-slate-600 truncate">
-                      Cảng đi: <strong className="text-slate-900">{ports.find((p) => p.id === departurePortId)?.name || 'Bến Lý Sơn'}</strong>
+                      Cảng đi: <strong className="text-slate-900">{ports.find((p) => p.id === departurePortId)?.name || repository.getPortDisplayName(departurePortId)}</strong>
                       {' → '}
-                      Cảng đích: <strong className="text-slate-900">{ports.find((p) => p.id === arrivalPortId)?.name || 'Bến Đảo Bé'}</strong>
+                      Cảng đích: <strong className="text-slate-900">{ports.find((p) => p.id === arrivalPortId)?.name || repository.getPortDisplayName(arrivalPortId)}</strong>
                     </p>
                   </div>
 
@@ -4855,10 +4872,10 @@ export const CreateTripPage: React.FC<CreateTripPageProps> = ({
                         </td>
                         <td className="block md:table-cell pt-2 md:py-3.5 md:px-3 border-t border-slate-200/70 md:border-t-0 align-top text-[11px] text-slate-700 space-y-1">
                           <p>
-                            Cảng đi: <strong className="text-slate-900">{ports.find((p) => p.id === departurePortId)?.name || 'Bến Lý Sơn'}</strong>
+                            Cảng đi: <strong className="text-slate-900">{ports.find((p) => p.id === departurePortId)?.name || repository.getPortDisplayName(departurePortId)}</strong>
                           </p>
                           <p>
-                            Cảng đích: <strong className="text-slate-900">{ports.find((p) => p.id === arrivalPortId)?.name || 'Bến Đảo Bé'}</strong>
+                            Cảng đích: <strong className="text-slate-900">{ports.find((p) => p.id === arrivalPortId)?.name || repository.getPortDisplayName(arrivalPortId)}</strong>
                           </p>
                         </td>
                       </tr>

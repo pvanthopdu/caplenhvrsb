@@ -230,11 +230,15 @@ export async function createApp(options: CreateAppOptions = {}) {
         status: statusVal,
         expiresAt: Date.now() + 5 * 60_000,
       });
+      const decodedPortIds = decodeFirestoreRestValue(fields.assignedPortIds);
       emailNotificationService.upsertRoleDirectoryAccount({
         email,
         role: roleVal,
         status: statusVal,
         assignedPortId: String(decodeFirestoreRestValue(fields.assignedPortId) || ''),
+        assignedPortIds: Array.isArray(decodedPortIds)
+          ? decodedPortIds.map((v) => String(v || ''))
+          : undefined,
         fullName: String(decodeFirestoreRestValue(fields.fullName) || ''),
         department: String(decodeFirestoreRestValue(fields.department) || ''),
         notes: String(decodeFirestoreRestValue(fields.notes) || ''),

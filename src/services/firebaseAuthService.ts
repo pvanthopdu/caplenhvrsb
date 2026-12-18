@@ -75,6 +75,65 @@ const VALID_ROLES: UserRole[] = [
 ];
 
 const PORT_BOUND_ROLES: UserRole[] = ['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'];
+const DYNAMIC_PORT_ID_REGEX = /^PORT-[A-Za-z0-9_-]{1,59}$/;
+
+function normalizeAssignedPortId(
+  portId: unknown,
+  role: UserRole
+): string {
+  if (typeof portId !== 'string') return '';
+  const trimmed = portId.trim();
+  if (!trimmed) return '';
+  if (trimmed === 'ALL') {
+    return role === 'BP_TRUC' || role === 'BP_CHIHUY' ? 'ALL' : '';
+  }
+  if (PORT_BOUND_ROLES.includes(role) && DYNAMIC_PORT_ID_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+  return '';
+}
+
+function normalizeAssignedPortIds(
+  portIds: unknown,
+  fallbackPortId: unknown,
+  role: UserRole
+): { assignedPortId: string; assignedPortIds: string[] } {
+  if (!PORT_BOUND_ROLES.includes(role)) {
+    return { assignedPortId: '', assignedPortIds: [] };
+  }
+  const normalizedFallback = normalizeAssignedPortId(fallbackPortId, role);
+  const validList = Array.isArray(portIds)
+    ? Array.from(
+        new Set(
+          portIds
+            .map((id) => (typeof id === 'string' ? id.trim() : ''))
+            .filter((id) => DYNAMIC_PORT_ID_REGEX.test(id))
+        )
+      ).slice(0, 20)
+    : [];
+
+  if (normalizedFallback === 'ALL' && (role === 'BP_TRUC' || role === 'BP_CHIHUY') && validList.length === 0) {
+    return { assignedPortId: 'ALL', assignedPortIds: [] };
+  }
+
+  if (validList.length > 0) {
+    return {
+      assignedPortId: normalizedFallback === 'ALL' && (role === 'BP_TRUC' || role === 'BP_CHIHUY')
+        ? 'ALL'
+        : validList[0],
+      assignedPortIds: validList,
+    };
+  }
+
+  if (normalizedFallback && normalizedFallback !== 'ALL') {
+    return {
+      assignedPortId: normalizedFallback,
+      assignedPortIds: [normalizedFallback],
+    };
+  }
+
+  return { assignedPortId: '', assignedPortIds: [] };
+}
 
 function sanitizeString(value: string | undefined | null, maxLen: number): string {
   return (value || '').trim().slice(0, maxLen);
@@ -162,13 +221,14 @@ export function mapFirestoreDocToUserAccount(
       !isSuperAdmin && Array.isArray(data.assignedVesselIds)
         ? data.assignedVesselIds.filter((v): v is string => typeof v === 'string').slice(0, 30)
         : undefined,
-    assignedPortId:
-      !isSuperAdmin &&
-      (data.assignedPortId === 'PORT-01' ||
-        data.assignedPortId === 'PORT-02' ||
-        (data.assignedPortId === 'ALL' && (rawRole === 'BP_TRUC' || rawRole === 'BP_CHIHUY')))
-        ? data.assignedPortId
-        : undefined,
+    ...(() => {
+      if (isSuperAdmin) return { assignedPortId: undefined, assignedPortIds: undefined };
+      const normalized = normalizeAssignedPortIds(data.assignedPortIds, data.assignedPortId, rawRole);
+      return {
+        assignedPortId: normalized.assignedPortId || undefined,
+        assignedPortIds: normalized.assignedPortIds.length > 0 ? normalized.assignedPortIds : undefined,
+      };
+    })(),
     notes: sanitizeString(data.notes, 500) || undefined,
     assignedByEmail: sanitizeString(data.assignedByEmail, 200) || undefined,
     assignedAt: toIsoString(data.assignedAt),
@@ -251,12 +311,11 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
       const inviteVesselIds = Array.isArray(inv.assignedVesselIds)
         ? inv.assignedVesselIds.filter((v): v is string => typeof v === 'string').slice(0, 30)
         : [];
-      const invitePortId =
-        inv.assignedPortId === 'PORT-01' ||
-        inv.assignedPortId === 'PORT-02' ||
-        (inv.assignedPortId === 'ALL' && (inviteRole === 'BP_TRUC' || inviteRole === 'BP_CHIHUY'))
-          ? inv.assignedPortId
-          : '';
+      const normalizedInvitePorts = normalizeAssignedPortIds(
+        inv.assignedPortIds,
+        inv.assignedPortId,
+        inviteRole
+      );
       const inviteFullName = sanitizeString(inv.fullName, 150);
       const resolvedFullName =
         inviteFullName && inviteFullName.toLowerCase() !== emailPrefix.toLowerCase()
@@ -273,7 +332,8 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
         role: inviteRole,
         status: inviteStatus,
         assignedVesselIds: inviteVesselIds,
-        assignedPortId: invitePortId,
+        assignedPortId: normalizedInvitePorts.assignedPortId,
+        assignedPortIds: normalizedInvitePorts.assignedPortIds,
         notes: sanitizeString(inv.notes, 500),
         assignedByEmail: sanitizeString(inv.assignedByEmail, 200).toLowerCase(),
         assignedAt: sanitizeString(inv.assignedAt, 64) || nowIso,
@@ -316,6 +376,7 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
       status: 'ACTIVE',
       assignedVesselIds: [],
       assignedPortId: '',
+      assignedPortIds: [],
       lastLogin: nowIso,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -352,7 +413,9 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
   let consumedInviteId: string | null = null;
 
   if (isSuperAdmin) {
-    const hasLegacyPort = Boolean(existingData.assignedPortId);
+    const hasLegacyPort =
+      Boolean(existingData.assignedPortId) ||
+      (Array.isArray(existingData.assignedPortIds) && existingData.assignedPortIds.length > 0);
     const hasLegacyVessels =
       Array.isArray(existingData.assignedVesselIds) && existingData.assignedVesselIds.length > 0;
     const rawExistingDept = sanitizeDepartment(existingData.department, SUPER_ADMIN_DEFAULT_DEPARTMENT);
@@ -371,6 +434,7 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
       updatePayload.role = 'ADMIN';
       updatePayload.status = 'ACTIVE';
       updatePayload.assignedPortId = '';
+      updatePayload.assignedPortIds = [];
       updatePayload.assignedVesselIds = [];
       updatePayload.department = sanitizeString(
         rawExistingDept === 'Chưa phân công đơn vị' ? SUPER_ADMIN_DEFAULT_DEPARTMENT : rawExistingDept,
@@ -390,12 +454,11 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
       const inviteVesselIds = Array.isArray(inv.assignedVesselIds)
         ? inv.assignedVesselIds.filter((v): v is string => typeof v === 'string').slice(0, 30)
         : [];
-      const invitePortId =
-        inv.assignedPortId === 'PORT-01' ||
-        inv.assignedPortId === 'PORT-02' ||
-        (inv.assignedPortId === 'ALL' && (inviteRole === 'BP_TRUC' || inviteRole === 'BP_CHIHUY'))
-          ? inv.assignedPortId
-          : '';
+      const normalizedInvitePorts = normalizeAssignedPortIds(
+        inv.assignedPortIds,
+        inv.assignedPortId,
+        inviteRole
+      );
       const inviteFullName = sanitizeString(inv.fullName, 150);
 
       updatePayload.role = inviteRole;
@@ -403,7 +466,8 @@ export async function ensureUserProfileInFirestore(firebaseUser: FirebaseUser): 
       updatePayload.department = sanitizeString(inv.department, 200) || 'Sở Xây dựng tỉnh Quảng Ngãi';
       updatePayload.phone = sanitizeString(inv.phone || existingData.phone, 30);
       updatePayload.assignedVesselIds = inviteVesselIds;
-      updatePayload.assignedPortId = invitePortId;
+      updatePayload.assignedPortId = normalizedInvitePorts.assignedPortId;
+      updatePayload.assignedPortIds = normalizedInvitePorts.assignedPortIds;
       updatePayload.notes = sanitizeString(inv.notes, 500);
       updatePayload.assignedByEmail = sanitizeString(inv.assignedByEmail, 200).toLowerCase();
       updatePayload.assignedAt = sanitizeString(inv.assignedAt, 64) || nowIso;
@@ -578,7 +642,8 @@ export async function assignUserPermissions(
     department: string;
     phone: string;
     assignedVesselIds?: string[];
-    assignedPortId?: 'PORT-01' | 'PORT-02' | 'ALL' | '';
+    assignedPortId?: string;
+    assignedPortIds?: string[];
     notes?: string;
     status?: 'ACTIVE' | 'LOCKED';
   },
@@ -593,13 +658,11 @@ export async function assignUserPermissions(
     validRole === 'CAPTAIN' && Array.isArray(updates.assignedVesselIds)
       ? Array.from(new Set(updates.assignedVesselIds.map((v) => sanitizeString(v, 64)).filter(Boolean))).slice(0, 30)
       : [];
-  const assignedPortId =
-    PORT_BOUND_ROLES.includes(validRole) &&
-    (updates.assignedPortId === 'PORT-01' ||
-      updates.assignedPortId === 'PORT-02' ||
-      (updates.assignedPortId === 'ALL' && (validRole === 'BP_TRUC' || validRole === 'BP_CHIHUY')))
-      ? updates.assignedPortId
-      : '';
+  const { assignedPortId, assignedPortIds } = normalizeAssignedPortIds(
+    updates.assignedPortIds,
+    updates.assignedPortId,
+    validRole
+  );
 
   const payload: Record<string, any> = {
     role: validRole,
@@ -608,6 +671,7 @@ export async function assignUserPermissions(
     phone: sanitizeString(updates.phone, 30),
     assignedVesselIds: vesselIds,
     assignedPortId,
+    assignedPortIds,
     notes: sanitizeString(updates.notes, 500),
     status: updates.status === 'LOCKED' ? 'LOCKED' : 'ACTIVE',
     assignedByEmail: sanitizeString(adminEmail, 200).toLowerCase(),
@@ -630,7 +694,8 @@ export async function upsertGmailInvite(
     department?: string;
     phone?: string;
     assignedVesselIds?: string[];
-    assignedPortId?: 'PORT-01' | 'PORT-02' | 'ALL' | '';
+    assignedPortId?: string;
+    assignedPortIds?: string[];
     notes?: string;
     status?: 'ACTIVE' | 'LOCKED';
   },
@@ -650,13 +715,11 @@ export async function upsertGmailInvite(
     validRole === 'CAPTAIN' && Array.isArray(input.assignedVesselIds)
       ? Array.from(new Set(input.assignedVesselIds.map((v) => sanitizeString(v, 64)).filter(Boolean))).slice(0, 30)
       : [];
-  const assignedPortId =
-    PORT_BOUND_ROLES.includes(validRole) &&
-    (input.assignedPortId === 'PORT-01' ||
-      input.assignedPortId === 'PORT-02' ||
-      (input.assignedPortId === 'ALL' && (validRole === 'BP_TRUC' || validRole === 'BP_CHIHUY')))
-      ? input.assignedPortId
-      : '';
+  const { assignedPortId, assignedPortIds } = normalizeAssignedPortIds(
+    input.assignedPortIds,
+    input.assignedPortId,
+    validRole
+  );
   const defaultName = normalizedEmail.split('@')[0];
   const nowIso = new Date().toISOString().slice(0, 64);
 
@@ -675,6 +738,7 @@ export async function upsertGmailInvite(
     status: input.status === 'LOCKED' ? 'LOCKED' : 'ACTIVE',
     assignedVesselIds: vesselIds,
     assignedPortId,
+    assignedPortIds,
     notes: sanitizeString(input.notes, 500),
     assignedByEmail: sanitizeString(adminEmail, 200).toLowerCase() || SUPER_ADMIN_EMAIL,
     assignedAt: nowIso,
@@ -921,6 +985,7 @@ export async function syncSuperAdminAccountsInFirestore(
             raw.role !== 'ADMIN' ||
             raw.status !== 'ACTIVE' ||
             Boolean(raw.assignedPortId) ||
+            (Array.isArray(raw.assignedPortIds) && raw.assignedPortIds.length > 0) ||
             (Array.isArray(raw.assignedVesselIds) && raw.assignedVesselIds.length > 0) ||
             !raw.department ||
             raw.department === 'Chưa phân công đơn vị' ||
@@ -937,6 +1002,7 @@ export async function syncSuperAdminAccountsInFirestore(
                 phone: sanitizeString(raw.phone, 30) || defaults?.phone || '',
                 assignedVesselIds: [],
                 assignedPortId: '',
+                assignedPortIds: [],
                 notes: sanitizeString(raw.notes, 500),
                 status: 'ACTIVE',
               },
@@ -962,6 +1028,7 @@ export async function syncSuperAdminAccountsInFirestore(
           rawInv.role !== 'ADMIN' ||
           rawInv.status !== 'ACTIVE' ||
           Boolean(rawInv.assignedPortId) ||
+          (Array.isArray(rawInv.assignedPortIds) && rawInv.assignedPortIds.length > 0) ||
           (Array.isArray(rawInv.assignedVesselIds) && rawInv.assignedVesselIds.length > 0) ||
           !rawInv.department ||
           rawInv.department === 'Chưa phân công đơn vị';
@@ -977,6 +1044,7 @@ export async function syncSuperAdminAccountsInFirestore(
               phone: sanitizeString(rawInv?.phone, 30) || defaults?.phone || '',
               assignedVesselIds: [],
               assignedPortId: '',
+              assignedPortIds: [],
               notes:
                 sanitizeString(rawInv?.notes, 500) ||
                 'Tài khoản Quản trị hệ thống gốc đồng nhất toàn hệ thống',

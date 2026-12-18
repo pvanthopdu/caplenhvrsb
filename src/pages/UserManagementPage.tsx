@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { UserAccount, UserRole, Vessel } from '../types';
+import { PortLocation, UserAccount, UserRole, Vessel } from '../types';
 import { repository } from '../services/repository';
 import {
   SUPER_ADMIN_EMAIL,
@@ -23,6 +23,7 @@ import {
   syncSuperAdminAccountsInFirestore,
 } from '../services/firebaseAuthService';
 import { syncRoleNotificationDirectory } from '../services/emailNotificationService';
+import { getUserAssignedPortIds } from '../utils/userPermissions';
 import { formatDateTime, getRoleName } from '../utils/formatters';
 import { PaginationBar, usePagination } from '../components/PaginationBar';
 import {
@@ -165,6 +166,21 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
   const [selectedUser, setSelectedUser] = useState<UserAccount | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const [ports, setPorts] = useState<PortLocation[]>(() => repository.getPorts());
+  useEffect(() => {
+    return repository.subscribe(() => {
+      setPorts(repository.getPorts());
+    });
+  }, []);
+
+  const defaultPortId = ports[0]?.id || 'PORT-01';
+  const getPortDisplayLabel = (portId?: string) => {
+    if (!portId) return '';
+    if (portId === 'ALL') return 'Cả 2 đảo (Đảo Lớn & Đảo Bé)';
+    const matched = ports.find((p) => p.id === portId);
+    return matched ? matched.name : portId;
+  };
+
   // Form states (shared shape for edit modal)
   const [formData, setFormData] = useState({
     fullName: '',
@@ -174,7 +190,7 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
     department: '',
     status: 'ACTIVE' as 'ACTIVE' | 'LOCKED',
     assignedVesselIds: [] as string[],
-    assignedPortId: '' as 'PORT-01' | 'PORT-02' | 'ALL' | '',
+    assignedPortIds: [] as string[],
     notes: '',
   });
 
@@ -186,7 +202,7 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
     phone: '',
     department: 'Phòng An toàn giao thông - Sở Xây dựng',
     assignedVesselIds: [] as string[],
-    assignedPortId: '' as 'PORT-01' | 'PORT-02' | 'ALL' | '',
+    assignedPortIds: [] as string[],
     notes: '',
   });
 
@@ -280,7 +296,7 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
       phone: '',
       department: getDefaultDepartmentForRole('OFFICER'),
       assignedVesselIds: [],
-      assignedPortId: '',
+      assignedPortIds: [],
       notes: '',
     });
     setShowAddModal(true);
@@ -302,6 +318,15 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
       return;
     }
 
+    const isPortBoundRole = ['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(addFormData.role);
+    const cleanedPortIds = isPortBoundRole
+      ? Array.from(new Set(addFormData.assignedPortIds.filter(Boolean)))
+      : [];
+    if (isPortBoundRole && cleanedPortIds.length === 0) {
+      setAddFormError('Vui lòng chọn ít nhất 1 bến phụ trách cho tài khoản này.');
+      return;
+    }
+
     const adminEmail = currentUser.email || SUPER_ADMIN_EMAIL;
     const existingSignedIn = signedInUsers.find(
       (u) => (u.email || '').trim().toLowerCase() === normalizedEmail
@@ -311,14 +336,8 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
     try {
       const resolvedDepartment =
         addFormData.department.trim() || getDefaultDepartmentForRole(addFormData.role);
-      const resolvedPortId =
-        addFormData.role === 'BP_TRUC' || addFormData.role === 'BP_CHIHUY'
-          ? addFormData.assignedPortId
-          : addFormData.role === 'PORT_STAFF'
-          ? addFormData.assignedPortId === 'ALL'
-            ? 'PORT-01'
-            : addFormData.assignedPortId
-          : '';
+      const resolvedPortIds = cleanedPortIds;
+      const resolvedPortId = resolvedPortIds[0] || '';
       const resolvedVesselIds = addFormData.role === 'CAPTAIN' ? addFormData.assignedVesselIds : [];
 
       if (existingSignedIn) {
@@ -331,6 +350,7 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
             phone: addFormData.phone.trim() || existingSignedIn.phone || '',
             assignedVesselIds: resolvedVesselIds,
             assignedPortId: resolvedPortId,
+            assignedPortIds: resolvedPortIds,
             notes: addFormData.notes.trim() || existingSignedIn.notes || '',
             status: 'ACTIVE',
           },
@@ -363,6 +383,7 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
             phone: addFormData.phone.trim(),
             assignedVesselIds: resolvedVesselIds,
             assignedPortId: resolvedPortId,
+            assignedPortIds: resolvedPortIds,
             notes: addFormData.notes.trim(),
             status: 'ACTIVE',
           },
@@ -418,16 +439,21 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
         : user.department,
       status: isRowSuperAdmin ? 'ACTIVE' : user.status === 'LOCKED' ? 'LOCKED' : 'ACTIVE',
       assignedVesselIds: isRowSuperAdmin ? [] : user.assignedVesselIds || [],
-      assignedPortId: isRowSuperAdmin
-        ? ''
-        : ((user.assignedPortId === 'PORT-01' ||
-            user.assignedPortId === 'PORT-02' ||
-            (user.assignedPortId === 'ALL' &&
-              (initialRole === 'BP_TRUC' || initialRole === 'BP_CHIHUY'))
-            ? user.assignedPortId
-            : ['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(initialRole)
-            ? 'PORT-01'
-            : '') as '' | 'PORT-01' | 'PORT-02' | 'ALL'),
+      assignedPortIds: (() => {
+        if (isRowSuperAdmin || !['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(initialRole)) {
+          return [];
+        }
+        if (Array.isArray(user.assignedPortIds) && user.assignedPortIds.length > 0) {
+          return user.assignedPortIds.filter((id) => id && id !== 'ALL');
+        }
+        if (user.assignedPortId === 'ALL') {
+          return ports.map((p) => p.id);
+        }
+        if (user.assignedPortId) {
+          return [user.assignedPortId];
+        }
+        return [defaultPortId];
+      })(),
       notes: user.notes || '',
     });
     setShowEditModal(true);
@@ -460,19 +486,22 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
       const isTargetSuperAdmin = isSuperAdminEmail(targetEmail);
       const effectiveRole: UserRole = isTargetSuperAdmin ? 'ADMIN' : formData.role;
       const effectiveStatus: 'ACTIVE' | 'LOCKED' = isTargetSuperAdmin ? 'ACTIVE' : formData.status;
+      const isPortBoundRole = !isTargetSuperAdmin && ['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(effectiveRole);
+      const resolvedPortIds = isPortBoundRole
+        ? Array.from(new Set(formData.assignedPortIds.filter(Boolean)))
+        : [];
+      if (isPortBoundRole && resolvedPortIds.length === 0) {
+        setFormError('Vui lòng chọn ít nhất 1 bến phụ trách cho tài khoản này.');
+        setSaving(false);
+        return;
+      }
+
       const resolvedDepartment =
         formData.department.trim() ||
         (isTargetSuperAdmin ? SUPER_ADMIN_DEFAULT_DEPARTMENT : getDefaultDepartmentForRole(effectiveRole));
       const resolvedVesselIds =
         !isTargetSuperAdmin && effectiveRole === 'CAPTAIN' ? formData.assignedVesselIds : [];
-      const resolvedPortId =
-        !isTargetSuperAdmin && (effectiveRole === 'BP_TRUC' || effectiveRole === 'BP_CHIHUY')
-          ? formData.assignedPortId
-          : !isTargetSuperAdmin && effectiveRole === 'PORT_STAFF'
-          ? formData.assignedPortId === 'ALL'
-            ? 'PORT-01'
-            : formData.assignedPortId
-          : '';
+      const resolvedPortId = resolvedPortIds[0] || '';
 
       if (selectedUser.isPreAssigned) {
         await upsertGmailInvite(
@@ -484,6 +513,7 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
             phone: formData.phone.trim(),
             assignedVesselIds: resolvedVesselIds,
             assignedPortId: resolvedPortId,
+            assignedPortIds: resolvedPortIds,
             notes: formData.notes.trim(),
             status: effectiveStatus,
           },
@@ -500,6 +530,7 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
             phone: formData.phone.trim(),
             assignedVesselIds: resolvedVesselIds,
             assignedPortId: resolvedPortId,
+            assignedPortIds: resolvedPortIds,
             notes: formData.notes.trim(),
             status: effectiveStatus,
           },
@@ -1049,13 +1080,29 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                         <p className="font-semibold text-slate-800 text-[11px] max-w-[200px] truncate">
                           {user.department || 'Chưa phân công đơn vị'}
                         </p>
-                        {['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(user.role) && user.assignedPortId && (
-                          <span className="inline-block mt-0.5 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-900">
-                            {user.assignedPortId === 'ALL'
-                              ? 'Phạm vi: Cả 2 đảo (Đảo Lớn & Đảo Bé)'
-                              : `Bến: ${user.assignedPortId === 'PORT-01' ? 'Đảo Lớn' : 'Đảo Bé'}`}
-                          </span>
-                        )}
+                        {['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(user.role) && (() => {
+                          const userPorts = getUserAssignedPortIds(user);
+                          if (userPorts.length === 0) return null;
+                          if (userPorts.includes('ALL')) {
+                            return (
+                              <span className="inline-block mt-0.5 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-900">
+                                Phạm vi: Cả 2 đảo (Đảo Lớn &amp; Đảo Bé)
+                              </span>
+                            );
+                          }
+                          return (
+                            <div className="flex flex-wrap gap-1 mt-1">
+                              {userPorts.map((pid) => (
+                                <span
+                                  key={pid}
+                                  className="inline-block px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-900"
+                                >
+                                  Bến: {getPortDisplayLabel(pid)}
+                                </span>
+                              ))}
+                            </div>
+                          );
+                        })()}
                         {user.role === 'CAPTAIN' && assignedVessels.length > 0 && (
                           <div className="space-y-1 mt-1">
                             {assignedVessels.length > 1 && (
@@ -1299,14 +1346,11 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                         ...addFormData,
                         role: nextRole,
                         department: getDefaultDepartmentForRole(nextRole),
-                        assignedPortId:
-                          nextRole === 'BP_TRUC' || nextRole === 'BP_CHIHUY'
-                            ? addFormData.assignedPortId || 'PORT-01'
-                            : nextRole === 'PORT_STAFF'
-                            ? addFormData.assignedPortId === 'PORT-02'
-                              ? 'PORT-02'
-                              : 'PORT-01'
-                            : '',
+                        assignedPortIds: ['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(nextRole)
+                          ? addFormData.assignedPortIds.length > 0
+                            ? addFormData.assignedPortIds
+                            : [defaultPortId]
+                          : [],
                         assignedVesselIds: nextRole === 'CAPTAIN' ? addFormData.assignedVesselIds : [],
                       });
                     }}
@@ -1326,36 +1370,85 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                   </select>
                 </div>
 
-                {/* Gán bến phụ trách nếu là BQL Cảng hoặc Biên phòng */}
+                {/* Gán một hoặc nhiều bến phụ trách nếu là BQL Cảng hoặc Biên phòng */}
                 {['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(addFormData.role) && (
-                  <div className="sm:col-span-2 p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2">
-                    <label className="block text-emerald-950 font-bold">
-                      {addFormData.role === 'PORT_STAFF'
-                        ? 'Bến phụ trách — Gắn phạm vi kiểm tra tại bến'
-                        : 'Khu vực đảo phụ trách — Gắn phạm vi kiểm soát Biên phòng'}
-                    </label>
-                    <select
-                      value={addFormData.assignedPortId}
-                      onChange={(e) =>
-                        setAddFormData({
-                          ...addFormData,
-                          assignedPortId: e.target.value as 'PORT-01' | 'PORT-02' | 'ALL' | '',
-                        })
-                      }
-                      className="w-full px-3 py-2 border border-emerald-300 bg-white rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                    >
-                      <option value="">-- Chưa gán bến cụ thể --</option>
-                      <option value="PORT-01">Đảo Lớn (Bến cảng Lý Sơn) — PORT-01</option>
-                      <option value="PORT-02">Đảo Bé (Bến An Bình) — PORT-02</option>
-                      {(addFormData.role === 'BP_TRUC' || addFormData.role === 'BP_CHIHUY') && (
-                        <option value="ALL">Cả 2 đảo (Đảo Lớn &amp; Đảo Bé)</option>
-                      )}
-                    </select>
-                    {(addFormData.role === 'BP_TRUC' || addFormData.role === 'BP_CHIHUY') && (
-                      <p className="text-[11px] text-emerald-800">
-                        Chọn &quot;Cả 2 đảo&quot; để tài khoản Biên phòng có thể kiểm soát xuất bến và xác nhận cập bến tại cả Đảo Lớn và Đảo Bé.
-                      </p>
-                    )}
+                  <div className="sm:col-span-2 p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <label className="block text-emerald-950 font-extrabold">
+                          {addFormData.role === 'PORT_STAFF'
+                            ? 'Bến phụ trách (*) — Gắn phạm vi kiểm tra tại bến (chọn 1 hoặc nhiều bến)'
+                            : 'Bến phụ trách (*) — Gắn phạm vi kiểm soát Biên phòng (chọn 1 hoặc nhiều bến)'}
+                        </label>
+                        <p className="text-[11px] text-emerald-800 mt-0.5">
+                          Đã chọn {addFormData.assignedPortIds.length}/{ports.length} bến cảng
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAddFormData({
+                              ...addFormData,
+                              assignedPortIds: ports.map((p) => p.id),
+                            })
+                          }
+                          className="px-2 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100 text-[11px] font-bold cursor-pointer"
+                        >
+                          Chọn tất cả
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAddFormData({
+                              ...addFormData,
+                              assignedPortIds: [],
+                            })
+                          }
+                          className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 text-[11px] font-bold cursor-pointer"
+                        >
+                          Bỏ chọn
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-1">
+                      {ports.map((p) => {
+                        const checked = addFormData.assignedPortIds.includes(p.id);
+                        return (
+                          <label
+                            key={p.id}
+                            className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition ${
+                              checked
+                                ? 'bg-white border-emerald-500 ring-1 ring-emerald-400/60 shadow-2xs'
+                                : 'bg-white/80 border-slate-200 hover:border-emerald-300'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                const nextIds = checked
+                                  ? addFormData.assignedPortIds.filter((id) => id !== p.id)
+                                  : [...addFormData.assignedPortIds, p.id];
+                                setAddFormData({
+                                  ...addFormData,
+                                  assignedPortIds: nextIds,
+                                });
+                              }}
+                              className="mt-0.5 rounded w-4 h-4 text-emerald-600 cursor-pointer"
+                            />
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900 leading-tight">{p.name}</p>
+                              <p className="text-[10px] text-slate-500 font-mono mt-0.5">
+                                {p.code} · {p.id}
+                                {p.island ? ` · ${p.island}` : ''}
+                              </p>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -1601,14 +1694,11 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                         ...formData,
                         role: nextRole,
                         department: getDefaultDepartmentForRole(nextRole),
-                        assignedPortId:
-                          nextRole === 'BP_TRUC' || nextRole === 'BP_CHIHUY'
-                            ? formData.assignedPortId || 'PORT-01'
-                            : nextRole === 'PORT_STAFF'
-                            ? formData.assignedPortId === 'PORT-02'
-                              ? 'PORT-02'
-                              : 'PORT-01'
-                            : '',
+                        assignedPortIds: ['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(nextRole)
+                          ? formData.assignedPortIds.length > 0
+                            ? formData.assignedPortIds
+                            : [defaultPortId]
+                          : [],
                       });
                     }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none disabled:bg-slate-100"
@@ -1639,36 +1729,85 @@ export const UserManagementPage: React.FC<UserManagementPageProps> = ({ currentU
                   />
                 </div>
 
-                {/* Gán bến phụ trách nếu là BQL Cảng hoặc Biên phòng */}
+                {/* Gán một hoặc nhiều bến phụ trách nếu là BQL Cảng hoặc Biên phòng */}
                 {['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(formData.role) && (
-                  <div className="sm:col-span-2 p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2">
-                    <label className="block text-emerald-950 font-bold">
-                      {formData.role === 'PORT_STAFF'
-                        ? 'Bến phụ trách (*) — Gắn phạm vi kiểm tra tại bến'
-                        : 'Khu vực đảo phụ trách (*) — Gắn phạm vi kiểm soát Biên phòng'}
-                    </label>
-                    <select
-                      value={formData.assignedPortId}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          assignedPortId: e.target.value as 'PORT-01' | 'PORT-02' | 'ALL' | '',
-                        })
-                      }
-                      className="w-full px-3 py-2 border border-emerald-300 bg-white rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                    >
-                      <option value="">-- Chưa gán bến cụ thể --</option>
-                      <option value="PORT-01">Đảo Lớn (Bến cảng Lý Sơn) — PORT-01</option>
-                      <option value="PORT-02">Đảo Bé (Bến An Bình) — PORT-02</option>
-                      {(formData.role === 'BP_TRUC' || formData.role === 'BP_CHIHUY') && (
-                        <option value="ALL">Cả 2 đảo (Đảo Lớn &amp; Đảo Bé)</option>
-                      )}
-                    </select>
-                    {(formData.role === 'BP_TRUC' || formData.role === 'BP_CHIHUY') && (
-                      <p className="text-[11px] text-emerald-800">
-                        Chọn &quot;Cả 2 đảo&quot; để tài khoản Biên phòng có thể kiểm soát xuất bến và xác nhận cập bến tại cả Đảo Lớn và Đảo Bé.
-                      </p>
-                    )}
+                  <div className="sm:col-span-2 p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <label className="block text-emerald-950 font-extrabold">
+                          {formData.role === 'PORT_STAFF'
+                            ? 'Bến phụ trách (*) — Gắn phạm vi kiểm tra tại bến (chọn 1 hoặc nhiều bến)'
+                            : 'Bến phụ trách (*) — Gắn phạm vi kiểm soát Biên phòng (chọn 1 hoặc nhiều bến)'}
+                        </label>
+                        <p className="text-[11px] text-emerald-800 mt-0.5">
+                          Đã chọn {formData.assignedPortIds.length}/{ports.length} bến cảng
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormData({
+                              ...formData,
+                              assignedPortIds: ports.map((p) => p.id),
+                            })
+                          }
+                          className="px-2 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100 text-[11px] font-bold cursor-pointer"
+                        >
+                          Chọn tất cả
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormData({
+                              ...formData,
+                              assignedPortIds: [],
+                            })
+                          }
+                          className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 text-[11px] font-bold cursor-pointer"
+                        >
+                          Bỏ chọn
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-1">
+                      {ports.map((p) => {
+                        const checked = formData.assignedPortIds.includes(p.id);
+                        return (
+                          <label
+                            key={p.id}
+                            className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition ${
+                              checked
+                                ? 'bg-white border-emerald-500 ring-1 ring-emerald-400/60 shadow-2xs'
+                                : 'bg-white/80 border-slate-200 hover:border-emerald-300'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                const nextIds = checked
+                                  ? formData.assignedPortIds.filter((id) => id !== p.id)
+                                  : [...formData.assignedPortIds, p.id];
+                                setFormData({
+                                  ...formData,
+                                  assignedPortIds: nextIds,
+                                });
+                              }}
+                              className="mt-0.5 rounded w-4 h-4 text-emerald-600 cursor-pointer"
+                            />
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900 leading-tight">{p.name}</p>
+                              <p className="text-[10px] text-slate-500 font-mono mt-0.5">
+                                {p.code} · {p.id}
+                                {p.island ? ` · ${p.island}` : ''}
+                              </p>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 

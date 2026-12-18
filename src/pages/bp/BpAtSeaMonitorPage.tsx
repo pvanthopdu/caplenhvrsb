@@ -28,7 +28,7 @@ import {
   roundMetric1,
   roundOverdueMinutes,
 } from '../../utils/formatters';
-import { getUserAssignedPortId, normalizeStatus } from '../../utils/userPermissions';
+import { isUserAssignedToPort, normalizeStatus } from '../../utils/userPermissions';
 import { BpHeroBanner } from '../../components/bp/BpHeroBanner';
 import { BpDossierReadOnlyModal } from '../../components/bp/BpDossierReadOnlyModal';
 import { PaginationBar, usePagination } from '../../components/PaginationBar';
@@ -114,7 +114,6 @@ export const BpAtSeaMonitorPage: React.FC<BpAtSeaMonitorPageProps> = ({ currentU
   const bpConfig = useMemo(() => repository.getBpConfig(), [nowMs]);
   const bpPageSize = useMemo(() => repository.getBpDailyTripsPageSize(), [nowMs]);
   const trips = useMemo(() => repository.getTrips(), [nowMs]);
-  const userPort = useMemo(() => getUserAssignedPortId(currentUser), [currentUser]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -372,10 +371,7 @@ export const BpAtSeaMonitorPage: React.FC<BpAtSeaMonitorPageProps> = ({ currentU
           const paxCount = sar.paxCount;
           const crewCount = sar.crewCount;
           const canConfirmArrivalHere =
-            currentUser.role === 'ADMIN' ||
-            !userPort ||
-            userPort === 'ALL' ||
-            trip.arrivalPortId === userPort;
+            currentUser.role === 'ADMIN' || isUserAssignedToPort(currentUser, trip.arrivalPortId);
 
           return (
             <div

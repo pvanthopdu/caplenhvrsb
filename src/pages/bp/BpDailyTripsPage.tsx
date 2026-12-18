@@ -27,7 +27,7 @@ import {
   getBpStopReasonLabel,
   getStatusInfo,
 } from '../../utils/formatters';
-import { getUserAssignedPortId, normalizeStatus } from '../../utils/userPermissions';
+import { isUserAssignedToPort, normalizeStatus } from '../../utils/userPermissions';
 import { isBpVisibleTripStatus } from '../../utils/systemMetrics';
 import { BpHeroBanner } from '../../components/bp/BpHeroBanner';
 import { BpDossierReadOnlyModal } from '../../components/bp/BpDossierReadOnlyModal';
@@ -132,7 +132,10 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
   const vessels = useMemo(() => repository.getVessels(), []);
   const weather = useMemo(() => repository.getWeather(), [lastUpdated]);
   const rulesConfig = useMemo(() => repository.getRulesConfig(), [lastUpdated]);
-  const userAssignedPort = useMemo(() => getUserAssignedPortId(currentUser), [currentUser]);
+  const assignedPortsLabel = useMemo(
+    () => repository.getUserAssignedPortsLabel(currentUser),
+    [currentUser, lastUpdated]
+  );
 
   const reloadData = useCallback(() => {
     repository.sweepExpiredPermits();
@@ -326,16 +329,10 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
     const activeStop = activeStopsMap.get(trip.id);
     const canControlDep =
       st === 'DA_CAP_PHEP' &&
-      (currentUser.role === 'ADMIN' ||
-        !userAssignedPort ||
-        userAssignedPort === 'ALL' ||
-        trip.departurePortId === userAssignedPort);
+      (currentUser.role === 'ADMIN' || isUserAssignedToPort(currentUser, trip.departurePortId));
     const canConfirmArr =
       st === 'DA_XUAT_BEN' &&
-      (currentUser.role === 'ADMIN' ||
-        !userAssignedPort ||
-        userAssignedPort === 'ALL' ||
-        trip.arrivalPortId === userAssignedPort);
+      (currentUser.role === 'ADMIN' || isUserAssignedToPort(currentUser, trip.arrivalPortId));
     const canLift =
       st === 'TAM_GIU_BIEN_PHONG' &&
       (activeStop
@@ -442,11 +439,7 @@ export const BpDailyTripsPage: React.FC<BpDailyTripsPageProps> = ({ currentUser,
               <span>
                 Bến phụ trách:{' '}
                 <strong className="text-[#0b2e66]">
-                  {userAssignedPort && userAssignedPort !== 'ALL'
-                    ? userAssignedPort === 'PORT-01'
-                      ? 'Đảo Lớn'
-                      : 'Đảo Bé'
-                    : 'Cả 2 đảo (Đảo Lớn & Đảo Bé)'}
+                  {assignedPortsLabel || 'Cả 2 đảo (Đảo Lớn & Đảo Bé)'}
                 </strong>
               </span>
             </span>

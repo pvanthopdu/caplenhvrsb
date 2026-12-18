@@ -9,6 +9,7 @@ import { repository } from './repository';
 import { firestoreSyncService } from './firestoreSyncService';
 import { sessionManager } from './sessionManager';
 import { formatDateTime } from '../utils/formatters';
+import { getUserAssignedPortId, getUserAssignedPortIds } from '../utils/userPermissions';
 
 export interface EmailRecipientDirectorySummary {
   total: number;
@@ -85,16 +86,15 @@ export function buildRoleNotificationDirectoryFromUsers(
     const desc = `${user.fullName || ''} ${user.department || ''} ${user.notes || ''}`.toLowerCase();
     const isPortDirector =
       desc.includes('giám đốc') && (desc.includes('cảng') || desc.includes('bql'));
-    const assignedPortId =
-      user.assignedPortId === 'PORT-01' || user.assignedPortId === 'PORT-02'
-        ? user.assignedPortId
-        : '';
+    const assignedPortIds = getUserAssignedPortIds(user).filter((id) => id && id !== 'ALL');
+    const assignedPortId = assignedPortIds[0] || getUserAssignedPortId(user) || '';
 
     if (user.role === 'PORT_STAFF' || user.role === 'OFFICER' || user.role === 'DEPT_HEAD') {
       byEmail.set(email, {
         email,
         role: user.role,
         assignedPortId,
+        assignedPortIds: assignedPortIds.length > 0 ? assignedPortIds : undefined,
         isPortDirector,
       });
     } else if (isPortDirector && user.role !== 'UNASSIGNED') {
@@ -102,6 +102,7 @@ export function buildRoleNotificationDirectoryFromUsers(
         email,
         role: 'PORT_DIRECTOR',
         assignedPortId,
+        assignedPortIds: assignedPortIds.length > 0 ? assignedPortIds : undefined,
         isPortDirector: true,
       });
     }

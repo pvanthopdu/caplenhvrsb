@@ -45,7 +45,8 @@ export type DirectoryNotificationRole =
 export interface EmailRecipientDirectoryEntry {
   email: string;
   role: DirectoryNotificationRole;
-  assignedPortId?: '' | 'PORT-01' | 'PORT-02';
+  assignedPortId?: string;
+  assignedPortIds?: string[];
   isPortDirector?: boolean;
 }
 
@@ -88,14 +89,36 @@ const ALLOWED_DIRECTORY_ROLES = new Set<DirectoryNotificationRole>([
   'DEPT_HEAD',
   'PORT_DIRECTOR',
 ]);
-const ALLOWED_PORT_IDS = new Set(['', 'PORT-01', 'PORT-02']);
+const PORT_ID_REGEX = /^PORT-[A-Za-z0-9_\-]{1,58}$/;
 
-export function normalizeAssignedPortId(raw: unknown): '' | 'PORT-01' | 'PORT-02' {
-  const cleaned = sanitizeSingleLine(raw, 20).toUpperCase();
-  if (ALLOWED_PORT_IDS.has(cleaned)) {
-    return cleaned as '' | 'PORT-01' | 'PORT-02';
+export function normalizeAssignedPortId(raw: unknown): string {
+  const cleaned = sanitizeSingleLine(raw, 64);
+  if (!cleaned) return '';
+  if (cleaned === 'ALL') return 'ALL';
+  if (PORT_ID_REGEX.test(cleaned)) {
+    return cleaned;
   }
   return '';
+}
+
+export function normalizeAssignedPortIds(raw: unknown, fallbackPortId?: unknown): string[] {
+  const list: string[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const normalized = normalizeAssignedPortId(item);
+      if (normalized && normalized !== 'ALL' && !list.includes(normalized)) {
+        list.push(normalized);
+      }
+      if (list.length >= 20) break;
+    }
+  }
+  if (list.length === 0) {
+    const fb = normalizeAssignedPortId(fallbackPortId);
+    if (fb && fb !== 'ALL') {
+      list.push(fb);
+    }
+  }
+  return list;
 }
 
 export function isPortDirectorMetadata(fields: {
@@ -117,12 +140,14 @@ export function sanitizeRoleDirectoryEntries(raw: unknown): EmailRecipientDirect
     if (!email || !STRICT_EMAIL_REGEX.test(email)) continue;
     const rawRole = sanitizeSingleLine(obj.role, 32).toUpperCase() as DirectoryNotificationRole;
     if (!ALLOWED_DIRECTORY_ROLES.has(rawRole)) continue;
-    const assignedPortId = normalizeAssignedPortId(obj.assignedPortId);
+    const assignedPortIds = normalizeAssignedPortIds(obj.assignedPortIds, obj.assignedPortId);
+    const assignedPortId = assignedPortIds[0] || normalizeAssignedPortId(obj.assignedPortId);
     const isPortDirector = Boolean(obj.isPortDirector) || rawRole === 'PORT_DIRECTOR';
     byEmail.set(email, {
       email,
       role: rawRole,
       assignedPortId,
+      ...(assignedPortIds.length > 0 ? { assignedPortIds } : {}),
       isPortDirector,
     });
     if (byEmail.size >= MAX_DIRECTORY_ENTRIES) break;
@@ -366,6 +391,7 @@ export class EmailNotificationService {
     role: string;
     status?: string;
     assignedPortId?: string;
+    assignedPortIds?: string[];
     fullName?: string;
     department?: string;
     notes?: string;
@@ -382,6 +408,8 @@ export class EmailNotificationService {
     const status = sanitizeSingleLine(account.status || 'ACTIVE', 20).toUpperCase();
     const roleUpper = sanitizeSingleLine(account.role, 32).toUpperCase();
     const isPortDirector = isPortDirectorMetadata(account);
+    const normalizedPortIds = normalizeAssignedPortIds(account.assignedPortIds, account.assignedPortId);
+    const normalizedPortId = normalizedPortIds[0] || normalizeAssignedPortId(account.assignedPortId);
 
     if (status === 'LOCKED') {
       byEmail.delete(email);
@@ -393,14 +421,16 @@ export class EmailNotificationService {
       byEmail.set(email, {
         email,
         role: roleUpper as DirectoryNotificationRole,
-        assignedPortId: normalizeAssignedPortId(account.assignedPortId),
+        assignedPortId: normalizedPortId,
+        ...(normalizedPortIds.length > 0 ? { assignedPortIds: normalizedPortIds } : {}),
         isPortDirector,
       });
     } else if (isPortDirector && roleUpper !== 'UNASSIGNED') {
       byEmail.set(email, {
         email,
         role: 'PORT_DIRECTOR',
-        assignedPortId: normalizeAssignedPortId(account.assignedPortId),
+        assignedPortId: normalizedPortId,
+        ...(normalizedPortIds.length > 0 ? { assignedPortIds: normalizedPortIds } : {}),
         isPortDirector: true,
       });
     } else {

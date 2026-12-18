@@ -5,11 +5,12 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { DutyShift, PortId, ShiftRoleGroup, UserAccount } from '../types';
+import { DutyShift, PortId, PortLocation, ShiftRoleGroup, UserAccount } from '../types';
 import { repository } from '../services/repository';
 import { CoastalPageHero } from '../components/CoastalPageHero';
 import { PaginationBar, usePagination } from '../components/PaginationBar';
 import { formatDate } from '../utils/formatters';
+import { getUserAssignedPortIds } from '../utils/userPermissions';
 import {
   CalendarCheck,
   Clock,
@@ -129,11 +130,15 @@ const SHIFT_PRESETS: {
   },
 ];
 
-const PORT_LABEL: Record<PortId, string> = {
-  'PORT-01': 'Bến Đảo Lớn (Lý Sơn)',
-  'PORT-02': 'Bến Đảo Bé (An Bình)',
-  ALL: 'Cả 2 đảo (Đảo Lớn & Đảo Bé)',
-};
+function getPortLabelFromList(portId: string | undefined, ports: PortLocation[]): string {
+  if (!portId) return '';
+  if (portId === 'ALL') return 'Cả 2 đảo (Đảo Lớn & Đảo Bé)';
+  const matched = ports.find((p) => p.id === portId);
+  if (matched) return matched.name;
+  if (portId === 'PORT-01') return 'Bến Đảo Lớn (Lý Sơn)';
+  if (portId === 'PORT-02') return 'Bến Đảo Bé (An Bình)';
+  return portId;
+}
 
 export function computeShiftHours(shift: DutyShift): number {
   if (shift.startTime && shift.endTime) {
@@ -215,6 +220,9 @@ export const DutySchedulePage: React.FC<{ currentUser: UserAccount }> = ({ curre
     status: 'ACTIVE',
   });
 
+  const [ports, setPorts] = useState<PortLocation[]>(() => repository.getPorts());
+  const defaultPortId = ports[0]?.id || 'PORT-01';
+
   useEffect(() => {
     repository.syncDutyShiftsFromServer().then((synced) => {
       setShifts(synced);
@@ -222,6 +230,7 @@ export const DutySchedulePage: React.FC<{ currentUser: UserAccount }> = ({ curre
     return repository.subscribe(() => {
       setShifts(repository.getDutyShifts());
       setUsers(repository.getAllUsers());
+      setPorts(repository.getPorts());
     });
   }, []);
 
@@ -362,13 +371,14 @@ export const DutySchedulePage: React.FC<{ currentUser: UserAccount }> = ({ curre
     const initialGroup: ShiftRoleGroup =
       currentUser.role === 'BP_CHIHUY' ? 'BIEN_PHONG' : 'BQL_CANG';
     const initialCands = getCandidatesForGroup(initialGroup);
+    const matchedUserPortId = getUserAssignedPortIds(currentUser).find(
+      (id) => id !== 'ALL' && ports.some((p) => p.id === id)
+    );
     setFormState({
       date: dateFilter || new Date().toISOString().slice(0, 10),
       roleGroup: initialGroup,
       portId: ROLE_GROUP_META[initialGroup].requiresPort
-        ? currentUser.assignedPortId === 'PORT-01' || currentUser.assignedPortId === 'PORT-02'
-          ? (currentUser.assignedPortId as PortId)
-          : 'PORT-01'
+        ? (matchedUserPortId as PortId) || defaultPortId
         : '',
       shiftType: 'MORNING',
       shiftName: 'Ca sáng (05:30 - 12:30)',
@@ -397,7 +407,7 @@ export const DutySchedulePage: React.FC<{ currentUser: UserAccount }> = ({ curre
     setFormState({
       date: getShiftDate(shift) || new Date().toISOString().slice(0, 10),
       roleGroup: group,
-      portId: shift.portId || (ROLE_GROUP_META[group].requiresPort ? 'PORT-01' : ''),
+      portId: shift.portId || (ROLE_GROUP_META[group].requiresPort ? defaultPortId : ''),
       shiftType: shift.shiftType || 'MORNING',
       shiftName: shift.shiftName,
       startTime: shift.startTime || '06:00',
@@ -425,7 +435,7 @@ export const DutySchedulePage: React.FC<{ currentUser: UserAccount }> = ({ curre
     setFormState({
       date: addDaysToIsoDate(getShiftDate(shift), 1),
       roleGroup: group,
-      portId: shift.portId || (ROLE_GROUP_META[group].requiresPort ? 'PORT-01' : ''),
+      portId: shift.portId || (ROLE_GROUP_META[group].requiresPort ? defaultPortId : ''),
       shiftType: shift.shiftType || 'MORNING',
       shiftName: shift.shiftName,
       startTime: shift.startTime || '06:00',
@@ -528,7 +538,7 @@ export const DutySchedulePage: React.FC<{ currentUser: UserAccount }> = ({ curre
         targetId: nextShift.id,
         targetType: 'SHIFT',
         details: `${isEdit ? 'Cập nhật' : 'Tạo'} ca trực ${nextShift.shiftName} (${ROLE_GROUP_META[formState.roleGroup].shortLabel}${
-          nextShift.portId ? ` · ${PORT_LABEL[nextShift.portId]}` : ''
+          nextShift.portId ? ` · ${getPortLabelFromList(nextShift.portId, ports)}` : ''
         }) ngày ${formatDate(formState.date)} cho ${resolvedNames.join(', ')}.`,
       });
 
@@ -611,7 +621,7 @@ export const DutySchedulePage: React.FC<{ currentUser: UserAccount }> = ({ curre
         s.id,
         formatDate(getShiftDate(s)),
         ROLE_GROUP_META[g].shortLabel,
-        s.portId ? PORT_LABEL[s.portId] : 'Toàn tuyến (Sở)',
+        s.portId ? getPortLabelFromList(s.portId, ports) : 'Toàn tuyến (Sở)',
         s.shiftType ? SHIFT_TYPE_LABELS[s.shiftType] : 'Ca sáng',
         s.shiftName,
         s.startTime || '',
@@ -754,8 +764,11 @@ export const DutySchedulePage: React.FC<{ currentUser: UserAccount }> = ({ curre
             className="px-3 py-2 text-xs font-semibold border border-slate-300 rounded-lg bg-white text-slate-700 cursor-pointer"
           >
             <option value="ALL">Tất cả bến</option>
-            <option value="PORT-01">Bến Đảo Lớn</option>
-            <option value="PORT-02">Bến Đảo Bé</option>
+            {ports.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
           </select>
 
           <select
@@ -849,7 +862,7 @@ export const DutySchedulePage: React.FC<{ currentUser: UserAccount }> = ({ curre
                           <span aria-hidden="true" className="text-slate-300">·</span>
                           <span className="inline-flex items-center gap-1 text-xs text-amber-800 font-semibold">
                             <MapPin className="w-3 h-3 shrink-0" />
-                            {PORT_LABEL[s.portId]}
+                            {getPortLabelFromList(s.portId, ports)}
                           </span>
                         </>
                       )}
@@ -1035,7 +1048,7 @@ export const DutySchedulePage: React.FC<{ currentUser: UserAccount }> = ({ curre
                           setFormState((prev) => ({
                             ...prev,
                             roleGroup: nextGroup,
-                            portId: ROLE_GROUP_META[nextGroup].requiresPort ? prev.portId || 'PORT-01' : '',
+                            portId: ROLE_GROUP_META[nextGroup].requiresPort ? prev.portId || defaultPortId : '',
                             assigneeIds: nextCands[0] ? [nextCands[0].id] : [],
                           }));
                         }}
@@ -1068,8 +1081,11 @@ export const DutySchedulePage: React.FC<{ currentUser: UserAccount }> = ({ curre
                           onChange={(e) => setFormState({ ...formState, portId: e.target.value as PortId })}
                           className="w-full p-2.5 border border-amber-300 bg-amber-50/40 rounded-lg font-bold text-slate-900"
                         >
-                          <option value="PORT-01">Bến Đảo Lớn (Lý Sơn) — PORT-01</option>
-                          <option value="PORT-02">Bến Đảo Bé (An Bình) — PORT-02</option>
+                          {ports.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} ({p.code}) — {p.id}
+                            </option>
+                          ))}
                         </select>
                       </div>
                     )}
@@ -1200,8 +1216,13 @@ export const DutySchedulePage: React.FC<{ currentUser: UserAccount }> = ({ curre
                                     </p>
                                   </div>
                                 </div>
-                                <span className="text-[10px] text-slate-500 shrink-0">
-                                  {u.assignedPortId ? PORT_LABEL[u.assignedPortId] : u.department}
+                                <span className="text-[10px] text-slate-500 shrink-0 max-w-[180px] truncate text-right">
+                                  {(() => {
+                                    const uPorts = getUserAssignedPortIds(u);
+                                    return uPorts.length > 0
+                                      ? uPorts.map((pid) => getPortLabelFromList(pid, ports)).join(', ')
+                                      : u.department;
+                                  })()}
                                 </span>
                               </label>
                             );

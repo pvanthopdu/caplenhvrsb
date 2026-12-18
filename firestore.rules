@@ -89,6 +89,25 @@ service cloud.firestore {
       ];
     }
 
+    function isValidAssignedPortId(portId, role) {
+      return portId is string
+        && portId.size() <= 64
+        && (
+          portId == ''
+          || portId.matches('^PORT-[a-zA-Z0-9_\\-]+$')
+          || (portId == 'ALL' && role in ['BP_TRUC', 'BP_CHIHUY'])
+        );
+    }
+
+    function isValidAssignedPortIds(portIds) {
+      return portIds is list
+        && portIds.size() <= 20
+        && (
+          portIds.size() == 0
+          || (portIds[0] is string && portIds[0].size() <= 64 && portIds[0].matches('^PORT-[a-zA-Z0-9_\\-]+$'))
+        );
+    }
+
     function isValidSharedBucketId(bucketId) {
       return bucketId in [
         'trips',
@@ -114,6 +133,7 @@ service cloud.firestore {
           'status',
           'assignedVesselIds',
           'assignedPortId',
+          'assignedPortIds',
           'notes',
           'assignedByEmail',
           'assignedAt',
@@ -131,7 +151,8 @@ service cloud.firestore {
         && (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 500))
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
         && (!('department' in data) || (data.department is string && data.department.size() <= 200))
-        && (!('assignedPortId' in data) || (data.assignedPortId is string && (data.assignedPortId in ['', 'PORT-01', 'PORT-02'] || (data.assignedPortId == 'ALL' && data.role in ['BP_TRUC', 'BP_CHIHUY']))))
+        && (!('assignedPortId' in data) || isValidAssignedPortId(data.assignedPortId, data.role))
+        && (!('assignedPortIds' in data) || isValidAssignedPortIds(data.assignedPortIds))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
         && (!('assignedByEmail' in data) || (data.assignedByEmail is string && data.assignedByEmail.size() <= 200))
         && (!('assignedAt' in data) || (data.assignedAt is string && data.assignedAt.size() <= 64))
@@ -155,6 +176,7 @@ service cloud.firestore {
           'status',
           'assignedVesselIds',
           'assignedPortId',
+          'assignedPortIds',
           'notes',
           'assignedByEmail',
           'assignedAt',
@@ -171,7 +193,8 @@ service cloud.firestore {
         && data.updatedAt is timestamp
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
         && (!('department' in data) || (data.department is string && data.department.size() <= 200))
-        && (!('assignedPortId' in data) || (data.assignedPortId is string && (data.assignedPortId in ['', 'PORT-01', 'PORT-02'] || (data.assignedPortId == 'ALL' && data.role in ['BP_TRUC', 'BP_CHIHUY']))))
+        && (!('assignedPortId' in data) || isValidAssignedPortId(data.assignedPortId, data.role))
+        && (!('assignedPortIds' in data) || isValidAssignedPortIds(data.assignedPortIds))
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
         && (!('assignedAt' in data) || (data.assignedAt is string && data.assignedAt.size() <= 64))
         && (!('assignedVesselIds' in data) || (
@@ -278,7 +301,8 @@ service cloud.firestore {
         && data.role == get(invitePath).data.role
         && data.status == get(invitePath).data.status
         && (!('assignedVesselIds' in get(invitePath).data) || data.assignedVesselIds == get(invitePath).data.assignedVesselIds)
-        && (!('assignedPortId' in get(invitePath).data) || data.assignedPortId == get(invitePath).data.assignedPortId);
+        && (!('assignedPortId' in get(invitePath).data) || data.assignedPortId == get(invitePath).data.assignedPortId)
+        && (!('assignedPortIds' in get(invitePath).data) || data.assignedPortIds == get(invitePath).data.assignedPortIds);
     }
 
     match /users/{userId} {
@@ -318,7 +342,7 @@ service cloud.firestore {
             isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'role', 'status', 'department', 'phone', 'assignedVesselIds',
-              'assignedPortId', 'notes', 'assignedByEmail', 'assignedAt',
+              'assignedPortId', 'assignedPortIds', 'notes', 'assignedByEmail', 'assignedAt',
               'updatedAt', 'fullName', 'avatar', 'lastLogin'
             ])
           ) ||
@@ -334,7 +358,7 @@ service cloud.firestore {
             matchesPreAssignedInvite(incoming()) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'role', 'status', 'department', 'phone', 'assignedVesselIds',
-              'assignedPortId', 'notes', 'assignedByEmail', 'assignedAt',
+              'assignedPortId', 'assignedPortIds', 'notes', 'assignedByEmail', 'assignedAt',
               'fullName', 'avatar', 'lastLogin', 'updatedAt'
             ])
           )
@@ -376,7 +400,7 @@ service cloud.firestore {
         && isAdmin()
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'fullName', 'phone', 'department', 'role', 'status',
-          'assignedVesselIds', 'assignedPortId', 'notes',
+          'assignedVesselIds', 'assignedPortId', 'assignedPortIds', 'notes',
           'assignedByEmail', 'assignedAt', 'updatedAt'
         ]);
 

@@ -121,42 +121,76 @@ export function isAllIslandsPortId(portId?: string | null): boolean {
 }
 
 /**
- * Lấy ID bến được phân công cho BQL_CANG hoặc BIEN_PHONG.
- * Riêng Biên phòng (BP_TRUC, BP_CHIHUY) có thể được gán 'PORT-01' (Đảo Lớn), 'PORT-02' (Đảo Bé), hoặc 'ALL' (Cả 2 đảo).
+ * Lấy danh sách các ID bến được phân công cho BQL_CANG hoặc BIEN_PHONG.
+ * Hỗ trợ chọn 1 hoặc nhiều bến (`assignedPortIds`), tương thích ngược với `assignedPortId` đơn lẻ và `'ALL'` (Biên phòng).
  */
-export function getUserAssignedPortId(user?: UserAccount | null): PortId | undefined {
-  if (!user) return undefined;
-  if (user.assignedPortId === ALL_ISLANDS_PORT_ID) {
-    if (user.role === 'BP_TRUC' || user.role === 'BP_CHIHUY') {
-      return ALL_ISLANDS_PORT_ID;
-    }
-    return 'PORT-01';
+export function getUserAssignedPortIds(user?: UserAccount | null): PortId[] {
+  if (!user) return [];
+  if (!['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(user.role)) return [];
+
+  if (
+    user.assignedPortId === ALL_ISLANDS_PORT_ID &&
+    (user.role === 'BP_TRUC' || user.role === 'BP_CHIHUY') &&
+    (!Array.isArray(user.assignedPortIds) || user.assignedPortIds.length === 0)
+  ) {
+    return [ALL_ISLANDS_PORT_ID];
   }
-  if (user.assignedPortId) return user.assignedPortId;
-  if (!['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(user.role)) return undefined;
+
+  if (Array.isArray(user.assignedPortIds) && user.assignedPortIds.length > 0) {
+    const cleaned = Array.from(
+      new Set(
+        user.assignedPortIds
+          .map((id) => (typeof id === 'string' ? id.trim() : ''))
+          .filter((id) => Boolean(id) && (id !== ALL_ISLANDS_PORT_ID || user.role === 'BP_TRUC' || user.role === 'BP_CHIHUY'))
+      )
+    );
+    if (cleaned.length > 0) return cleaned;
+  }
+
+  if (user.assignedPortId && user.assignedPortId !== ALL_ISLANDS_PORT_ID) {
+    return [user.assignedPortId];
+  }
+
   const dept = (user.department || '').toLowerCase();
   const uname = (user.username || '').toLowerCase();
   if (dept.includes('đảo bé') || dept.includes('an bình') || uname.includes('daobe') || uname.includes('truc2') || uname.includes('chihuy2')) {
-    return 'PORT-02';
+    return ['PORT-02'];
   }
   if (dept.includes('đảo lớn') || dept.includes('lý sơn') || uname.includes('daolon') || uname.includes('truc1') || uname.includes('chihuy1')) {
-    return 'PORT-01';
+    return ['PORT-01'];
   }
-  return 'PORT-01';
+  return ['PORT-01'];
+}
+
+/**
+ * Lấy ID bến chính (đầu tiên) hoặc 'ALL' được phân công cho BQL_CANG hoặc BIEN_PHONG.
+ */
+export function getUserAssignedPortId(user?: UserAccount | null): PortId | undefined {
+  const ports = getUserAssignedPortIds(user);
+  return ports[0];
+}
+
+/**
+ * Kiểm tra tài khoản có được phân công phụ trách bến `portId` hay không.
+ */
+export function isUserAssignedToPort(
+  user: UserAccount | null | undefined,
+  portId?: string | null
+): boolean {
+  if (!user) return false;
+  if (!['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(user.role)) return true;
+  if (!portId) return true;
+  const assignedPorts = getUserAssignedPortIds(user);
+  if (assignedPorts.length === 0 || assignedPorts.includes(ALL_ISLANDS_PORT_ID)) return true;
+  return assignedPorts.includes(portId);
 }
 
 export function isTripAtAssignedDeparturePort(user: UserAccount, trip: TripRecord): boolean {
-  if (!['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(user.role)) return true;
-  const assignedPort = getUserAssignedPortId(user);
-  if (!assignedPort || assignedPort === ALL_ISLANDS_PORT_ID) return true;
-  return trip.departurePortId === assignedPort;
+  return isUserAssignedToPort(user, trip.departurePortId);
 }
 
 export function isTripAtAssignedArrivalPort(user: UserAccount, trip: TripRecord): boolean {
-  if (!['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(user.role)) return true;
-  const assignedPort = getUserAssignedPortId(user);
-  if (!assignedPort || assignedPort === ALL_ISLANDS_PORT_ID) return true;
-  return trip.arrivalPortId === assignedPort;
+  return isUserAssignedToPort(user, trip.arrivalPortId);
 }
 
 /**

@@ -15,7 +15,7 @@ import {
 } from '../types';
 import { repository } from '../services/repository';
 import { dispatchNewDossierEmailNotification } from '../services/emailNotificationService';
-import { getUserAssignedPortId } from '../utils/userPermissions';
+import { getUserAssignedPortIds, isUserAssignedToPort } from '../utils/userPermissions';
 import {
   formatDateTime,
   formatMetric1,
@@ -193,9 +193,10 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
   const trips = repository.getTrips();
   const adminConfig = repository.getAdminConfig();
-  const userPortId = getUserAssignedPortId(currentUser);
-  const assignedPortName = userPortId
-    ? repository.getPorts().find((p) => p.id === userPortId)?.name ||
+  const userAssignedPortIds = useMemo(() => getUserAssignedPortIds(currentUser), [currentUser]);
+  const hasPortScope = currentUser.role === 'PORT_STAFF' && userAssignedPortIds.length > 0;
+  const assignedPortName = hasPortScope
+    ? repository.getUserAssignedPortsLabel(currentUser) ||
       currentUser.department ||
       'Bến được phân công'
     : currentUser.department || 'Ban Quản lý Cảng tỉnh Quảng Ngãi';
@@ -208,14 +209,14 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
   const inspectableTrips = trips
     .filter((t) => {
       if (!isBqlQueueStatus(t.status)) return false;
-      if (currentUser.role === 'PORT_STAFF' && userPortId) {
-        return t.departurePortId === userPortId;
+      if (hasPortScope) {
+        return isUserAssignedToPort(currentUser, t.departurePortId);
       }
       return true;
     })
     .sort((a, b) => {
-      const aOwn = !userPortId || a.departurePortId === userPortId ? 0 : 1;
-      const bOwn = !userPortId || b.departurePortId === userPortId ? 0 : 1;
+      const aOwn = !hasPortScope || isUserAssignedToPort(currentUser, a.departurePortId) ? 0 : 1;
+      const bOwn = !hasPortScope || isUserAssignedToPort(currentUser, b.departurePortId) ? 0 : 1;
       if (aOwn !== bOwn) return aOwn - bOwn;
       const aRet = normalizeStatus(a.status) === 'TRA_BQL_CANG' ? 0 : 1;
       const bRet = normalizeStatus(b.status) === 'TRA_BQL_CANG' ? 0 : 1;
@@ -224,13 +225,15 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
   const arrivingTrips = trips.filter(
     (t) =>
       normalizeStatus(t.status) === 'DA_XUAT_BEN' &&
-      (currentUser.role === 'ADMIN' || !userPortId || t.arrivalPortId === userPortId)
+      (currentUser.role === 'ADMIN' ||
+        !hasPortScope ||
+        isUserAssignedToPort(currentUser, t.arrivalPortId))
   );
 
   const prioritizedBqlList = useMemo(() => {
     const scoped = trips.filter((t) => {
-      if (currentUser.role === 'PORT_STAFF' && userPortId) {
-        return t.departurePortId === userPortId;
+      if (hasPortScope) {
+        return isUserAssignedToPort(currentUser, t.departurePortId);
       }
       return true;
     });
@@ -295,7 +298,7 @@ export const PortInspectionPage: React.FC<PortInspectionPageProps> = ({
         ).getTime();
         return bTs - aTs;
       });
-  }, [trips, currentUser.role, userPortId, nowTick, adminConfig.bqlProcessingSlaMinutes]);
+  }, [trips, currentUser, hasPortScope, nowTick, adminConfig.bqlProcessingSlaMinutes]);
 
   const actionableItems = useMemo(
     () => prioritizedBqlList.filter((item) => item.isActionable),

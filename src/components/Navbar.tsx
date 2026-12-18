@@ -6,7 +6,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { UserAccount, WeatherCondition } from '../types';
 import { getRoleName } from '../utils/formatters';
-import { getUserAssignedPortId, getUserAccessibleVesselIds } from '../utils/userPermissions';
+import { getUserAccessibleVesselIds } from '../utils/userPermissions';
 import { repository } from '../services/repository';
 import { auth } from '../firebase';
 import { updateOwnUserProfile } from '../services/firebaseAuthService';
@@ -78,15 +78,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   const isBpRole = currentUser.role === 'BP_TRUC' || currentUser.role === 'BP_CHIHUY';
   const isShiftRole = ['PORT_STAFF', 'OFFICER', 'BP_TRUC', 'BP_CHIHUY'].includes(currentUser.role);
   const activeShift = isShiftRole ? repository.getActiveShiftForUser(currentUser) : undefined;
-  const assignedPortId = getUserAssignedPortId(currentUser);
-  const assignedPortLabel =
-    assignedPortId === 'ALL'
-      ? 'Cả 2 đảo (Đảo Lớn & Đảo Bé)'
-      : assignedPortId === 'PORT-01'
-      ? 'Bến Đảo Lớn'
-      : assignedPortId === 'PORT-02'
-      ? 'Bến Đảo Bé'
-      : undefined;
+  const assignedPortLabel = ['PORT_STAFF', 'BP_TRUC', 'BP_CHIHUY'].includes(currentUser.role)
+    ? repository.getUserAssignedPortsLabel(currentUser) || undefined
+    : undefined;
   const canEditOwnProfile = currentUser.role !== 'UNASSIGNED' && currentUser.status !== 'LOCKED';
   const ownedVessels =
     currentUser.role === 'CAPTAIN'

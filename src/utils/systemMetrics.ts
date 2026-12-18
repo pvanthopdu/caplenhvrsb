@@ -12,8 +12,8 @@ import {
 } from '../types';
 import {
   getUserAccessibleVesselIds,
-  getUserAssignedPortId,
   isTripAccessibleToUser,
+  isUserAssignedToPort,
   normalizeStatus,
 } from './userPermissions';
 
@@ -97,19 +97,19 @@ export function getScopedTripsForUser(
     const accessibleVesselIds = getUserAccessibleVesselIds(user, vessels, crewCatalog);
     return allTrips.filter((t) => isTripAccessibleToUser(user, t, accessibleVesselIds));
   }
-  const assignedPort = getUserAssignedPortId(user);
   if (user.role === 'BP_TRUC' || user.role === 'BP_CHIHUY') {
     const bpTrips = allTrips.filter((t) => isBpVisibleTripStatus(t.status));
-    if (assignedPort && assignedPort !== 'ALL') {
-      return bpTrips.filter(
-        (t) => t.departurePortId === assignedPort || t.arrivalPortId === assignedPort
-      );
-    }
-    return bpTrips;
+    return bpTrips.filter(
+      (t) =>
+        isUserAssignedToPort(user, t.departurePortId) ||
+        isUserAssignedToPort(user, t.arrivalPortId)
+    );
   }
-  if (user.role === 'PORT_STAFF' && assignedPort && assignedPort !== 'ALL') {
+  if (user.role === 'PORT_STAFF') {
     return allTrips.filter(
-      (t) => t.departurePortId === assignedPort || t.arrivalPortId === assignedPort
+      (t) =>
+        isUserAssignedToPort(user, t.departurePortId) ||
+        isUserAssignedToPort(user, t.arrivalPortId)
     );
   }
   return allTrips;
